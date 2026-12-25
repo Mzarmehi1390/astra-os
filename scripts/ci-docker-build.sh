@@ -46,7 +46,13 @@ if [ "$rc" -ne 0 ]; then
   echo "::group::Build failure diagnostics"
   log="/work/build/iso-$ARCH/live-build.log"
   if [ -f "$log" ]; then
-    grep -n -B3 -A10 -E 'Setting up astra-|dpkg: error|Errors were encountered|E: Sub-process|error:' "$log" | tail -n 80 || true
+    echo "--- context around astra package configuration ---"
+    grep -n -B2 -A25 'Setting up astra-base-files' "$log" | head -n 70 || true
+    grep -n -B2 -A8 'dpkg: error processing package astra-base-files' "$log" | head -n 30 || true
+    echo "--- other dpkg/apt errors ---"
+    grep -n -E 'dpkg: error|Errors were encountered|E: Sub-process' "$log" | tail -n 20 || true
+  else
+    echo "no live-build log at $log"
   fi
   echo "::endgroup::"
 fi
