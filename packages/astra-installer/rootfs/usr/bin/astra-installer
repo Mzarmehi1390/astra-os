@@ -87,12 +87,19 @@ die() {
 cleanup() {
   [ "$CLEANED" -eq 1 ] && return 0
   CLEANED=1
+  # Unmounting happens on both success and failure paths; a cleanup problem
+  # must never turn a verified installation into a failure.
+  trap - ERR
   set +e
   if mountpoint -q "$MNT" 2>/dev/null; then
     sync
-    umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R "$MNT" 2>/dev/null; }
+    umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R "$MNT" 2>/dev/null || true; }
+    if mountpoint -q "$MNT" 2>/dev/null; then
+      umount -R -l "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
+    fi
   fi
   rmdir "$MNT" 2>/dev/null || true
+  return 0
 }
 
 on_err() {
@@ -669,7 +676,9 @@ EOF
     mount --bind /dev "$1/dev"
     # --rbind is required so /sys/firmware/efi/efivars (efivarfs) is visible
     # inside the chroot; otherwise grub-install cannot add an NVRAM entry.
+    # Make the copy a slave mount so recursive unmounting works cleanly.
     mount --rbind /sys "$1/sys"
+    mount --make-rslave "$1/sys"
     mount --bind /proc "$1/proc"
     mount --bind /run "$1/run"
   ' _ "$MNT"
