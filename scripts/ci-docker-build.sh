@@ -11,7 +11,7 @@ apt-get install -y --no-install-recommends \
   syslinux-common isolinux extlinux mtools dosfstools \
   grub-efi-amd64-bin grub-pc-bin grub2-common \
   qemu-user-static binfmt-support \
-  gcc-aarch64-linux-gnu \
+  gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
   zstd xz-utils file bzip2 unzip cpio
 git config --global --add safe.directory /work || true
 

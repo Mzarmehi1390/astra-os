@@ -120,6 +120,7 @@ impl InputState {
         self.value.iter().collect()
     }
 
+    #[cfg(test)]
     pub fn display(&self) -> String {
         if self.secret {
             "•".repeat(self.value.len())

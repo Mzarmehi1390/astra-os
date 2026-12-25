@@ -48,6 +48,7 @@ stage_package() {
   done < <(find "$stage" -type f -print0)
 
   if [ "$name" = "astra-tui" ]; then
+    install -d -m 0755 "$stage/usr/bin"
     install -m 0755 "$TUI_BIN" "$stage/usr/bin/astra-tui"
   fi
 

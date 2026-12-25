@@ -17,9 +17,6 @@ use ratatui::Frame;
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
 
-fn accent_style() -> Style {
-    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-}
 fn title_style() -> Style {
     Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
 }
