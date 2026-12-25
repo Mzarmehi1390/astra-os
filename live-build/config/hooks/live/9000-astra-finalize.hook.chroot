@@ -22,6 +22,7 @@ locale-gen >/dev/null
 ln -sfn /usr/share/zoneinfo/UTC /etc/localtime
 printf 'UTC\n' > /etc/timezone
 install -m 0644 /usr/share/astra/keyboard /etc/default/keyboard
+install -m 0644 /usr/share/astra/grub /etc/default/grub
 printf 'astra\n' > /etc/hostname
 cat > /etc/hosts <<'EOF'
 127.0.0.1 localhost
