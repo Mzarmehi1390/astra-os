@@ -52,7 +52,15 @@ def main():
             child.expect(r"Astra OS \d+\.\d+\.\d+", timeout=30)
 
             child.sendline("astra-selftest")
-            child.expect("ASTRA-SELFTEST: PASS", timeout=180)
+            child.expect(r"ASTRA-SELFTEST: (PASS|FAIL)", timeout=180)
+            if child.match.group(1) == "FAIL":
+                tail = child.before[-3000:] if child.before else ""
+                log.write("\n--- selftest failure context ---\n" + tail + "\n")
+                log.flush()
+                print("installed-login: in-guest astra-selftest FAILED", flush=True)
+                print(tail[-2500:], flush=True)
+                child.close(force=True)
+                fail("in-guest astra-selftest reported FAIL")
             print("installed-login: in-guest astra-selftest passed", flush=True)
             child.expect(r"[$#] ", timeout=30)
 

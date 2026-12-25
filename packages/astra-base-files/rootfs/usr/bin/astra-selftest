@@ -3,8 +3,14 @@
 # Prints machine-readable ASTRA-SELFTEST lines and a final PASS/FAIL marker.
 set -u
 
+# Interactive users do not have sbin directories in PATH; the self-test checks
+# system administration tools as well, so search the full system path.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 CHECKS=0
 FAILED=0
+FAILED_CHECKS=()
 
 ok() {
   CHECKS=$((CHECKS + 1))
@@ -14,6 +20,7 @@ ok() {
 bad() {
   CHECKS=$((CHECKS + 1))
   FAILED=$((FAILED + 1))
+  FAILED_CHECKS+=("$*")
   printf 'ASTRA-SELFTEST: FAIL %s\n' "$*"
 }
 
@@ -121,5 +128,8 @@ if [ "$FAILED" -eq 0 ]; then
   echo "ASTRA-SELFTEST: PASS ($CHECKS checks)"
   exit 0
 fi
+for failed_check in "${FAILED_CHECKS[@]}"; do
+  printf 'ASTRA-SELFTEST: failed-check: %s\n' "$failed_check"
+done
 echo "ASTRA-SELFTEST: FAIL ($FAILED of $CHECKS checks failed)"
 exit 1

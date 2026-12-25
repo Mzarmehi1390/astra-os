@@ -62,6 +62,37 @@ fi
 # executable hooks, so set the bits explicitly in the build tree.
 chmod +x "$WORK"/config/hooks/live/*.hook.* "$WORK"/config/hooks/normal/*.hook.* 2>/dev/null || true
 
+# Customise live-build's bootloader templates BEFORE the ISO is generated:
+# deterministic menu timeouts (so UEFI/BIOS boot unattended) and Astra branding.
+if [ -d /usr/share/live/build/bootloaders ]; then
+  rm -rf "$WORK/config/bootloaders"
+  cp -a /usr/share/live/build/bootloaders "$WORK/config/bootloaders"
+  while IFS= read -r -d '' f; do
+    sed -i \
+      -e 's/Debian GNU\/Linux/Astra OS/g' \
+      -e 's/Debian Live/Astra OS Live/g' \
+      -e 's/^timeout [0-9][0-9]*/timeout 50/' \
+      -e 's/^set timeout=.*/set timeout=5/' \
+      -e 's/^set default=.*/set default=0/' \
+      "$f"
+  done < <(find "$WORK/config/bootloaders" -type f \( -name '*.cfg' -o -name '*.conf' -o -name '*.txt' -o -name '*.html' \) -print0)
+  echo "==> Customised live-build bootloader templates (5s timeout, Astra branding)"
+else
+  echo "warning: /usr/share/live/build/bootloaders not found; boot menus keep upstream defaults" >&2
+fi
+
+ASTRA_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+export ASTRA_VERSION="$VERSION" ASTRA_ARCH="$ARCH" ASTRA_SUITE="$SUITE" ASTRA_COMMIT
+mkdir -p "$WORK/config/includes.binary"
+{
+  echo "name=Astra OS"
+  echo "version=$VERSION"
+  echo "architecture=$ARCH"
+  echo "suite=$SUITE"
+  echo "commit=$ASTRA_COMMIT"
+  echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$WORK/config/includes.binary/.astra-build-info"
+
 echo "==> Building Astra native packages ($ARCH)"
 bash "$ROOT_DIR/scripts/build-packages.sh" "$ARCH" "$PKG_DIR"
 mkdir -p "$WORK/config/packages.chroot"
@@ -114,12 +145,8 @@ lb config noauto \
   --iso-preparer "Astra OS build system" \
   --iso-publisher "Astra OS" \
   --iso-volume "ASTRA_OS_${VERSION}_${ARCH}" \
-  --uefi-secure-boot auto \
+  --uefi-secure-boot disable \
   "${LB_EXTRA[@]}"
-
-export ASTRA_VERSION="$VERSION" ASTRA_ARCH="$ARCH" ASTRA_SUITE="$SUITE"
-ASTRA_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
-export ASTRA_COMMIT
 
 echo "==> Running live-build (this downloads Debian $SUITE packages)"
 lb build 2>&1 | tee "$WORK/astra-build.log"
@@ -128,6 +155,21 @@ ISO_SRC="$(find "$WORK" -maxdepth 1 -type f -name '*.iso' ! -name '*test*' | hea
 if [ -z "$ISO_SRC" ] || [ ! -s "$ISO_SRC" ]; then
   echo "error: live-build finished without producing an ISO in $WORK" >&2
   exit 1
+fi
+
+# Confirm that pre-ISO customisation reached the produced image.
+if command -v xorriso >/dev/null 2>&1; then
+  rm -f "$WORK/iso-build-info" "$WORK/iso-grub.cfg"
+  xorriso -indev "$ISO_SRC" -osirrox on -extract /.astra-build-info "$WORK/iso-build-info" >/dev/null 2>&1 || true
+  if [ -s "$WORK/iso-build-info" ]; then
+    echo "==> ISO provenance: $(tr '\n' ' ' < "$WORK/iso-build-info")"
+  else
+    echo "warning: .astra-build-info was not found on the ISO" >&2
+  fi
+  xorriso -indev "$ISO_SRC" -osirrox on -extract /boot/grub/grub.cfg "$WORK/iso-grub.cfg" >/dev/null 2>&1 || true
+  if [ -s "$WORK/iso-grub.cfg" ]; then
+    grep -E '^set (timeout|default)' "$WORK/iso-grub.cfg" | head -n 4 | sed 's/^/==> ISO GRUB: /' || true
+  fi
 fi
 
 mkdir -p "$DIST"
