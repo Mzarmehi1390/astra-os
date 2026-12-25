@@ -147,6 +147,29 @@ show_serial_tail() {
   fi
 }
 
+# Compact dump of the ISO's boot configuration, used when a boot test fails.
+dump_iso_boot_config() {
+  local iso="$1" tmp
+  tmp="$(mktemp -d)"
+  xorriso -indev "$iso" -osirrox on -extract /boot "$tmp/boot" >/dev/null 2>&1 || true
+  xorriso -indev "$iso" -osirrox on -extract /isolinux "$tmp/isolinux" >/dev/null 2>&1 || true
+  echo "----- ISO boot files -----" >&2
+  find "$tmp" -maxdepth 4 -type f 2>/dev/null | sed "s|$tmp/||" | sort | head -n 25 >&2 || true
+  for f in "$tmp/boot/grub/grub.cfg" "$tmp/isolinux/isolinux.cfg" "$tmp/isolinux/live.cfg"; do
+    if [ -f "$f" ]; then
+      echo "----- $f -----" >&2
+      sed -n '1,30p' "$f" >&2 || true
+    fi
+  done
+  for img in "$tmp"/boot/grub/*.efi "$tmp"/boot/grub/*/*.efi; do
+    [ -f "$img" ] || continue
+    echo "----- strings $(basename "$img") -----" >&2
+    strings "$img" | grep -E 'set timeout|timeout|live/vmlinuz|search|loadfont|theme|menuentry|Astra' | head -n 15 >&2 || true
+  done
+  rm -rf "$tmp"
+  echo "----- end ISO boot dump -----" >&2
+}
+
 wait_or_kill() {
   local pid="$1" seconds="$2" i=0
   while kill -0 "$pid" 2>/dev/null && [ "$i" -lt "$seconds" ]; do

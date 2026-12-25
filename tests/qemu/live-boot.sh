@@ -40,7 +40,10 @@ set -e
 if [ "$rc" -ne 0 ]; then
   log "Live boot selftest failed (result $rc)"
   [ -s "$WORK/qemu.err" ] && tail -n 15 "$WORK/qemu.err" >&2
-  show_serial_tail "$SERIAL" 120
+  show_serial_tail "$SERIAL" 60
+  if [ "$FIRMWARE" = "uefi" ]; then
+    dump_iso_boot_config "$ISO"
+  fi
   exit 1
 fi
 log "Guest reported: $(grep -a 'ASTRA-SELFTEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
