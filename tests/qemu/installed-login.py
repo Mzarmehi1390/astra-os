@@ -68,16 +68,31 @@ def main():
             child.sendline("astra-tui")
             child.expect("CONTROL CENTER", timeout=30)
             child.send("9")  # Shell module
-            child.expect("Interactive Bash shell", timeout=20)
+            # The incremental terminal diff may split the title across cursor
+            # movements, so wait for a substring that is always contiguous.
+            child.expect("Bash shell", timeout=30)
             child.send("\r")
             child.expect("interactive Bash", timeout=30)
+
+            # Real job control: suspend a foreground job with Ctrl+Z, resume it
+            # in the background, list it and terminate it.
+            child.sendline("sleep 30")
+            child.sendcontrol("z")
+            child.expect(r"Stopped|stopped", timeout=30)
+            child.sendline("bg")
+            child.expect("sleep 30", timeout=20)
+            child.sendline("jobs")
+            child.expect(r"Running|sleep 30", timeout=20)
+            child.sendline("kill %1")
+            child.expect(r"[$#] ", timeout=20)
+
             child.sendline("echo $((6*7))")
             child.expect(r"\b42\b", timeout=30)
             child.sendline("exit")
             child.expect("CONTROL CENTER", timeout=30)
             child.send("q")
             child.expect(r"[$#] ", timeout=30)
-            print("installed-login: TUI navigation and Bash shell hand-off passed", flush=True)
+            print("installed-login: TUI navigation, Bash shell hand-off and job control passed", flush=True)
 
             child.sendline(f"echo {password} | sudo -S poweroff")
             # The sudo prompt is printed to the same serial console.

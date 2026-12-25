@@ -77,8 +77,19 @@ if [ -d /usr/share/live/build/bootloaders ]; then
       "$f"
   done < <(find "$WORK/config/bootloaders" -type f \( -name '*.cfg' -o -name '*.conf' -o -name '*.txt' -o -name '*.html' \) -print0)
   echo "==> Customised live-build bootloader templates (5s timeout, Astra branding)"
+  grep -RhsE 'loadfont|set theme|background_image|^set timeout' "$WORK/config/bootloaders" | sort -u | head -n 12 | sed 's/^/==> GRUB template: /' || true
 else
   echo "warning: /usr/share/live/build/bootloaders not found; boot menus keep upstream defaults" >&2
+fi
+
+# GRUB EFI configurations load this font for the graphical/text menu; ship it
+# at the ISO path they expect.
+if [ -f /usr/share/grub/unicode.pf2 ]; then
+  mkdir -p "$WORK/config/includes.binary/boot/grub/fonts"
+  cp /usr/share/grub/unicode.pf2 "$WORK/config/includes.binary/boot/grub/fonts/unicode.pf2"
+  echo "==> Added GRUB unicode.pf2 font to the ISO includes"
+else
+  echo "warning: /usr/share/grub/unicode.pf2 not found in build environment" >&2
 fi
 
 ASTRA_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
