@@ -46,6 +46,8 @@ if [ "$rc" -ne 0 ]; then
   echo "::group::Build failure diagnostics"
   log="/work/build/iso-$ARCH/live-build.log"
   if [ -f "$log" ]; then
+    echo "--- last 70 lines of live-build.log ---"
+    tail -n 70 "$log" | sed 's/^/| /' || true
     echo "--- context around astra package configuration ---"
     grep -n -B2 -A25 'Setting up astra-base-files' "$log" | head -n 70 || true
     grep -n -B2 -A8 'dpkg: error processing package astra-base-files' "$log" | head -n 30 || true
