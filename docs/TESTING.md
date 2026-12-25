@@ -29,9 +29,16 @@ Astra OS distinguishes evidence levels:
 2. `build` matrix (`amd64`, `arm64`) — builds native packages and the full ISO
    inside a privileged Debian Trixie container (`scripts/ci-docker-build.sh`),
    uploads ISO, checksum and build-info artifacts.
-3. QEMU integration jobs (added once the ISO build is established) download
-   artifacts, remaster them with a test trigger (`scripts/make-test-iso.sh`)
-   and verify live boot, persistence and installation.
+3. `qemu-boot-amd64` — downloads the amd64 ISO artifact and runs QEMU live
+   boot + in-guest selftest under BIOS and UEFI, then a persistence
+   write/reboot/read round-trip.
+4. `qemu-install-amd64` — whole-disk and free-space dual-boot installs (BIOS
+   and UEFI), then boots the installed disk and verifies login, selftest, TUI
+   navigation and the real Bash shell hand-off.
+5. `qemu-arm64` — UEFI live boot + in-guest selftest and whole-disk install,
+   installed boot and TUI/shell checks under arm64 emulation.
+6. `release` — on `v*` tags, publishes ISOs, checksums and build-info after
+   all validation jobs pass.
 
 ## Current status
 
@@ -40,7 +47,7 @@ evidence exists._
 
 | Area | amd64 | arm64 |
 |---|---|---|
-| Unit tests / Rust compile | Pending first CI run | Pending first CI run (cross compile) |
+| Unit tests / Rust compile | Passed (28 unit tests + static validation + ShellCheck in CI) | Cross compile via rustup target |
 | Astra `.deb` packages built | Pending | Pending |
 | ISO built | Pending | Pending |
 | Boot-tested in QEMU (BIOS) | Pending | n/a |
@@ -48,6 +55,7 @@ evidence exists._
 | Live selftest (booted OS) | Pending | Pending |
 | Persistence across reboot | Pending | Pending |
 | Full install + installed boot | Pending | Pending |
+| Free-space dual-boot install | Pending | not covered by automated harness |
 | TUI interactive session | Pending | Pending |
 | Physical hardware | Not tested | Not tested |
 

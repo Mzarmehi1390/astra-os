@@ -27,4 +27,27 @@ fi
 rustc --version
 cargo --version
 
+if [ "$ARCH" = "arm64" ]; then
+  # Register the aarch64 binfmt handler inside this privileged container so
+  # live-build's foreign chroot can execute arm64 binaries.
+  mkdir -p /proc/sys/fs/binfmt_misc
+  if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
+    mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
+  fi
+  update-binfmts --enable qemu-aarch64 || true
+  ls -l /proc/sys/fs/binfmt_misc/ || true
+fi
+
+set +e
 bash ./scripts/build-iso.sh "$ARCH"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+  echo "::group::Build failure diagnostics"
+  log="/work/build/iso-$ARCH/live-build.log"
+  if [ -f "$log" ]; then
+    grep -n -B3 -A10 -E 'Setting up astra-|dpkg: error|Errors were encountered|E: Sub-process|error:' "$log" | tail -n 80 || true
+  fi
+  echo "::endgroup::"
+fi
+exit "$rc"

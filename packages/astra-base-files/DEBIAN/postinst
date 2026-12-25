@@ -1,17 +1,28 @@
 #!/bin/sh
 set -e
 
+# Maintainer scripts run with a minimal environment; make sure sbin tools are
+# reachable regardless of how the image build invokes dpkg.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 # Dedicated group allowed to start the Astra Control Center with its system
 # management privileges. Users are added by the installer (or manually).
 if ! getent group astra-tui >/dev/null 2>&1; then
-  addgroup --system astra-tui >/dev/null 2>&1 || groupadd --system astra-tui
+  if ! addgroup --system astra-tui; then
+    groupadd --system astra-tui
+  fi
 fi
 
 if [ -f /etc/sudoers.d/astra-tui ]; then
   chown root:root /etc/sudoers.d/astra-tui
   chmod 0440 /etc/sudoers.d/astra-tui
   if command -v visudo >/dev/null 2>&1; then
-    visudo -cf /etc/sudoers.d/astra-tui >/dev/null
+    if ! visudo -cf /etc/sudoers.d/astra-tui >/dev/null; then
+      echo "astra-base-files: /etc/sudoers.d/astra-tui failed visudo validation" >&2
+      visudo -cf /etc/sudoers.d/astra-tui >&2 || true
+      exit 1
+    fi
   fi
 fi
 
