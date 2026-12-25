@@ -1,26 +1,31 @@
 #!/bin/bash
-# Binary-stage branding for the boot menus. Paths are relative to the live-build
-# working directory. Only plain-text bootloader configuration files are edited.
+# Binary-stage branding for the boot menus and build provenance on the medium.
+# live-build runs binary hooks from inside the binary tree; tolerate being run
+# from the build root as well by entering binary/ when needed.
 set -euo pipefail
 
-if [ -d binary/isolinux ]; then
-  for f in binary/isolinux/*.cfg; do
+if [ -d binary ] && [ ! -d isolinux ] && [ ! -d boot ]; then
+  cd binary
+fi
+
+if [ -d isolinux ]; then
+  for f in isolinux/*.cfg; do
     [ -f "$f" ] || continue
     sed -i \
       -e 's/Debian GNU\/Linux/Astra OS/g' \
       -e 's/Debian Live/Astra OS Live/g' \
       "$f"
   done
-  if [ -f binary/isolinux/isolinux.cfg ]; then
-    sed -i 's/^timeout .*/timeout 50/' binary/isolinux/isolinux.cfg
+  if [ -f isolinux/isolinux.cfg ]; then
+    sed -i 's/^timeout .*/timeout 50/' isolinux/isolinux.cfg
   fi
-  if [ -f binary/isolinux/menu.cfg ]; then
-    sed -i 's/^timeout .*/timeout 50/' binary/isolinux/menu.cfg
+  if [ -f isolinux/menu.cfg ]; then
+    sed -i 's/^timeout .*/timeout 50/' isolinux/menu.cfg
   fi
 fi
 
-if [ -d binary/boot/grub ]; then
-  find binary/boot/grub -maxdepth 1 -type f -name '*.cfg' -print0 | while IFS= read -r -d '' f; do
+if [ -d boot/grub ]; then
+  find boot/grub -maxdepth 1 -type f -name '*.cfg' -print0 | while IFS= read -r -d '' f; do
     sed -i \
       -e 's/Debian GNU\/Linux/Astra OS/g' \
       -e 's/Debian Live/Astra OS Live/g' \
@@ -29,8 +34,8 @@ if [ -d binary/boot/grub ]; then
   done
 fi
 
-if [ -d binary/boot ]; then
-  find binary/boot -maxdepth 1 -type f -name '*.cfg' -print0 | while IFS= read -r -d '' f; do
+if [ -d boot ]; then
+  find boot -maxdepth 1 -type f -name '*.cfg' -print0 | while IFS= read -r -d '' f; do
     sed -i -e 's/Debian GNU\/Linux/Astra OS/g' -e 's/Debian Live/Astra OS Live/g' "$f"
   done
 fi
@@ -43,5 +48,5 @@ fi
   echo "suite=${ASTRA_SUITE:-trixie}"
   echo "commit=${ASTRA_COMMIT:-unknown}"
   echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-} > binary/.astra-build-info
+} > .astra-build-info
 echo "I: Boot menu branding applied."
