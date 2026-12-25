@@ -84,8 +84,11 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
 System-changing actions require root. The Control Center uses passwordless
 `sudo` only for `/usr/bin/astra-tui`, granted to members of the `astra-tui`
 group. The installer adds the administrator to this group. The Shell module
-drops back to the account that launched the Control Center via `runuser -l`,
-so normal shell work is unprivileged; use `sudo` for admin commands there.
+starts Bash as the account that launched the Control Center: when the TUI was
+started as root via `sudo`, Bash drops privileges back to that account with
+`initgroups`/`setgid`/`setuid`, so normal shell work is unprivileged; use
+`sudo` for admin commands there. Bash runs in its own foreground process
+group on the real terminal, so job control and signals behave normally.
 
 If the Control Center is started directly without root or the `astra-tui`
 group, browsing modules still works; changing actions display an error asking

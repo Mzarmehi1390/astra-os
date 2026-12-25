@@ -25,7 +25,9 @@ if [ ! -x "$TUI_BIN" ]; then
 fi
 
 stage_package() {
-  local name="$1" pkg_arch="$2" stage="$ROOT_DIR/build/pkg-stage/$ARCH/$name"
+  local name="$1"
+  local pkg_arch="$2"
+  local stage="$ROOT_DIR/build/pkg-stage/$ARCH/$name"
   local src="$ROOT_DIR/packages/$name"
 
   rm -rf "$stage"

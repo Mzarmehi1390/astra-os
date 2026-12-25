@@ -326,7 +326,7 @@ impl App {
     pub fn after_external_return(&mut self, what: &str) {
         self.mode = Mode::Normal;
         self.reload_module();
-        self.set_status(format!("Returned from {what}."), StatusKind::Info);
+        self.set_status(format!("Returned from {what}."), StatusKind::Success);
     }
 
     pub fn switch_to(&mut self, module: Module) {

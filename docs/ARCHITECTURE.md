@@ -93,10 +93,11 @@ it uses only 16 ANSI colours for Linux virtual-console compatibility.
   message/help/job modes, validation, keybindings and action dispatch.
 - `ui.rs` — rendering, responsive 80×24 minimum layout, dialogs, and
   `selftest_render()` which draws every module on a Ratatui `TestBackend`.
-- `shell.rs` — suspends raw mode/alternate screen, runs Bash with its own
-  session and controlling terminal (`setsid` + `TIOCSCTTY`), and resumes the
-  TUI. If the TUI runs as root after a `sudo` launch, Bash is started for the
-  invoking user with `runuser -l`.
+- `shell.rs` — suspends raw mode/alternate screen, starts `/bin/bash -l` in a
+  new process group made the terminal's foreground group (`setpgid` +
+  `tcsetpgrp`) so job control and signals work, and resumes the TUI when Bash
+  exits. If the TUI runs as root after a `sudo` launch, Bash drops privileges
+  to the invoking account with `initgroups`/`setgid`/`setuid`.
 - `views.rs` — shared hardware text lines and action/setting lists.
 
 No simulated data or placeholder controls exist: unavailable commands are
