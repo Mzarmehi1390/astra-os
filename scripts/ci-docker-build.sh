@@ -44,18 +44,21 @@ rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
   echo "::group::Build failure diagnostics"
-  log="/work/build/iso-$ARCH/live-build.log"
+  log="/work/build/iso-$ARCH/astra-build.log"
   if [ -f "$log" ]; then
-    echo "--- last 70 lines of live-build.log ---"
+    echo "--- last 70 lines of astra-build.log ($(wc -l < "$log") lines) ---"
     tail -n 70 "$log" | sed 's/^/| /' || true
-    echo "--- context around astra package configuration ---"
-    grep -n -B2 -A25 'Setting up astra-base-files' "$log" | head -n 70 || true
-    grep -n -B2 -A8 'dpkg: error processing package astra-base-files' "$log" | head -n 30 || true
-    echo "--- other dpkg/apt errors ---"
-    grep -n -E 'dpkg: error|Errors were encountered|E: Sub-process' "$log" | tail -n 20 || true
+    echo "--- apt/dpkg failures ---"
+    grep -n -E 'dpkg: error|Errors were encountered|E: |error:|failed' "$log" | tail -n 40 || true
   else
-    echo "no live-build log at $log"
+    echo "no build log at $log"
   fi
+  for f in "/work/build/iso-$ARCH/chroot/var/log/dpkg.log" "/work/build/iso-$ARCH/chroot/var/log/apt/term.log"; do
+    if [ -f "$f" ]; then
+      echo "--- tail of $f ---"
+      tail -n 35 "$f" | sed 's/^/| /' || true
+    fi
+  done
   echo "::endgroup::"
 fi
 exit "$rc"

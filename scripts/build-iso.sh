@@ -122,7 +122,7 @@ ASTRA_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo
 export ASTRA_COMMIT
 
 echo "==> Running live-build (this downloads Debian $SUITE packages)"
-lb build 2>&1 | tee "$WORK/live-build.log"
+lb build 2>&1 | tee "$WORK/astra-build.log"
 
 ISO_SRC="$(find "$WORK" -maxdepth 1 -type f -name '*.iso' ! -name '*test*' | head -n 1 || true)"
 if [ -z "$ISO_SRC" ] || [ ! -s "$ISO_SRC" ]; then
