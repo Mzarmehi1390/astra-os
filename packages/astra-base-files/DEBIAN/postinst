@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+# Dedicated group allowed to start the Astra Control Center with its system
+# management privileges. Users are added by the installer (or manually).
+if ! getent group astra-tui >/dev/null 2>&1; then
+  addgroup --system astra-tui >/dev/null 2>&1 || groupadd --system astra-tui
+fi
+
+if [ -f /etc/sudoers.d/astra-tui ]; then
+  chown root:root /etc/sudoers.d/astra-tui
+  chmod 0440 /etc/sudoers.d/astra-tui
+  if command -v visudo >/dev/null 2>&1; then
+    visudo -cf /etc/sudoers.d/astra-tui >/dev/null
+  fi
+fi
+
+install -d -m 0755 /etc/astra
+install -d -m 0755 /var/log/journal
+systemctl daemon-reload >/dev/null 2>&1 || true
+
+exit 0

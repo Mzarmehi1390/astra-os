@@ -1,0 +1,200 @@
+//! Background command execution with streamed output for long-running
+//! operations (APT, NetworkManager, systemd, maintenance tasks).
+
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+#[derive(Debug)]
+pub enum JobEvent {
+    Line(String),
+    Finished(Result<i32, String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct JobSpec {
+    pub title: String,
+    pub display: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub privileged: bool,
+}
+
+impl JobSpec {
+    pub fn new(
+        title: impl Into<String>,
+        display: impl Into<String>,
+        program: impl Into<String>,
+        args: &[&str],
+        privileged: bool,
+    ) -> Self {
+        JobSpec {
+            title: title.into(),
+            display: display.into(),
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            privileged,
+        }
+    }
+}
+
+fn sudo_without_password() -> bool {
+    Command::new("sudo")
+        .args(["-n", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn sanitize_line(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .take(600)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+fn forward_lines<R: Read + Send + 'static>(reader: R, tx: Sender<JobEvent>) {
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&buf);
+                let line = sanitize_line(text.trim_end_matches(['\n', '\r']));
+                if !line.is_empty() && tx.send(JobEvent::Line(line)).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Start a job in a worker thread. Returns a receiver for its events, or an
+/// error if administrative privileges are required but unavailable.
+pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
+    let is_root = unsafe { libc::geteuid() } == 0;
+    if spec.privileged && !is_root && !sudo_without_password() {
+        return Err(
+            "Administrative privileges are required. Start astra-tui as root (sudo astra-tui) or as a member of the astra-tui group."
+                .to_string(),
+        );
+    }
+
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut command = if spec.privileged && !is_root {
+            let mut c = Command::new("sudo");
+            c.arg("-n").arg("--").arg(&spec.program);
+            c
+        } else {
+            Command::new(&spec.program)
+        };
+        command
+            .args(&spec.args)
+            .env("LC_ALL", "C")
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = tx.send(JobEvent::Finished(Err(format!("cannot start {}: {e}", spec.program))));
+                return;
+            }
+        };
+
+        let mut readers = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            let tx_out = tx.clone();
+            readers.push(thread::spawn(move || forward_lines(stdout, tx_out)));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let tx_err = tx.clone();
+            readers.push(thread::spawn(move || forward_lines(stderr, tx_err)));
+        }
+
+        let result = match child.wait() {
+            Ok(status) => {
+                let code = status.code();
+                if status.success() {
+                    Ok(code.unwrap_or(0))
+                } else if let Some(c) = code {
+                    let _ = tx.send(JobEvent::Line(format!("Command exited with status {c}.")));
+                    Ok(c)
+                } else {
+                    Err("Command was terminated by a signal.".to_string())
+                }
+            }
+            Err(e) => Err(format!("failed waiting for {}: {e}", spec.program)),
+        };
+
+        for reader in readers {
+            let _ = reader.join();
+        }
+        let _ = tx.send(JobEvent::Finished(result));
+    });
+
+    Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn job_streams_output_and_exit_code() {
+        let spec = JobSpec::new(
+            "Echo test",
+            "sh -c echo",
+            "sh",
+            &["-c", "echo ASTRA_JOB_LINE; echo err-line >&2; exit 3"],
+            false,
+        );
+        let rx = spawn_job(spec).unwrap();
+        let mut lines = Vec::new();
+        let mut finished = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && finished.is_none() {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(JobEvent::Line(l)) => lines.push(l),
+                Ok(JobEvent::Finished(r)) => finished = Some(r),
+                Err(_) => {}
+            }
+        }
+        assert!(lines.iter().any(|l| l == "ASTRA_JOB_LINE"), "lines: {lines:?}");
+        assert!(lines.iter().any(|l| l == "err-line"), "lines: {lines:?}");
+        assert_eq!(finished.unwrap().unwrap(), 3);
+    }
+
+    #[test]
+    fn missing_program_is_reported() {
+        let spec = JobSpec::new("Missing", "missing", "/no/such/program-astra", &[], false);
+        let rx = spawn_job(spec).unwrap();
+        let mut finished = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && finished.is_none() {
+            if let Ok(JobEvent::Finished(r)) = rx.recv_timeout(Duration::from_millis(200)) {
+                finished = Some(r);
+            }
+        }
+        assert!(finished.unwrap().is_err());
+    }
+
+    #[test]
+    fn sanitizer_strips_control_characters() {
+        assert_eq!(sanitize_line("  hello\u{1b}[0m  \n"), "  hello[0m");
+        assert_eq!(sanitize_line("plain\r"), "plain");
+    }
+}

@@ -1,0 +1,12 @@
+Package: astra-installer
+Version: @VERSION@
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: Astra OS Contributors <astra@users.noreply.github.com>
+Depends: astra-base-files, bash, coreutils, util-linux, parted, gdisk, e2fsprogs, dosfstools, mtools, rsync, grub2-common, os-prober, efibootmgr, whiptail, adduser, passwd, systemd, sudo, kmod
+Description: Astra OS text-mode system installer
+ Installs Astra OS from the live environment onto internal or removable
+ storage. Supports whole-disk installation (BIOS or UEFI), installation
+ into unallocated space alongside existing operating systems, and fully
+ unattended operation for automated validation.

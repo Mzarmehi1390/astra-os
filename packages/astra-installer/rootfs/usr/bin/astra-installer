@@ -1,0 +1,801 @@
+#!/bin/bash
+# astra-installer — Astra OS text-mode system installer.
+#
+# Modes:
+#   wipe  Erase the selected disk and install Astra OS using the whole disk.
+#   free  Create one new root partition in the largest unallocated region of
+#         the selected disk, keeping every existing partition untouched.
+#         UEFI installs reuse the disk's existing EFI System Partition.
+#
+# The installer copies the running live root filesystem (rsync), writes a new
+# fstab, creates the administrator account, installs GRUB for the detected
+# firmware mode and verifies the result before unmounting.
+set -Eeuo pipefail
+
+LIB_DIR="${ASTRA_INSTALLER_LIB_DIR:-/usr/lib/astra}"
+# shellcheck source=/usr/lib/astra/installer-lib.sh
+. "$LIB_DIR/installer-lib.sh"
+
+VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
+BACKTITLE="Astra OS $VERSION Installer"
+MNT="${ASTRA_INSTALL_MNT:-/mnt/astra-install}"
+LOG="${ASTRA_INSTALLER_LOG:-/var/log/astra-installer.log}"
+MIN_DISK_MIB=4096
+MIN_FREE_MIB=3072
+SOURCE_FS="$(findmnt -n -o FSTYPE / 2>/dev/null || echo unknown)"
+UEFI=0
+[ -d /sys/firmware/efi ] && UEFI=1
+DEB_ARCH="$(dpkg --print-architecture)"
+
+UNATTENDED=0
+ASSUME_YES=0
+MODE=""
+DISK=""
+HOSTNAME_VAL=""
+FULLNAME_VAL=""
+USERNAME_VAL=""
+PASSWORD_VAL=""
+ERRORS=0
+
+FREE_START=""
+FREE_END=""
+FREE_SIZE=""
+ESP_PART=""
+ROOT_PART=""
+ROOT_UUID=""
+ESP_UUID=""
+CLEANED=0
+
+usage() {
+  cat <<EOF
+Astra OS Installer $VERSION
+
+Usage: astra-installer [options]
+
+Interactive operation needs no options. Unattended operation:
+  --unattended          Run without any prompts (requires --yes, --disk, --password)
+  --yes                 Confirm destructive disk operations
+  --mode wipe|free      Whole-disk install or use unallocated space (default: wipe)
+  --disk DEVICE         Target disk, for example /dev/sda or /dev/nvme0n1
+  --hostname NAME       System hostname (default: astra)
+  --fullname NAME       Administrator's full name (default: Astra User)
+  --username NAME       Administrator login name (default: astra)
+  --password PASS       Administrator password (minimum 6 characters)
+  --help                Show this help
+
+Modes:
+  wipe  Erases the entire selected disk. Creates an EFI System Partition plus
+        ext4 root on UEFI systems, or one bootable ext4 root on BIOS systems.
+  free  Keeps all existing partitions and creates a new ext4 root partition in
+        the largest free region. UEFI systems need an existing EFI System
+        Partition on a GPT disk; BIOS systems need an msdos partition table.
+EOF
+}
+
+log() {
+  local line
+  line="[$(date -u +%H:%M:%S)] $*"
+  printf '%s\n' "$line"
+  printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
+}
+
+die() {
+  log "ERROR: $*"
+  exit 1
+}
+
+cleanup() {
+  [ "$CLEANED" -eq 1 ] && return 0
+  CLEANED=1
+  set +e
+  if mountpoint -q "$MNT" 2>/dev/null; then
+    sync
+    umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R "$MNT" 2>/dev/null; }
+  fi
+  rmdir "$MNT" 2>/dev/null || true
+}
+
+on_err() {
+  local rc=$?
+  log "ERROR: installer command failed (exit $rc)"
+  if [ -f "$LOG" ]; then
+    tail -n 25 "$LOG" 2>/dev/null | sed 's/^/  | /' >&2 || true
+  fi
+  exit "$rc"
+}
+trap on_err ERR
+trap cleanup EXIT
+
+run_step() {
+  local desc="$1"; shift
+  log "==> $desc"
+  if ! "$@" >> "$LOG" 2>&1; then
+    local rc=$?
+    log "ERROR: $desc failed (exit $rc)"
+    tail -n 30 "$LOG" 2>/dev/null | sed 's/^/  | /' >&2 || true
+    exit "$rc"
+  fi
+}
+
+in_target() {
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root TERM="${TERM:-linux}" LANG=C \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    DEBIAN_FRONTEND=noninteractive "$@"
+}
+
+whiptail_msg() {
+  local title="$1" text="$2"
+  whiptail --backtitle "$BACKTITLE" --title "$title" --msgbox "$text" 20 78 || true
+}
+
+ask_input() {
+  local title="$1" text="$2" default="${3:-}" height="${4:-10}" width="${5:-72}"
+  whiptail --backtitle "$BACKTITLE" --title "$title" --inputbox "$text" "$height" "$width" "$default" 3>&1 1>&2 2>&3
+}
+
+ask_password() {
+  local title="$1" text="$2"
+  whiptail --backtitle "$BACKTITLE" --title "$title" --passwordbox "$text" 10 72 3>&1 1>&2 2>&3
+}
+
+format_mib() {
+  awk -v mib="${1:-0}" 'BEGIN { printf "%.0f MiB (%.1f GiB)", mib, mib / 1024 }'
+}
+
+disk_model() {
+  local model
+  model="$(lsblk -dn -o MODEL "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  printf '%s' "${model:-Unknown device}"
+}
+
+disk_size() {
+  lsblk -dn -o SIZE "$1" 2>/dev/null | tr -d '[:space:]'
+}
+
+disk_tran() {
+  local tran
+  tran="$(lsblk -dn -o TRAN "$1" 2>/dev/null | tr -d '[:space:]')"
+  printf '%s' "${tran:-internal}"
+}
+
+disk_size_bytes() {
+  blockdev --getsize64 "$1" 2>/dev/null || echo 0
+}
+
+disk_is_live_source() {
+  local disk="$1"
+  lsblk -nrpo NAME,MOUNTPOINTS "$disk" 2>/dev/null | grep -Eq '/(run/live|lib/live/mount)(/|$)'
+}
+
+disk_has_mounted_partitions() {
+  local disk="$1"
+  [ -n "$(lsblk -nrpo NAME,MOUNTPOINTS "$disk" 2>/dev/null | tail -n +2 | awk -F' ' '{ for (i=2; i<=NF; i++) if ($i != "") { print; next } }')" ]
+}
+
+all_disks() {
+  lsblk -dn -o NAME,TYPE 2>/dev/null | awk '$2 == "disk" { print $1 }' | while read -r name; do
+    case "$name" in
+      zram*|ram*|loop*|nbd*|sr*) continue ;;
+    esac
+    [ -b "/dev/$name" ] && printf '/dev/%s\n' "$name"
+  done
+}
+
+disk_details() {
+  local disk="$1" table model size tran boot
+  table="$(partition_table_type "$disk" 2>/dev/null || true)"
+  [ -n "$table" ] || table="none/unreadable"
+  model="$(disk_model "$disk")"
+  size="$(disk_size "$disk")"
+  tran="$(disk_tran "$disk")"
+  boot="BIOS"; [ "$UEFI" -eq 1 ] && boot="UEFI"
+  cat <<EOF
+Disk:            $disk
+Model:           $model
+Size:            $size
+Transport:       $tran
+Partition table: $table
+Firmware mode:   $boot
+Source rootfs:   $SOURCE_FS ($DEB_ARCH)
+
+Current layout:
+$(lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS "$disk" 2>/dev/null | sed 's/^/  /')
+EOF
+}
+
+find_esp() {
+  local disk="$1" part fstype ptype
+  while read -r part; do
+    [ -n "$part" ] || continue
+    fstype="$(blkid -s TYPE -o value "$part" 2>/dev/null || true)"
+    ptype="$(lsblk -no PARTTYPE "$part" 2>/dev/null | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+    if [ "$fstype" = "vfat" ] && [ "$ptype" = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]; then
+      printf '%s\n' "$part"
+      return 0
+    fi
+  done < <(lsblk -nrpo NAME "$disk" | tail -n +2)
+  return 1
+}
+
+refresh_free_region() {
+  local disk="$1" output
+  FREE_START=""; FREE_END=""; FREE_SIZE=""
+  output="$(parted -m -s "$disk" unit MiB print free 2>>"$LOG" || true)"
+  read -r FREE_START FREE_END FREE_SIZE < <(printf '%s\n' "$output" | largest_free_region) || true
+  [ -n "$FREE_SIZE" ]
+}
+
+wait_for_partition() {
+  local part="$1" i parent
+  for i in $(seq 1 30); do
+    [ -b "$part" ] && return 0
+    parent="$(lsblk -no PKNAME "$part" 2>/dev/null | head -n 1 || true)"
+    [ -n "$parent" ] && partprobe "/dev/$parent" >/dev/null 2>&1 || true
+    udevadm settle >/dev/null 2>&1 || true
+    sleep 0.5
+  done
+  return 1
+}
+
+select_disk_interactive() {
+  local mode="$1" menu=() dev label tran model size choice n
+  while read -r dev; do
+    [ -n "$dev" ] || continue
+    tran="$(disk_tran "$dev")"
+    model="$(disk_model "$dev")"
+    size="$(disk_size "$dev")"
+    menu+=("$dev" "$size  $model  [$tran]")
+  done < <(all_disks)
+  [ "${#menu[@]}" -gt 0 ] || { whiptail_msg "No disks" "No installable block devices were found."; return 1; }
+
+  for n in $(seq 1 50); do
+    if ! choice="$(whiptail --backtitle "$BACKTITLE" --title "Select target disk" \
+        --menu "Choose the disk to use for the Astra OS installation.\n\nAll data on the selected disk is erased in 'Erase disk' mode.\nIn 'Use unallocated space' mode existing partitions are kept." \
+        22 84 10 "${menu[@]}" 3>&1 1>&2 2>&3)"; then
+      return 1
+    fi
+    DISK="$choice"
+    if disk_is_live_source "$DISK"; then
+      whiptail_msg "Disk contains the running live system" \
+        "$DISK hosts the live medium this installer is running from.\n\nInstalling to it would overwrite the filesystem while it is in use. Choose another disk (or boot the live medium with the 'toram' option)."
+      continue
+    fi
+    if [ "$mode" = "free" ]; then
+      if ! refresh_free_region "$DISK"; then
+        whiptail_msg "No free space" "$DISK has no unallocated space.\n\nShrink or move an existing partition first, or choose 'Erase disk' mode."
+        continue
+      fi
+      if ! size_at_least "$FREE_SIZE" "$MIN_FREE_MIB"; then
+        whiptail_msg "Not enough free space" \
+          "The largest unallocated region on $DISK is $(format_mib "$FREE_SIZE").\n\nAt least $(format_mib "$MIN_FREE_MIB") of free space is required."
+        continue
+      fi
+      if [ "$UEFI" -eq 1 ]; then
+        if [ "$(partition_table_type "$DISK")" != "gpt" ]; then
+          whiptail_msg "GPT required" "UEFI installations into free space require a GPT disk.\n\n$DISK uses '$(partition_table_type "$DISK")'. Choose another disk or use 'Erase disk' mode."
+          continue
+        fi
+        if ! ESP_PART="$(find_esp "$DISK")"; then
+          whiptail_msg "EFI System Partition not found" \
+            "UEFI boot requires an existing EFI System Partition (FAT32, ESP flag) on $DISK.\n\nIt will be reused without formatting. Choose another disk or use 'Erase disk' mode."
+          continue
+        fi
+      else
+        if [ "$(partition_table_type "$DISK")" != "msdos" ]; then
+          whiptail_msg "msdos partition table required" \
+            "BIOS installation into free space currently supports msdos partition tables only.\n\n$DISK uses '$(partition_table_type "$DISK")'. Choose another disk or use 'Erase disk' mode."
+          continue
+        fi
+      fi
+    fi
+    return 0
+  done
+  return 1
+}
+
+prompt_details() {
+  local answer
+  # Hostname
+  while true; do
+    if ! answer="$(ask_input "Hostname" "Enter the system hostname (letters, digits and hyphens):" "${HOSTNAME_VAL:-astra}")"; then return 1; fi
+    if validate_hostname "$answer"; then HOSTNAME_VAL="$answer"; break; fi
+    whiptail_msg "Invalid hostname" "The hostname '$answer' is not valid.\n\nUse 1-63 letters, digits or hyphens, starting and ending with a letter or digit."
+  done
+  # Administrator full name
+  while true; do
+    if ! answer="$(ask_input "Administrator name" "Enter the full name for the administrator account:" "${FULLNAME_VAL:-Astra User}")"; then return 1; fi
+    answer="${answer//,/ }"
+    if validate_fullname "$answer"; then FULLNAME_VAL="$answer"; break; fi
+    whiptail_msg "Invalid name" "Enter a non-empty name of at most 64 characters without colons or control characters."
+  done
+  # Username
+  while true; do
+    if ! answer="$(ask_input "Username" "Enter the administrator login name (lowercase letters, digits, '_' or '-'):" "${USERNAME_VAL:-astra}")"; then return 1; fi
+    if validate_username "$answer"; then USERNAME_VAL="$answer"; break; fi
+    whiptail_msg "Invalid username" "The username '$answer' is not valid.\n\nUse up to 32 lowercase letters, digits, '_' or '-', starting with a letter or '_', and not a reserved system name."
+  done
+  # Password
+  local first second
+  while true; do
+    if ! first="$(ask_password "Password" "Enter the password for $USERNAME_VAL (minimum 6 characters):")"; then return 1; fi
+    if ! validate_password "$first"; then
+      whiptail_msg "Invalid password" "The password must contain at least 6 characters and no tabs or line breaks."
+      continue
+    fi
+    if ! second="$(ask_password "Confirm password" "Re-enter the password to confirm:")"; then return 1; fi
+    if [ "$first" = "$second" ]; then PASSWORD_VAL="$first"; break; fi
+    whiptail_msg "Passwords do not match" "The two passwords were different. Please try again."
+  done
+  return 0
+}
+
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --unattended) UNATTENDED=1 ;;
+      --yes|-y) ASSUME_YES=1 ;;
+      --mode) MODE="${2:?--mode requires wipe or free}"; shift ;;
+      --disk) DISK="${2:?--disk requires a device path}"; shift ;;
+      --hostname) HOSTNAME_VAL="${2:?--hostname requires a value}"; shift ;;
+      --fullname) FULLNAME_VAL="${2:?--fullname requires a value}"; shift ;;
+      --username) USERNAME_VAL="${2:?--username requires a value}"; shift ;;
+      --password) PASSWORD_VAL="${2:?--password requires a value}"; shift ;;
+      --help|-h) usage; exit 0 ;;
+      *) echo "astra-installer: unknown option '$1'" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+}
+
+interactive_plan() {
+  local choice summary confirm_text
+  whiptail --backtitle "$BACKTITLE" --title "Welcome" --msgbox \
+    "Astra OS $VERSION installer\n\nThis installer copies the running Astra OS live system onto a disk and makes it bootable.\n\nFirmware mode detected: $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\nArchitecture: $DEB_ARCH\n\nYou will choose a target disk, review its current layout, and confirm before anything is written." \
+    20 78 || true
+
+  if ! choice="$(whiptail --backtitle "$BACKTITLE" --title "Installation mode" --menu \
+      "Choose how Astra OS should use the disk:" 16 78 4 \
+      "wipe" "Erase a whole disk and install Astra OS on it" \
+      "free" "Use unallocated space and keep existing partitions (dual boot)" \
+      3>&1 1>&2 2>&3)"; then
+    log "Cancelled by user."
+    exit 0
+  fi
+  MODE="$choice"
+
+  select_disk_interactive "$MODE" || { log "Cancelled by user."; exit 0; }
+
+  local bytes
+  bytes="$(disk_size_bytes "$DISK")"
+  if [ "$MODE" = "wipe" ]; then
+    if ! size_at_least "$((bytes / 1048576))" "$MIN_DISK_MIB"; then
+      whiptail_msg "Disk too small" "$DISK is $(disk_size "$DISK"); at least $(format_mib "$MIN_DISK_MIB") is required."
+      exit 1
+    fi
+    if disk_has_mounted_partitions "$DISK"; then
+      whiptail_msg "Disk is in use" "One or more partitions on $DISK are currently mounted.\n\nUnmount them before installing, or choose another disk."
+      exit 1
+    fi
+    if [ "$UEFI" -eq 1 ]; then
+      summary="$(disk_details "$DISK")
+
+Plan (UEFI / GPT):
+  Partition 1: 512 MiB FAT32 EFI System Partition (/boot/efi), formatted
+  Partition 2: remaining space ext4 root (/), formatted"
+    else
+      if [ "$DEB_ARCH" = "arm64" ]; then
+        whiptail_msg "UEFI required" "Astra OS on arm64 installs only when the installer is booted in UEFI mode."
+        exit 1
+      fi
+      summary="$(disk_details "$DISK")
+
+Plan (BIOS / msdos):
+  Partition 1: whole disk ext4 root (/), formatted
+  GRUB boot code: installed to the disk boot sector"
+    fi
+    confirm_text="WARNING: ALL DATA ON $DISK WILL BE PERMANENTLY ERASED.\n\n$summary\n\nContinue?"
+    if ! whiptail --backtitle "$BACKTITLE" --title "Confirm disk erase" --defaultno --yesno "$confirm_text" 26 86; then
+      log "Cancelled by user at disk-erase confirmation."
+      exit 0
+    fi
+    local typed
+    while true; do
+      if ! typed="$(ask_input "Type to confirm" "Type the disk device path exactly to confirm erasing it:\n\n$DISK" "")"; then
+        log "Cancelled by user."; exit 0
+      fi
+      [ "$typed" = "$DISK" ] && break
+      whiptail_msg "Confirmation mismatch" "You typed '$typed'. Type '$DISK' exactly, or press Cancel to stop."
+    done
+  else
+    # Refresh the validated free region for the chosen disk.
+    refresh_free_region "$DISK" || { whiptail_msg "No free space" "No usable free space found on $DISK."; exit 1; }
+    if ! size_at_least "$FREE_SIZE" "$MIN_FREE_MIB"; then
+      whiptail_msg "Not enough free space" "At least $(format_mib "$MIN_FREE_MIB") of contiguous free space is required; found $(format_mib "$FREE_SIZE")."
+      exit 1
+    fi
+    local esp_line=""
+    if [ "$UEFI" -eq 1 ]; then esp_line="  Existing EFI System Partition reused (not formatted): $ESP_PART"; fi
+    summary="$(disk_details "$DISK")
+
+Plan (free space — existing partitions are NOT modified):
+  New root partition: $(format_mib "$FREE_SIZE") from ${FREE_START} MiB to ${FREE_END} MiB, ext4, formatted
+$esp_line
+  GRUB: installed for $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) and added to the boot configuration"
+    confirm_text="Review the plan carefully.\n\n$summary\n\nExisting partitions will be preserved. Continue?"
+    if ! whiptail --backtitle "$BACKTITLE" --title "Confirm free-space install" --defaultno --yesno "$confirm_text" 26 86; then
+      log "Cancelled by user at confirmation."
+      exit 0
+    fi
+  fi
+
+  if ! prompt_details; then log "Cancelled by user."; exit 0; fi
+
+  if ! whiptail --backtitle "$BACKTITLE" --title "Ready to install" --yesno \
+      "Astra OS will now be installed.\n\n  Disk:      $DISK\n  Mode:      $MODE\n  Firmware:  $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\n  Hostname:  $HOSTNAME_VAL\n  User:      $USERNAME_VAL ($FULLNAME_VAL)\n\nProceed with installation?" 18 74; then
+    log "Cancelled by user before installation."
+    exit 0
+  fi
+}
+
+finalize_plan_unattended() {
+  [ "$ASSUME_YES" -eq 1 ] || die "unattended installation requires --yes to confirm destructive disk operations"
+  [ -n "$DISK" ] || die "--disk is required in unattended mode"
+  [ -b "$DISK" ] || die "target disk does not exist: $DISK"
+  MODE="${MODE:-wipe}"
+  HOSTNAME_VAL="${HOSTNAME_VAL:-astra}"
+  FULLNAME_VAL="${FULLNAME_VAL:-Astra User}"
+  USERNAME_VAL="${USERNAME_VAL:-astra}"
+  [ -n "$PASSWORD_VAL" ] || die "--password is required in unattended mode"
+
+  validate_hostname "$HOSTNAME_VAL" || die "invalid hostname: $HOSTNAME_VAL"
+  validate_username "$USERNAME_VAL" || die "invalid username: $USERNAME_VAL"
+  FULLNAME_VAL="${FULLNAME_VAL//,/ }"
+  validate_fullname "$FULLNAME_VAL" || die "invalid full name"
+  validate_password "$PASSWORD_VAL" || die "invalid password (minimum 6 characters, no tabs or line breaks)"
+
+  case "$MODE" in
+    wipe)
+      if ! size_at_least "$(( $(disk_size_bytes "$DISK") / 1048576 ))" "$MIN_DISK_MIB"; then
+        die "disk too small: $DISK ($(disk_size "$DISK")); need at least $(format_mib "$MIN_DISK_MIB")"
+      fi
+      if disk_is_live_source "$DISK"; then die "$DISK contains the running live medium"; fi
+      if disk_has_mounted_partitions "$DISK"; then die "partitions on $DISK are mounted"; fi
+      ;;
+    free)
+      local table
+      table="$(partition_table_type "$DISK" || true)"
+      if ! refresh_free_region "$DISK"; then die "no unallocated space on $DISK"; fi
+      size_at_least "$FREE_SIZE" "$MIN_FREE_MIB" || die "largest free region is $(format_mib "$FREE_SIZE"); need $(format_mib "$MIN_FREE_MIB")"
+      if [ "$UEFI" -eq 1 ]; then
+        [ "$table" = "gpt" ] || die "UEFI free-space install requires a GPT disk (found: ${table:-unknown})"
+        ESP_PART="$(find_esp "$DISK")" || die "no existing EFI System Partition on $DISK"
+      else
+        [ "$table" = "msdos" ] || die "BIOS free-space install requires an msdos partition table (found: ${table:-unknown})"
+      fi
+      ;;
+    *) die "invalid mode '$MODE' (expected wipe or free)" ;;
+  esac
+}
+
+partition_and_format() {
+  local table disk_bytes_mib new_part_num n before_parts after_num
+
+  if [ "$MODE" = "wipe" ]; then
+    if [ "$UEFI" -eq 1 ]; then
+      run_step "Erasing $DISK and creating GPT partitions (ESP + root)" bash -c '
+        set -e
+        wipefs -a "$1"
+        parted -s "$1" mklabel gpt
+        parted -s "$1" mkpart ESP fat32 1MiB 513MiB
+        parted -s "$1" set 1 esp on
+        parted -s "$1" mkpart astra-root ext4 513MiB 100%
+      ' _ "$DISK"
+      ESP_PART="$(part_path "$DISK" 1)"
+      ROOT_PART="$(part_path "$DISK" 2)"
+    else
+      run_step "Erasing $DISK and creating an msdos root partition" bash -c '
+        set -e
+        wipefs -a "$1"
+        parted -s "$1" mklabel msdos
+        parted -s "$1" mkpart primary ext4 1MiB 100%
+      ' _ "$DISK"
+      ROOT_PART="$(part_path "$DISK" 1)"
+    fi
+    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true' _ "$DISK"
+    wait_for_partition "$ROOT_PART" || die "root partition $ROOT_PART did not appear"
+    if [ "$UEFI" -eq 1 ]; then
+      wait_for_partition "$ESP_PART" || die "EFI System Partition $ESP_PART did not appear"
+    fi
+  else
+    # Free-space mode: add exactly one partition inside the validated region.
+    table="$(partition_table_type "$DISK")"
+    before_parts="$(lsblk -nrpo PARTN "$DISK" 2>/dev/null | tr -d ' ' | tr '\n' ' ')"
+    if [ "$table" = "gpt" ]; then
+      run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
+        parted -s "$DISK" mkpart astra-root ext4 "${FREE_START}MiB" "${FREE_END}MiB"
+    else
+      run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
+        parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "${FREE_END}MiB"
+    fi
+    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true' _ "$DISK"
+    new_part_num=""
+    for n in $(lsblk -nrpo PARTN "$DISK" 2>/dev/null | tr -d ' '); do
+      case " $before_parts " in
+        *" $n "*) ;;
+        *) new_part_num="$n"; break ;;
+      esac
+    done
+    [ -n "$new_part_num" ] || die "could not determine the new partition number"
+    ROOT_PART="$(part_path "$DISK" "$new_part_num")"
+    wait_for_partition "$ROOT_PART" || die "new root partition $ROOT_PART did not appear"
+    if [ "$UEFI" -eq 1 ]; then
+      [ -b "$ESP_PART" ] || die "EFI System Partition $ESP_PART is missing"
+    fi
+  fi
+
+  run_step "Formatting root filesystem (ext4) on $ROOT_PART" bash -c '
+    set -e
+    wipefs -a "$1" >/dev/null 2>&1 || true
+    mkfs.ext4 -F -L ASTRA_ROOT -m 1 "$1"
+  ' _ "$ROOT_PART"
+  if [ "$MODE" = "wipe" ] && [ "$UEFI" -eq 1 ]; then
+    run_step "Formatting EFI System Partition (FAT32) on $ESP_PART" bash -c '
+      set -e
+      wipefs -a "$1" >/dev/null 2>&1 || true
+      mkfs.vfat -F 32 -n ASTRA_ESP "$1"
+    ' _ "$ESP_PART"
+  fi
+
+  ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
+  [ -n "$ROOT_UUID" ] || die "cannot read UUID of $ROOT_PART"
+  if [ "$UEFI" -eq 1 ]; then
+    ESP_UUID="$(blkid -s UUID -o value "$ESP_PART")"
+    [ -n "$ESP_UUID" ] || die "cannot read UUID of $ESP_PART"
+  fi
+}
+
+mount_target() {
+  install -d -m 0755 "$MNT"
+  run_step "Mounting target root filesystem" mount "$ROOT_PART" "$MNT"
+  install -d -m 0755 "$MNT/boot/efi"
+  if [ "$UEFI" -eq 1 ]; then
+    run_step "Mounting EFI System Partition at /boot/efi" mount "$ESP_PART" "$MNT/boot/efi"
+  fi
+}
+
+copy_system() {
+  run_step "Copying the Astra OS live system to the target disk" \
+    rsync -aHAXx --info=stats2 \
+      --exclude=/proc/'*' --exclude=/sys/'*' --exclude=/dev/'*' --exclude=/run/'*' \
+      --exclude=/tmp/'*' --exclude=/mnt/'*' --exclude=/media/'*' --exclude=/lost+found \
+      --exclude=/home/astra --exclude=/boot/efi/'*' \
+      --exclude=/lib/live/mount/'*' --exclude=/run/live/'*' \
+      --exclude=/var/lib/live/config/'*' --exclude=/var/log/journal/'*' \
+      --exclude=/etc/machine-id \
+      / "$MNT"/
+
+  # Runtime directories skipped by --one-file-system must exist on the target.
+  install -d -m 0755 "$MNT/proc" "$MNT/sys" "$MNT/dev" "$MNT/run" "$MNT/mnt" "$MNT/media"
+  install -d -m 0755 "$MNT/home" "$MNT/boot/efi" "$MNT/lib/live/mount" "$MNT/var/log/journal"
+  install -d -m 1777 "$MNT/tmp"
+  install -d -m 0700 "$MNT/root"
+  # The target ESP is mounted over this directory; do not leave live files there.
+  if [ "$UEFI" -eq 1 ]; then
+    find "$MNT/boot/efi" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+  fi
+}
+
+configure_target() {
+  local target_etc="$MNT/etc"
+  log "==> Configuring hostname, users, fstab and bootloader"
+
+  # Remove the ephemeral live user and its group; the real administrator is
+  # created below from the installer's answers.
+  if grep -q '^astra:' "$target_etc/passwd" 2>/dev/null; then
+    chroot "$MNT" userdel astra >>"$LOG" 2>&1 || true
+  fi
+  if grep -q '^astra:' "$target_etc/group" 2>/dev/null; then
+    chroot "$MNT" groupdel astra >>"$LOG" 2>&1 || true
+  fi
+  rm -rf "$MNT/home/astra" "$MNT/home/user"
+
+  # Remove live-config's autologin and passwordless-sudo artefacts. Installed
+  # systems present a normal login prompt; the Control Center is launched by
+  # /etc/profile.d/astra-tui.sh after authentication.
+  grep -rl --include='*.conf' -- '--autologin' "$target_etc/systemd/system" 2>/dev/null | while read -r f; do
+    rm -f "$f"
+  done || true
+  if [ -d "$target_etc/sudoers.d" ]; then
+    find "$target_etc/sudoers.d" -maxdepth 1 -type f ! -name 'astra-tui' ! -name 'README' -delete
+  fi
+
+  # Hostname and hosts.
+  printf '%s\n' "$HOSTNAME_VAL" > "$target_etc/hostname"
+  cat > "$target_etc/hosts" <<EOF
+127.0.0.1 localhost
+127.0.1.1 $HOSTNAME_VAL
+
+::1 localhost ip6-localhost ip6-loopback
+ff02::1 ip6-allnodes
+ff02::2 ip6-allrouters
+EOF
+
+  # Fresh machine identity.
+  rm -f "$target_etc/machine-id" "$MNT/var/lib/dbus/machine-id"
+  mkdir -p "$MNT/var/lib/dbus"
+  if ! chroot "$MNT" systemd-machine-id-setup >>"$LOG" 2>&1; then
+    od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$target_etc/machine-id"
+    printf '\n' >> "$target_etc/machine-id"
+    ln -sfn /etc/machine-id "$MNT/var/lib/dbus/machine-id"
+  fi
+
+  # fstab generated from the freshly created filesystems.
+  {
+    echo "# /etc/fstab — generated by astra-installer on $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "UUID=$ROOT_UUID / ext4 errors=remount-ro 0 1"
+    if [ "$UEFI" -eq 1 ]; then
+      echo "UUID=$ESP_UUID /boot/efi vfat umask=0077 0 2"
+    fi
+  } > "$target_etc/fstab"
+
+  # Create the administrator.
+  run_step "Creating administrator account $USERNAME_VAL" \
+    chroot "$MNT" adduser --disabled-password --gecos "$FULLNAME_VAL" "$USERNAME_VAL"
+  log "==> Setting the administrator password"
+  if ! printf '%s:%s\n' "$USERNAME_VAL" "$PASSWORD_VAL" | chroot "$MNT" chpasswd >>"$LOG" 2>&1; then
+    die "chpasswd failed for $USERNAME_VAL"
+  fi
+  run_step "Adding $USERNAME_VAL to sudo and astra-tui groups" \
+    chroot "$MNT" usermod -aG sudo,astra-tui "$USERNAME_VAL"
+  if ! chroot "$MNT" passwd -S "$USERNAME_VAL" >>"$LOG" 2>&1; then
+    die "password status check failed for $USERNAME_VAL"
+  fi
+
+  # Bind virtual filesystems for maintainer scripts and GRUB tooling.
+  install -d -m 0755 "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT/run"
+  run_step "Mounting virtual filesystems inside the target" bash -c '
+    set -e
+    mount --bind /dev "$1/dev"
+    mount --bind /sys "$1/sys"
+    mount --bind /proc "$1/proc"
+    mount --bind /run "$1/run"
+  ' _ "$MNT"
+
+  # Sudo configuration must remain valid after removing live-config's drop-in.
+  if ! chroot "$MNT" visudo -c >>"$LOG" 2>&1; then
+    die "sudoers validation failed in the target system"
+  fi
+
+  # Regenerate initramfs for the target filesystem layout.
+  run_step "Updating initramfs in the target system" in_target update-initramfs -u -k all
+
+  # Install and configure GRUB for the firmware mode the installer booted in.
+  if [ "$UEFI" -eq 1 ]; then
+    local grub_target
+    case "$DEB_ARCH" in
+      amd64) grub_target="x86_64-efi" ;;
+      arm64) grub_target="arm64-efi" ;;
+      *) die "unsupported architecture for UEFI GRUB: $DEB_ARCH" ;;
+    esac
+    run_step "Installing GRUB for UEFI ($grub_target) to $ESP_PART" \
+      in_target grub-install --target="$grub_target" --efi-directory=/boot/efi --bootloader-id=astra --recheck
+  else
+    run_step "Installing GRUB for BIOS to $DISK" \
+      in_target grub-install --target=i386-pc --boot-directory=/boot --recheck "$DISK"
+  fi
+  run_step "Generating GRUB boot menu (with os-prober for existing systems)" in_target update-grub
+
+  # The autotest unit is only used by validation media; disable it on installed systems.
+  rm -f "$MNT/etc/systemd/system/multi-user.target.wants/astra-autotest.service"
+
+  # Mark the installation and retain the installer log on the target.
+  printf 'installed_at=%s\nsource_disk=%s\nmode=%s\nfirmware=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DISK" "$MODE" "$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)" \
+    > "$target_etc/astra-installed"
+  cp "$LOG" "$MNT/var/log/astra-installer.log" 2>/dev/null || true
+}
+
+verify_installation() {
+  local ok=1 detail=""
+  log "==> Verifying installation"
+
+  if [ ! -b "$ROOT_PART" ] || [ "$(blkid -s UUID -o value "$ROOT_PART" 2>/dev/null || true)" != "$ROOT_UUID" ]; then
+    ok=0; log "VERIFY FAIL: root filesystem UUID changed or partition missing"
+  fi
+  if ! grep -q "^UUID=$ROOT_UUID / ext4 " "$MNT/etc/fstab" 2>/dev/null; then
+    ok=0; log "VERIFY FAIL: root entry missing from fstab"
+  fi
+  if [ "$UEFI" -eq 1 ] && ! grep -q "^UUID=$ESP_UUID /boot/efi vfat " "$MNT/etc/fstab" 2>/dev/null; then
+    ok=0; log "VERIFY FAIL: EFI System Partition entry missing from fstab"
+  fi
+  if ! grep -q "^$USERNAME_VAL:" "$MNT/etc/passwd" 2>/dev/null; then
+    ok=0; log "VERIFY FAIL: administrator account missing"
+  fi
+  if ! grep -q "^$USERNAME_VAL:" "$MNT/etc/shadow" 2>/dev/null || ! grep -q "^$USERNAME_VAL:.*:.*:.*:.*:.*:" "$MNT/etc/shadow" 2>/dev/null; then
+    ok=0; log "VERIFY FAIL: administrator shadow entry missing"
+  fi
+  if ! ls "$MNT"/boot/vmlinuz-* >/dev/null 2>&1; then
+    ok=0; log "VERIFY FAIL: no kernel image in /boot"
+  fi
+  if ! ls "$MNT"/boot/initrd.img-* >/dev/null 2>&1; then
+    ok=0; log "VERIFY FAIL: no initramfs image in /boot"
+  fi
+  if [ ! -s "$MNT/boot/grub/grub.cfg" ]; then
+    ok=0; log "VERIFY FAIL: /boot/grub/grub.cfg missing"
+  fi
+  if [ "$UEFI" -eq 1 ]; then
+    if ! find "$MNT/boot/efi/EFI/astra" -maxdepth 1 -type f \( -name 'grubx64.efi' -o -name 'grubaa64.efi' -o -name 'grub.efi' \) 2>/dev/null | grep -q .; then
+      ok=0; log "VERIFY FAIL: GRUB EFI binary missing under /boot/efi/EFI/astra"
+    fi
+  else
+    if [ ! -s "$MNT/boot/grub/i386-pc/core.img" ]; then
+      ok=0; log "VERIFY FAIL: GRUB BIOS core image missing"
+    fi
+  fi
+  if [ ! -x "$MNT/usr/bin/astra-tui" ] || [ ! -x "$MNT/usr/bin/astra-installer" ]; then
+    ok=0; log "VERIFY FAIL: Astra userland missing in target"
+  fi
+  if [ -f "$MNT/etc/sudoers.d/live" ]; then
+    ok=0; log "VERIFY FAIL: live-config sudoers artefact still present"
+  fi
+  if [ -f "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf" ]; then
+    ok=0; log "VERIFY FAIL: live-config autologin artefact still present"
+  fi
+
+  [ "$ok" -eq 1 ] || die "installation verification failed"
+  sync
+  log "VERIFY OK: root=$ROOT_UUID account=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) grub_cfg=present"
+}
+
+main() {
+  parse_args "$@"
+  [ "$(id -u)" -eq 0 ] || die "astra-installer must be run as root"
+  [ -d "$MNT" ] && mountpoint -q "$MNT" && die "$MNT is already a mountpoint; unmount it first"
+
+  case "$DEB_ARCH" in
+    amd64|arm64) ;;
+    *) die "unsupported architecture: $DEB_ARCH" ;;
+  esac
+  if [ "$DEB_ARCH" = "arm64" ] && [ "$UEFI" -ne 1 ]; then
+    die "Astra OS arm64 requires booting the installer in UEFI mode"
+  fi
+
+  if ! grep -qE '(^| )boot=live( |$)' /proc/cmdline 2>/dev/null; then
+    die "the installer must run from a booted Astra OS live medium (boot=live not found)"
+  fi
+
+  mkdir -p "$(dirname "$LOG")"
+  : > "$LOG"
+  log "Astra OS Installer $VERSION — arch=$DEB_ARCH firmware=$([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) source=$SOURCE_FS"
+
+  if [ "$UNATTENDED" -eq 1 ]; then
+    finalize_plan_unattended
+  else
+    interactive_plan
+  fi
+
+  log "Plan: mode=$MODE disk=$DISK hostname=$HOSTNAME_VAL user=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)"
+  if [ "$MODE" = "free" ]; then
+    log "Free-space plan: region=${FREE_START}-${FREE_END}MiB size=${FREE_SIZE}MiB esp=${ESP_PART:-none}"
+  fi
+
+  partition_and_format
+  mount_target
+  copy_system
+  configure_target
+  verify_installation
+
+  cleanup
+  log "SUCCESS: Astra OS $VERSION installed to $DISK ($MODE mode)."
+  echo "ASTRA-INSTALLER: SUCCESS disk=$DISK mode=$MODE root_uuid=$ROOT_UUID firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)"
+
+  if [ "$UNATTENDED" -eq 0 ]; then
+    if whiptail --backtitle "$BACKTITLE" --title "Installation complete" --yesno \
+        "Astra OS $VERSION was installed successfully to $DISK.\n\n  Hostname: $HOSTNAME_VAL\n  Administrator: $USERNAME_VAL\n  Firmware: $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\n\nThe target filesystems have been unmounted.\n\nReboot now?" 18 74; then
+      reboot
+    fi
+  fi
+}
+
+main "$@"

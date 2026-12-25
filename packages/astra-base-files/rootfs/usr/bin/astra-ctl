@@ -1,0 +1,157 @@
+#!/bin/bash
+# astra-ctl — Astra OS information and health helper.
+set -u
+
+VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
+CMD="${1:-help}"
+
+astra_mode() {
+  if grep -qE '(^| )boot=live( |$)' /proc/cmdline 2>/dev/null; then
+    echo "live"
+  else
+    echo "installed"
+  fi
+}
+
+meminfo_kb() {
+  awk -v key="$1" '$1 == key ":" { print $2; exit }' /proc/meminfo
+}
+
+human_mib() {
+  awk -v kb="${1:-0}" 'BEGIN { printf "%.0f MiB", kb / 1024 }'
+}
+
+cpu_model() {
+  local model=""
+  if command -v lscpu >/dev/null 2>&1; then
+    model="$(lscpu 2>/dev/null | awk -F: '/^Model name:/ { sub(/^[ \t]+/, "", $2); print $2; exit }')"
+  fi
+  if [ -z "$model" ] || [ "$model" = "-" ]; then
+    model="$(awk -F: '/^model name/ { sub(/^[ \t]+/, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null || true)"
+  fi
+  if [ -z "$model" ] && [ -r /sys/firmware/devicetree/base/model ]; then
+    model="$(tr -d '\000' < /sys/firmware/devicetree/base/model)"
+  fi
+  echo "${model:-unknown}"
+}
+
+disk_summary() {
+  df -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs -P -h 2>/dev/null \
+    | awk 'NR == 1 || NR > 1 { print }' | head -n 12
+}
+
+cmd_version() {
+  echo "Astra OS $VERSION ($(dpkg --print-architecture 2>/dev/null || uname -m))"
+}
+
+cmd_mode() {
+  astra_mode
+}
+
+cmd_info() {
+  local os_name kernel arch hostname uptime_s load mode failed mem_total mem_avail
+  os_name="$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Astra OS}")"
+  kernel="$(uname -r)"
+  arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+  hostname="$(hostname 2>/dev/null || echo unknown)"
+  uptime_s="$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)"
+  load="$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo unknown)"
+  mode="$(astra_mode)"
+  failed="$(systemctl --failed --no-legend --plain 2>/dev/null | wc -l | tr -d ' ')"
+  mem_total="$(meminfo_kb MemTotal)"
+  mem_avail="$(meminfo_kb MemAvailable)"
+
+  echo "Astra OS"
+  echo "  Release      : $os_name"
+  echo "  Version      : $VERSION"
+  echo "  Mode         : $mode"
+  echo "  Architecture : $arch"
+  echo "  Kernel       : $kernel"
+  echo "  Hostname     : $hostname"
+  echo "  Uptime       : ${uptime_s}s"
+  echo "  Load average : $load"
+  echo ""
+  echo "Hardware"
+  echo "  CPU          : $(cpu_model)"
+  echo "  Logical CPUs : $(nproc 2>/dev/null || echo unknown)"
+  echo "  Memory       : $(human_mib "$mem_avail") available of $(human_mib "$mem_total")"
+  echo ""
+  echo "Network"
+  if command -v ip >/dev/null 2>&1; then
+    ip -brief addr show scope global 2>/dev/null | sed 's/^/  /' || true
+  fi
+  echo ""
+  echo "Storage"
+  disk_summary | sed 's/^/  /'
+  echo ""
+  echo "Services"
+  echo "  Failed units : $failed"
+  echo "  NetworkManager: $(systemctl is-active NetworkManager.service 2>/dev/null || true)"
+}
+
+cmd_health() {
+  local failures=0 warnings=0 status
+  ok()   { printf 'OK   %s\n' "$*"; }
+  warn() { printf 'WARN %s\n' "$*"; warnings=$((warnings + 1)); }
+  fail() { printf 'FAIL %s\n' "$*"; failures=$((failures + 1)); }
+
+  if [ "$(ps -p 1 -o comm= 2>/dev/null | tr -d ' ')" = "systemd" ]; then ok "systemd is PID 1"; else fail "systemd is not PID 1"; fi
+  if command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; then ok "APT and DPKG present"; else fail "APT/DPKG missing"; fi
+  if [ -z "$(dpkg --audit 2>/dev/null || true)" ]; then ok "dpkg database consistent"; else fail "dpkg --audit reports problems"; fi
+
+  local avail total
+  avail="$(meminfo_kb MemAvailable)"
+  total="$(meminfo_kb MemTotal)"
+  if [ "${avail:-0}" -ge 65536 ]; then
+    ok "memory available: $(human_mib "$avail") of $(human_mib "$total")"
+  else
+    fail "low available memory: $(human_mib "$avail")"
+  fi
+
+  if tmp="$(mktemp /run/astra-health.XXXXXX 2>/dev/null)"; then
+    rm -f "$tmp"
+    ok "temporary filesystem is writable"
+  else
+    fail "cannot write to /run"
+  fi
+
+  status="$(systemctl is-active NetworkManager.service 2>/dev/null || true)"
+  if [ "$status" = "active" ]; then ok "NetworkManager active"; else warn "NetworkManager is ${status:-unknown}"; fi
+
+  local failed_units
+  failed_units="$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $2}' | tr '\n' ' ')"
+  if [ -z "$failed_units" ]; then ok "no failed systemd units"; else warn "failed units: $failed_units"; fi
+
+  if [ "${#failed_units}" -gt 0 ] && [ "$failures" -eq 0 ]; then :; fi
+  echo "Summary: $failures failure(s), $warnings warning(s)"
+  [ "$failures" -eq 0 ]
+}
+
+cmd_help() {
+  cat <<'EOF'
+astra-ctl — Astra OS information and health helper
+
+Usage: astra-ctl <command>
+
+Commands:
+  info      Show release, hardware, network, storage and service summary
+  health    Run read-only health checks (exit 1 on failures)
+  mode      Print 'live' or 'installed'
+  version   Print the Astra OS version
+  selftest  Run the full Astra OS self-test
+  help      Show this help
+
+The interactive Control Center is started with: astra-tui
+System installation from the live medium: astra-installer
+EOF
+}
+
+case "$CMD" in
+  info) cmd_info ;;
+  health) cmd_health ;;
+  mode) cmd_mode ;;
+  version) cmd_version ;;
+  selftest) exec /usr/bin/astra-selftest ;;
+  help|-h|--help) cmd_help ;;
+  *) echo "astra-ctl: unknown command '$CMD'" >&2; cmd_help >&2; exit 2 ;;
+esac

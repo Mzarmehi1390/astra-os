@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Build a bootable Astra OS live ISO with Debian live-build.
+#
+# Usage: scripts/build-iso.sh <amd64|arm64>
+# Environment:
+#   ASTRA_BUILD_DIR  override working directory (default build/iso-<arch>)
+#   ASTRA_DIST_DIR   override output directory (default dist)
+#   ASTRA_KEEP_WORK  set to 1 to keep an existing working directory
+#
+# Must run as root in an environment with live-build, dpkg-deb, cargo, xorriso,
+# debootstrap and (for arm64 cross builds) qemu-user-static + binfmt registered.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ARCH="${1:-amd64}"
+VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
+SUITE="${ASTRA_SUITE:-trixie}"
+WORK="${ASTRA_BUILD_DIR:-$ROOT_DIR/build/iso-$ARCH}"
+DIST="${ASTRA_DIST_DIR:-$ROOT_DIR/dist}"
+PKG_DIR="$ROOT_DIR/build/packages/$ARCH"
+
+case "$ARCH" in
+  amd64)
+    BOOTLOADERS="syslinux,grub-efi"
+    BINARY_IMAGE="iso-hybrid"
+    ;;
+  arm64)
+    BOOTLOADERS="grub-efi"
+    BINARY_IMAGE="iso-hybrid"
+    ;;
+  *) echo "usage: $0 <amd64|arm64>" >&2; exit 2 ;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "error: build-iso.sh must run as root (live-build uses chroot and loop mounts)" >&2
+  exit 1
+fi
+for tool in lb dpkg-deb xorriso debootstrap; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "error: required tool not found: $tool" >&2; exit 1; }
+done
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "error: cargo is required to build astra-tui" >&2
+  exit 1
+fi
+
+# Common live kernel command line for every boot entry we generate.
+# 'persistence' is included: live-boot uses it when a persistence volume exists
+# and silently continues without one when it does not.
+COMMON_LIVE="boot=live components quiet console=tty0 console=ttyS0,115200n8 username=astra hostname=astra user-fullname=Astra locales=en_US.UTF-8 keyboard-layouts=us timezone=UTC persistence astra.autotest=auto"
+FAILSAFE_LIVE="boot=live components debug console=tty0 console=ttyS0,115200n8 username=astra hostname=astra user-fullname=Astra locales=en_US.UTF-8 keyboard-layouts=us timezone=UTC persistence astra.autotest=auto"
+
+if [ "${ASTRA_KEEP_WORK:-0}" != "1" ] || [ ! -d "$WORK/config" ]; then
+  rm -rf "$WORK"
+  mkdir -p "$WORK"
+  cp -a "$ROOT_DIR/live-build/config/." "$WORK/config/"
+else
+  # Refresh static configuration while keeping downloaded package cache.
+  cp -a "$ROOT_DIR/live-build/config/." "$WORK/config/"
+  rm -rf "$WORK/config/packages.chroot"
+fi
+
+echo "==> Building Astra native packages ($ARCH)"
+"$ROOT_DIR/scripts/build-packages.sh" "$ARCH" "$PKG_DIR"
+mkdir -p "$WORK/config/packages.chroot"
+cp "$PKG_DIR"/*.deb "$WORK/config/packages.chroot/"
+cp "$ROOT_DIR/live-build/packages/$ARCH.list" "$WORK/config/package-lists/astra-arch.list.chroot"
+
+cd "$WORK"
+LB_EXTRA=()
+if [ "$ARCH" != "$(dpkg --print-architecture)" ]; then
+  QEMU_STATIC="$(command -v qemu-aarch64-static || true)"
+  if [ -z "$QEMU_STATIC" ]; then
+    echo "error: qemu-aarch64-static is required for $ARCH cross builds" >&2
+    exit 1
+  fi
+  if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+    echo "error: binfmt_misc entry qemu-aarch64 is not registered" >&2
+    exit 1
+  fi
+  # live-build passes these to debootstrap and installs the static emulator
+  # inside the foreign chroot.
+  LB_EXTRA+=(--bootstrap-qemu-arch aarch64 --bootstrap-qemu-static "$QEMU_STATIC")
+fi
+
+echo "==> Configuring live-build for $ARCH (Debian $SUITE)"
+lb config noauto \
+  --mode debian \
+  --distribution "$SUITE" \
+  --architecture "$ARCH" \
+  --binary-images "$BINARY_IMAGE" \
+  --bootloaders "$BOOTLOADERS" \
+  --linux-packages linux-image \
+  --linux-flavours "$ARCH" \
+  --archive-areas "main contrib non-free-firmware" \
+  --parent-archive-areas "main contrib non-free-firmware" \
+  --apt-recommends false \
+  --apt-indices false \
+  --debian-installer none \
+  --memtest none \
+  --win32-loader false \
+  --initsystem systemd \
+  --initramfs live-boot \
+  --binary-filesystem fat32 \
+  --chroot-filesystem squashfs \
+  --chroot-squashfs-compression-type zstd \
+  --checksums sha256 \
+  --bootappend-live "$COMMON_LIVE" \
+  --bootappend-live-failsafe "$FAILSAFE_LIVE" \
+  --image-name "astra-os-${VERSION}-${ARCH}" \
+  --iso-application "Astra OS" \
+  --iso-preparer "Astra OS build system" \
+  --iso-publisher "Astra OS" \
+  --iso-volume "ASTRA_OS_${VERSION}_${ARCH}" \
+  --uefi-secure-boot auto \
+  "${LB_EXTRA[@]}"
+
+export ASTRA_VERSION="$VERSION" ASTRA_ARCH="$ARCH" ASTRA_SUITE="$SUITE"
+ASTRA_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+export ASTRA_COMMIT
+
+echo "==> Running live-build (this downloads Debian $SUITE packages)"
+lb build 2>&1 | tee "$WORK/live-build.log"
+
+ISO_SRC="$(find "$WORK" -maxdepth 1 -type f -name '*.iso' ! -name '*test*' | head -n 1 || true)"
+if [ -z "$ISO_SRC" ] || [ ! -s "$ISO_SRC" ]; then
+  echo "error: live-build finished without producing an ISO in $WORK" >&2
+  exit 1
+fi
+
+mkdir -p "$DIST"
+ISO_OUT="$DIST/astra-os-${VERSION}-${ARCH}.iso"
+install -m 0644 "$ISO_SRC" "$ISO_OUT"
+( cd "$DIST" && sha256sum "astra-os-${VERSION}-${ARCH}.iso" > "astra-os-${VERSION}-${ARCH}.iso.sha256" )
+
+cat > "$DIST/astra-os-${VERSION}-${ARCH}.buildinfo" <<EOF
+name=Astra OS
+version=$VERSION
+architecture=$ARCH
+suite=$SUITE
+commit=$ASTRA_COMMIT
+iso=astra-os-$VERSION-$ARCH.iso
+iso_bytes=$(stat -c '%s' "$ISO_OUT")
+iso_sha256=$(sha256sum "$ISO_OUT" | awk '{print $1}')
+built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+
+echo "==> ISO: $ISO_OUT ($(stat -c '%s' "$ISO_OUT") bytes)"
+echo "==> SHA256: $(awk '{print $1}' "$DIST/astra-os-${VERSION}-${ARCH}.iso.sha256")"

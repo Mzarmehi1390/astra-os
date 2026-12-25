@@ -1,0 +1,15 @@
+
+      _        _             ___  ____
+     / \   ___| |_ _ __ __ _ / _ \/ ___|
+    / _ \ / __| __| '__/ _` | | | \___ \
+   / ___ \\__ \ |_| | | (_| | |_| |___) |
+  /_/   \_\___/\__|_|  \__,_|\___/|____/
+
+  Astra OS @VERSION@  ·  Terminal-first Linux
+
+  Control Center   astra-tui
+  Install system   astra-installer
+  Shell commands   astra-ctl help
+  Normal shell     tty2 login, or ASTRA_NO_TUI=1
+
+  Press F1 inside the Control Center for keyboard help.

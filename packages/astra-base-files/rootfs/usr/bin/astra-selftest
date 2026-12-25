@@ -1,0 +1,117 @@
+#!/bin/bash
+# astra-selftest — verify the running Astra OS from inside the booted system.
+# Prints machine-readable ASTRA-SELFTEST lines and a final PASS/FAIL marker.
+set -u
+
+CHECKS=0
+FAILED=0
+
+ok() {
+  CHECKS=$((CHECKS + 1))
+  printf 'ASTRA-SELFTEST: ok   %s\n' "$*"
+}
+
+bad() {
+  CHECKS=$((CHECKS + 1))
+  FAILED=$((FAILED + 1))
+  printf 'ASTRA-SELFTEST: FAIL %s\n' "$*"
+}
+
+check_cmd() {
+  if command -v "$1" >/dev/null 2>&1; then ok "command available: $1"; else bad "missing command: $1"; fi
+}
+
+check_file() {
+  if [ -s "$1" ]; then ok "file present: $1"; else bad "missing or empty: $1"; fi
+}
+
+echo "ASTRA-SELFTEST: begin on $(uname -m), kernel $(uname -r)"
+
+# Release identity and version consistency.
+if [ -s /etc/os-release ] && grep -q '^ID=astra$' /etc/os-release; then
+  ok "os-release identifies Astra OS"
+else
+  bad "os-release does not identify Astra OS"
+fi
+check_file /etc/astra-release
+check_file /usr/share/astra/motd
+release_version="$(. /etc/os-release 2>/dev/null; printf '%s' "${VERSION_ID:-}")"
+tui_version="$(/usr/bin/astra-tui --version 2>/dev/null | awk '{print $2}')"
+if [ -n "$release_version" ] && [ "$release_version" = "$tui_version" ]; then
+  ok "release version and astra-tui version agree ($release_version)"
+else
+  bad "version mismatch: os-release='$release_version' astra-tui='$tui_version'"
+fi
+
+# Core userland and system tools.
+for tool in bash apt-get dpkg systemctl journalctl nmcli ip lsblk blkid mountpoint \
+            rsync parted sgdisk wipefs mkfs.ext4 mkfs.vfat efibootmgr grub-install \
+            update-grub chroot findmnt udevadm partprobe astra-installer astra-ctl astra-tui; do
+  check_cmd "$tool"
+done
+if bash -c 'test "$(printf shell-ok)" = shell-ok'; then ok "Bash executes commands"; else bad "Bash execution failed"; fi
+
+# Astra packages are registered with dpkg and the package database is sane.
+for pkg in astra-base-files astra-tui astra-installer; do
+  if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed'; then
+    ok "package installed: $pkg"
+  else
+    bad "package not installed correctly: $pkg"
+  fi
+done
+audit="$(dpkg --audit 2>&1 || true)"
+if [ -z "$audit" ]; then ok "dpkg database is consistent"; else bad "dpkg audit: $audit"; fi
+
+# TUI binary works and renders every module headlessly.
+if /usr/bin/astra-tui --check >/dev/null 2>&1; then ok "astra-tui --check succeeds"; else bad "astra-tui --check failed"; fi
+tui_selftest_out="$(/usr/bin/astra-tui --selftest-ui 2>&1)"
+tui_selftest_rc=$?
+if [ "$tui_selftest_rc" -eq 0 ] && printf '%s\n' "$tui_selftest_out" | grep -q 'TUI-SELFTEST: PASS'; then
+  ok "astra-tui renders all modules headlessly"
+else
+  bad "astra-tui headless render test failed: $(printf '%s' "$tui_selftest_out" | tail -n 2 | tr '\n' ' ')"
+fi
+
+# Init system and essential service health.
+if [ "$(ps -p 1 -o comm= 2>/dev/null | tr -d ' ')" = "systemd" ]; then
+  ok "systemd is PID 1"
+else
+  bad "systemd is not PID 1"
+fi
+nm_state=""
+for _ in $(seq 1 20); do
+  nm_state="$(systemctl is-active NetworkManager.service 2>/dev/null || true)"
+  [ "$nm_state" = "active" ] && break
+  sleep 1
+done
+if [ "$nm_state" = "active" ]; then ok "NetworkManager is active"; else bad "NetworkManager state: ${nm_state:-unknown}"; fi
+
+# Networking stack and loopback.
+if ip -o addr show lo 2>/dev/null | grep -q '127\.0\.0\.1'; then ok "IPv4 loopback is configured"; else bad "IPv4 loopback missing"; fi
+if ip link show lo >/dev/null 2>&1; then ok "ip link works"; else bad "ip link failed"; fi
+
+# Writable runtime filesystem.
+if tmp="$(mktemp /run/astra-selftest.XXXXXX 2>/dev/null)"; then
+  rm -f "$tmp"
+  ok "root filesystem is writable"
+else
+  bad "root filesystem is not writable"
+fi
+
+# Text-only guarantee: no display server is running.
+if pgrep -x Xorg >/dev/null 2>&1 || pgrep -x Xwayland >/dev/null 2>&1 || pgrep -x weston >/dev/null 2>&1; then
+  bad "a display server is running on a text-only system"
+else
+  ok "no X11/Wayland display server is running"
+fi
+
+# Report operational mode for logs; not a pass/fail criterion.
+mode="$(astra-ctl mode 2>/dev/null || echo unknown)"
+echo "ASTRA-SELFTEST: info mode=$mode persistence_mounts=$(grep -c 'live/persistence' /proc/mounts 2>/dev/null || echo 0)"
+
+if [ "$FAILED" -eq 0 ]; then
+  echo "ASTRA-SELFTEST: PASS ($CHECKS checks)"
+  exit 0
+fi
+echo "ASTRA-SELFTEST: FAIL ($FAILED of $CHECKS checks failed)"
+exit 1

@@ -1,0 +1,85 @@
+#!/bin/bash
+# Pure helper functions for astra-installer. Kept separate so they can be
+# unit-tested without touching disks.
+
+# Validate a POSIX-style login name. Root and numeric-only names are rejected.
+validate_username() {
+  local name="${1:-}"
+  case "$name" in
+    root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|_apt|nobody|systemd-network|systemd-timesync) return 1 ;;
+  esac
+  [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+}
+
+# Validate an RFC 1123 hostname label (single label, no dots/trailing hyphen).
+validate_hostname() {
+  local name="${1:-}"
+  [ -n "$name" ] || return 1
+  [ "${#name}" -le 63 ] || return 1
+  case "$name" in
+    localhost|localhost.localdomain) return 1 ;;
+  esac
+  [[ "$name" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
+}
+
+# Passwords must be at least six printable characters and single-line.
+validate_password() {
+  local pw="${1:-}"
+  [ "${#pw}" -ge 6 ] || return 1
+  case "$pw" in
+    *$'\n'*|*$'\r'*|*$'\t'*) return 1 ;;
+  esac
+  return 0
+}
+
+# Validate a human name; commas and colons confuse GECOS/chpasswd parsing.
+validate_fullname() {
+  local name="${1:-}"
+  [ -n "$name" ] || return 1
+  [ "${#name}" -le 64 ] || return 1
+  case "$name" in
+    *:*|*$'\n'*|*$'\r'*) return 1 ;;
+  esac
+  return 0
+}
+
+# Partition device path for disk + partition number (sda1, nvme0n1p1, ...).
+part_path() {
+  local disk="$1" num="$2"
+  case "$disk" in
+    *[0-9]) printf '%sp%s\n' "$disk" "$num" ;;
+    *)      printf '%s%s\n' "$disk" "$num" ;;
+  esac
+}
+
+# Partition table type from machine-readable parted output (gpt, msdos, ...).
+partition_table_type() {
+  local disk="$1"
+  parted -m -s "$disk" print 2>/dev/null | awk -F: 'NR == 2 { gsub(/;/, "", $6); print $6 }'
+}
+
+# Extract the largest free region from `parted -m -s DEV unit MiB print free`.
+# Prints: "<start_mib> <end_mib> <size_mib>" or nothing when no free space.
+largest_free_region() {
+  awk -F: '
+    /^BYT;/ { next }
+    NF >= 5 {
+      f5 = $5
+      gsub(/;/, "", f5)
+      if (f5 == "free") {
+        start = $2; end = $3; size = $4
+        gsub(/[^0-9.]/, "", start)
+        gsub(/[^0-9.]/, "", end)
+        gsub(/[^0-9.]/, "", size)
+        if (start != "" && end != "" && size != "" && (size + 0) > best) {
+          best = size + 0; best_start = start; best_end = end; found = 1
+        }
+      }
+    }
+    END { if (found) printf "%s %s %s\n", best_start, best_end, best }'
+}
+
+# True when a numeric value is at least a threshold (awk handles decimals).
+size_at_least() {
+  awk -v value="${1:-0}" -v minimum="${2:-0}" 'BEGIN { exit !((value + 0) >= (minimum + 0)) }'
+}

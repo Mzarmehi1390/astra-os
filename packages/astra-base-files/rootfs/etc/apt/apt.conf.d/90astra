@@ -1,0 +1,4 @@
+# Astra OS APT defaults: reliable retries, no translation downloads.
+Acquire::Retries "3";
+Acquire::Languages "none";
+APT::Color "true";

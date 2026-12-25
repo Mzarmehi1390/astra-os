@@ -1,0 +1,13 @@
+Package: astra-tui
+Version: @VERSION@
+Section: admin
+Priority: optional
+Architecture: @ARCH@
+Maintainer: Astra OS Contributors <astra@users.noreply.github.com>
+Depends: libc6, libgcc-s1
+Recommends: astra-base-files, apt, systemd, network-manager, sudo, iproute2, util-linux
+Description: Astra OS terminal control center
+ A keyboard-driven terminal user interface for Astra OS. Provides system
+ overview, hardware details, APT package management, NetworkManager Wi-Fi
+ controls, systemd service management, storage information, system settings,
+ maintenance actions and hand-off to a real Bash shell.

@@ -1,0 +1,1097 @@
+//! Rendering for the Astra Control Center. Uses only the 16 ANSI colours so
+//! the interface looks right on the Linux virtual console as well as in
+//! modern terminal emulators over SSH or serial.
+
+use crate::app::*;
+use crate::model::*;
+use crate::views;
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph, Row, Table,
+    TableState, Wrap,
+};
+use ratatui::Frame;
+
+const MIN_WIDTH: u16 = 80;
+const MIN_HEIGHT: u16 = 24;
+
+fn accent_style() -> Style {
+    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+}
+fn title_style() -> Style {
+    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+}
+fn label_style() -> Style {
+    Style::default().fg(Color::Gray)
+}
+fn dim_style() -> Style {
+    Style::default().fg(Color::DarkGray)
+}
+fn value_style() -> Style {
+    Style::default().fg(Color::White)
+}
+fn header_style() -> Style {
+    Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+}
+fn selected_style() -> Style {
+    Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+}
+fn ok_style() -> Style {
+    Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+}
+fn warn_style() -> Style {
+    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+}
+fn err_style() -> Style {
+    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        return s.to_string();
+    }
+    if max <= 1 {
+        return "…".to_string();
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+fn block_with_title(title: impl Into<String>, border: Color) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border))
+        .title(Span::styled(title.into(), title_style()))
+}
+
+fn popup_rect(area: Rect, desired_width: u16, desired_height: u16) -> Rect {
+    let width = desired_width.min(area.width.saturating_sub(2)).max(1);
+    let height = desired_height.min(area.height.saturating_sub(2)).max(1);
+    Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    }
+}
+
+pub fn render(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        render_too_small(frame, area);
+        return;
+    }
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(10), Constraint::Length(1)])
+        .split(area);
+    render_header(frame, app, chunks[0]);
+    let body = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(23), Constraint::Min(40)])
+        .split(chunks[1]);
+    render_sidebar(frame, app, body[0]);
+    render_main(frame, app, body[1]);
+    render_footer(frame, app, chunks[2]);
+    render_modal(frame, app, area);
+}
+
+fn render_too_small(frame: &mut Frame, area: Rect) {
+    let lines = vec![
+        Line::from(Span::styled("ASTRA OS", title_style())),
+        Line::from(""),
+        Line::from("Terminal too small"),
+        Line::from(format!("Minimum size: {MIN_WIDTH} x {MIN_HEIGHT}")),
+        Line::from(format!("Current size: {} x {}", area.width, area.height)),
+        Line::from(""),
+        Line::from("Resize the terminal or press q to quit."),
+    ];
+    let paragraph = Paragraph::new(lines)
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
+    frame.render_widget(paragraph, area);
+}
+
+fn render_header(frame: &mut Frame, app: &App, area: Rect) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1)])
+        .split(area);
+    let host = truncate_chars(&app.info.hostname, 28);
+    let right = format!(" {} · {} ", app.info.mode, host);
+    let right_width = (right.chars().count() as u16 + 1).min(rows[0].width.saturating_sub(24));
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(0), Constraint::Length(right_width)])
+        .split(rows[0]);
+
+    let left_text = format!("  ASTRA OS {}   ·   CONTROL CENTER", env!("CARGO_PKG_VERSION"));
+    let left_style = Style::default().bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(left_text, left_style.clone()))).style(left_style),
+        cols[0],
+    );
+    let badge_style = if app.info.live {
+        Style::default().bg(Color::Yellow).fg(Color::Black).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().bg(Color::Green).fg(Color::Black).add_modifier(Modifier::BOLD)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(right, badge_style.clone())))
+            .style(badge_style)
+            .alignment(Alignment::Right),
+        cols[1],
+    );
+    let sub = format!("  {}  ·  {}  ·  kernel {}", app.module.tagline(), app.info.arch, app.info.kernel);
+    frame.render_widget(Paragraph::new(Span::styled(truncate_chars(&sub, rows[1].width as usize), label_style())), rows[1]);
+}
+
+fn render_sidebar(frame: &mut Frame, app: &App, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .title(Span::styled(" Modules ", title_style()));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let current = Module::ALL.iter().position(|m| *m == app.module).unwrap_or(0);
+    let items: Vec<ListItem> = Module::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, module)| {
+            let active = *module == app.module;
+            let num_style = if active { Style::default().fg(Color::Black) } else { dim_style() };
+            let text_style = if active { Style::default().fg(Color::Black).add_modifier(Modifier::BOLD) } else { Style::default().fg(Color::Gray) };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!(" {:>1}  ", index + 1), num_style),
+                Span::styled(module.title().to_string(), text_style),
+            ]))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(current));
+    let list = List::new(items)
+        .highlight_style(selected_style())
+        .highlight_symbol("› ");
+    frame.render_stateful_widget(list, inner, &mut state);
+}
+
+fn render_main(frame: &mut Frame, app: &App, area: Rect) {
+    let title = format!(" {} — {} ", app.module.title(), app.module.tagline());
+    let block = block_with_title(title, Color::Cyan);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    match app.module {
+        Module::Overview => render_overview(frame, app, inner),
+        Module::Hardware => render_hardware(frame, app, inner),
+        Module::Packages => render_packages(frame, app, inner),
+        Module::Network => render_network(frame, app, inner),
+        Module::Services => render_services(frame, app, inner),
+        Module::Storage => render_storage(frame, app, inner),
+        Module::Settings => render_settings(frame, app, inner),
+        Module::Maintenance => render_maintenance(frame, app, inner),
+        Module::Shell => render_shell(frame, app, inner),
+    }
+}
+
+fn usage_line(label: &str, pct: Option<f64>, detail: &str, width: usize) -> Line<'static> {
+    let clamped = pct.unwrap_or(0.0).clamp(0.0, 100.0);
+    let filled = ((clamped / 100.0) * width as f64).round() as usize;
+    let filled = filled.min(width);
+    let bar_color = if pct.is_none() {
+        Color::DarkGray
+    } else if clamped >= 90.0 {
+        Color::Red
+    } else if clamped >= 70.0 {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    Line::from(vec![
+        Span::styled(format!("{label:<10}"), label_style()),
+        Span::styled("█".repeat(filled), Style::default().fg(bar_color)),
+        Span::styled("░".repeat(width - filled), Style::default().fg(Color::DarkGray)),
+        Span::raw("  "),
+        Span::styled(detail.to_string(), value_style()),
+    ])
+}
+
+fn kv_line(label: &str, value: &str) -> Line<'static> {
+    Line::from(vec![Span::styled(format!("{label:<10}"), label_style()), Span::styled(value.to_string(), value_style())])
+}
+
+fn section_line(title: &str) -> Line<'static> {
+    Line::from(Span::styled(title.to_string(), title_style()))
+}
+
+fn render_overview(frame: &mut Frame, app: &App, area: Rect) {
+    let info = &app.info;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let badge_style = if info.live { warn_style() } else { ok_style() };
+    lines.push(Line::from(vec![
+        Span::styled(info.os_pretty.clone(), title_style()),
+        Span::raw("  "),
+        Span::styled(format!("[ {} ]", info.mode), badge_style),
+    ]));
+    lines.push(kv_line("Hostname", &info.hostname));
+    lines.push(kv_line("Kernel", &format!("{}  ·  {}", info.kernel, info.arch)));
+    lines.push(kv_line("Uptime", &format!("{}  ·  load {}", format_duration(info.uptime_secs), info.load)));
+    lines.push(Line::from(""));
+    lines.push(section_line("RESOURCES"));
+    let cpu_detail = match info.cpu_usage {
+        Some(p) => format!("{p:>3.0}%  ·  {} logical CPUs  ·  {}", info.cpu_cores, truncate_chars(&info.cpu_model, 26)),
+        None => format!("sampling…  ·  {} logical CPUs  ·  {}", info.cpu_cores, truncate_chars(&info.cpu_model, 26)),
+    };
+    lines.push(usage_line("CPU", info.cpu_usage.map(|p| p as f64), &cpu_detail, 12));
+    let mem_pct = info.mem_percent();
+    let mem_detail = format!(
+        "{:>3.0}%  ·  {} used of {}",
+        mem_pct,
+        format_bytes(info.mem_used_kb() * 1024),
+        format_bytes(info.mem_total_kb * 1024)
+    );
+    lines.push(usage_line("Memory", Some(mem_pct), &mem_detail, 12));
+    match &info.root {
+        Some(root) => {
+            let pct = root.percent.trim_end_matches('%').parse::<f64>().ok();
+            let detail = format!(
+                "{}  ·  {} used of {}  ·  {}",
+                root.percent,
+                format_bytes(root.used_kb * 1024),
+                format_bytes(root.total_kb * 1024),
+                truncate_chars(&root.filesystem, 12)
+            );
+            lines.push(usage_line("Root disk", pct, &detail, 12));
+        }
+        None => lines.push(Line::from(vec![
+            Span::styled(format!("{:<10}", "Root disk"), label_style()),
+            Span::styled("unavailable", dim_style()),
+        ])),
+    }
+    lines.push(Line::from(""));
+    lines.push(section_line("NETWORK"));
+    if info.addresses.is_empty() {
+        lines.push(Line::from(Span::styled("  No global IP addresses configured", dim_style())));
+    } else {
+        for addr in info.addresses.iter().take(3) {
+            lines.push(Line::from(vec![Span::raw("  "), Span::styled(addr.clone(), value_style())]));
+        }
+        if info.addresses.len() > 3 {
+            lines.push(Line::from(Span::styled(format!("  … and {} more interface(s)", info.addresses.len() - 3), dim_style())));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(section_line("SYSTEM"));
+    let failed_style = if info.failed_units > 0 { err_style() } else { ok_style() };
+    lines.push(Line::from(vec![
+        Span::styled(format!("{:<22}", "  Failed systemd units"), label_style()),
+        Span::styled(info.failed_units.to_string(), failed_style),
+    ]));
+    if let Some(count) = info.installed_packages {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<22}", "  Installed packages"), label_style()),
+            Span::styled(count.to_string(), value_style()),
+        ]));
+    }
+    if info.live {
+        lines.push(Line::from(vec![
+            Span::styled("  Live medium: press ", dim_style()),
+            Span::styled("i", title_style()),
+            Span::styled(" to install Astra OS to a disk.", dim_style()),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+fn render_hardware(frame: &mut Frame, app: &App, area: Rect) {
+    let content = views::hardware_lines(&app.info);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for raw in &content {
+        let trimmed = raw.trim();
+        if raw.is_empty() {
+            lines.push(Line::from(""));
+        } else if !raw.starts_with(' ') && !raw.contains(':') {
+            lines.push(Line::from(Span::styled(raw.clone(), title_style())));
+        } else if let Some((key, value)) = raw.split_once(':') {
+            if raw.starts_with("  ") {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{key}:"), label_style()),
+                    Span::raw(" "),
+                    Span::styled(value.trim().to_string(), value_style()),
+                ]));
+            } else {
+                lines.push(Line::from(Span::raw(raw.clone())));
+            }
+        } else {
+            lines.push(Line::from(Span::styled(trimmed.to_string(), label_style())));
+        }
+    }
+    let max_scroll = lines.len().saturating_sub(area.height as usize);
+    let scroll = app.hardware_scroll.min(max_scroll) as u16;
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
+    if lines.len() > area.height as usize {
+        let hint = format!(" {}–{} of {} lines ", scroll as usize + 1, (scroll as usize + area.height as usize).min(lines.len()), lines.len());
+        let rect = Rect { x: area.x + area.width.saturating_sub(hint.chars().count() as u16), y: area.y + area.height.saturating_sub(1), width: hint.chars().count() as u16, height: 1 };
+        frame.render_widget(Paragraph::new(Span::styled(hint, dim_style())), rect);
+    }
+}
+
+fn render_packages(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(err) = &app.package_error {
+        let text = format!("Could not read the installed package list:\n\n{err}");
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(Style::default().fg(Color::Red)), area);
+        return;
+    }
+    if !app.packages_loaded {
+        frame.render_widget(Paragraph::new("Reading installed packages…"), area);
+        return;
+    }
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+    let filtered = app.filtered_packages();
+    let filter_text = if app.package_filter.is_empty() { "(none)".to_string() } else { format!("“{}”", app.package_filter) };
+    let summary = format!(
+        "Installed: {}   Matching: {}   Filter: {}",
+        app.packages.len(),
+        filtered.len(),
+        truncate_chars(&filter_text, 28)
+    );
+    frame.render_widget(Paragraph::new(Span::styled(summary, label_style())), chunks[0]);
+
+    if filtered.is_empty() {
+        let message = if app.packages.is_empty() {
+            "No packages are registered in the package database."
+        } else {
+            "No installed packages match the current filter. Press c or Esc to clear it."
+        };
+        frame.render_widget(Paragraph::new(Span::styled(message, dim_style())).wrap(Wrap { trim: true }), chunks[1]);
+        return;
+    }
+
+    let wide = area.width >= 92;
+    let rows: Vec<Row> = filtered
+        .iter()
+        .map(|p| {
+            if wide {
+                Row::new(vec![
+                    Cell::from(p.name.clone()),
+                    Cell::from(p.version.clone()),
+                    Cell::from(format_bytes(p.size_kb * 1024)),
+                    Cell::from(p.summary.clone()),
+                ])
+            } else {
+                Row::new(vec![
+                    Cell::from(p.name.clone()),
+                    Cell::from(p.version.clone()),
+                    Cell::from(p.summary.clone()),
+                ])
+            }
+        })
+        .collect();
+    let (header, widths) = if wide {
+        (
+            Row::new(vec!["Package", "Version", "Size", "Summary"]).style(header_style()),
+            vec![Constraint::Length(26), Constraint::Length(20), Constraint::Length(9), Constraint::Min(10)],
+        )
+    } else {
+        (
+            Row::new(vec!["Package", "Version", "Summary"]).style(header_style()),
+            vec![Constraint::Length(20), Constraint::Length(13), Constraint::Min(8)],
+        )
+    };
+    let mut state = TableState::default();
+    state.select(Some(app.package_selected.min(filtered.len() - 1)));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, chunks[1], &mut state);
+}
+
+fn render_network(frame: &mut Frame, app: &App, area: Rect) {
+    let net = &app.network;
+    let device_height = ((net.devices.len() as u16) + 2).min(area.height.saturating_sub(5).max(3)).max(3);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(device_height), Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+
+    let device_rows: Vec<Row> = net
+        .devices
+        .iter()
+        .map(|d| {
+            let state_style = if d.state == "connected" { ok_style() } else if d.state == "unavailable" { err_style() } else { label_style() };
+            Row::new(vec![
+                Cell::from(d.device.clone()),
+                Cell::from(d.kind.clone()),
+                Cell::from(Line::from(Span::styled(d.state.clone(), state_style))),
+                Cell::from(if d.connection.is_empty() { "—".to_string() } else { d.connection.clone() }),
+            ])
+        })
+        .collect();
+    let device_header = Row::new(vec!["Device", "Type", "State", "Connection"]).style(header_style());
+    let device_table = Table::new(
+        device_rows,
+        [Constraint::Length(9), Constraint::Length(7), Constraint::Length(11), Constraint::Min(8)],
+    )
+    .header(device_header)
+    .column_spacing(1)
+    .style(Style::default().fg(Color::Gray));
+    frame.render_widget(device_table, chunks[0]);
+
+    let status_line = if let Some(err) = &net.error {
+        Line::from(Span::styled(format!("NetworkManager error: {err}"), err_style()))
+    } else if !net.wifi_available {
+        Line::from(Span::styled("No Wi-Fi adapter detected · wired connections are configured automatically by NetworkManager", label_style()))
+    } else if !net.radio_on {
+        Line::from(Span::styled("Wi-Fi radio is OFF · press w to turn it on", warn_style()))
+    } else {
+        match net.active_wifi_ssid() {
+            Some(ssid) => Line::from(vec![
+                Span::styled("Wi-Fi radio ON · connected to ", label_style()),
+                Span::styled(format!("“{ssid}”"), ok_style()),
+            ]),
+            None => Line::from(Span::styled("Wi-Fi radio ON · not connected to a Wi-Fi network", label_style())),
+        }
+    };
+    frame.render_widget(Paragraph::new(status_line), chunks[1]);
+
+    if !net.wifi_available || !net.radio_on || net.error.is_some() {
+        let msg = if net.error.is_some() {
+            "NetworkManager data is unavailable."
+        } else if !net.wifi_available {
+            "Wireless networks are not available on this system."
+        } else {
+            "Wi-Fi is turned off."
+        };
+        frame.render_widget(Paragraph::new(Span::styled(msg, dim_style())).wrap(Wrap { trim: true }), chunks[2]);
+        return;
+    }
+    if net.wifi.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled("No wireless networks found. Press s to scan.", dim_style())).wrap(Wrap { trim: true }),
+            chunks[2],
+        );
+        return;
+    }
+
+    let rows: Vec<Row> = net
+        .wifi
+        .iter()
+        .map(|w| {
+            let ssid_cell = if w.in_use {
+                Cell::from(Line::from(vec![Span::styled("● ", ok_style()), Span::styled(w.ssid.clone(), Style::default().fg(Color::White).add_modifier(Modifier::BOLD))]))
+            } else {
+                Cell::from(w.ssid.clone())
+            };
+            Row::new(vec![
+                ssid_cell,
+                Cell::from(format!("{}%", w.signal)),
+                Cell::from(w.security.clone()),
+            ])
+        })
+        .collect();
+    let header = Row::new(vec!["Wi-Fi network", "Signal", "Security"]).style(header_style());
+    let mut state = TableState::default();
+    state.select(Some(app.network_selected.min(net.wifi.len() - 1)));
+    let table = Table::new(rows, [Constraint::Min(16), Constraint::Length(7), Constraint::Length(14)])
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, chunks[2], &mut state);
+}
+
+fn render_services(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+    let filtered = app.filtered_services();
+    let filter_text = if app.service_filter.is_empty() { "(none)".to_string() } else { format!("“{}”", app.service_filter) };
+    let summary = format!(
+        "Services: {}   Matching: {}   Filter: {}",
+        app.services.len(),
+        filtered.len(),
+        truncate_chars(&filter_text, 28)
+    );
+    frame.render_widget(Paragraph::new(Span::styled(summary, label_style())), chunks[0]);
+
+    if let Some(err) = &app.service_error {
+        let text = format!("Could not read systemd services:\n\n{err}");
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(Style::default().fg(Color::Red)), chunks[1]);
+        return;
+    }
+    if filtered.is_empty() {
+        let message = if app.services.is_empty() {
+            "systemd reported no services."
+        } else {
+            "No services match the current filter. Press c or Esc to clear it."
+        };
+        frame.render_widget(Paragraph::new(Span::styled(message, dim_style())).wrap(Wrap { trim: true }), chunks[1]);
+        return;
+    }
+
+    let wide = area.width >= 92;
+    let rows: Vec<Row> = filtered
+        .iter()
+        .map(|s| {
+            let active_style = if s.active == "active" {
+                ok_style()
+            } else if s.active == "failed" {
+                err_style()
+            } else {
+                label_style()
+            };
+            let enabled_style = if s.enabled == "enabled" {
+                Style::default().fg(Color::Green)
+            } else if s.enabled == "masked" {
+                Style::default().fg(Color::Red)
+            } else {
+                dim_style()
+            };
+            let mut cells = vec![
+                Cell::from(s.unit.clone()),
+                Cell::from(Line::from(Span::styled(s.active.clone(), active_style))),
+                Cell::from(Line::from(Span::styled(s.enabled.clone(), enabled_style))),
+            ];
+            if wide {
+                cells.push(Cell::from(s.description.clone()));
+            }
+            Row::new(cells)
+        })
+        .collect();
+    let (header, widths) = if wide {
+        (
+            Row::new(vec!["Unit", "Active", "Enabled", "Description"]).style(header_style()),
+            vec![Constraint::Length(34), Constraint::Length(8), Constraint::Length(10), Constraint::Min(10)],
+        )
+    } else {
+        (
+            Row::new(vec!["Unit", "Active", "Enabled"]).style(header_style()),
+            vec![Constraint::Min(20), Constraint::Length(8), Constraint::Length(10)],
+        )
+    };
+    let mut state = TableState::default();
+    state.select(Some(app.service_selected.min(filtered.len() - 1)));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, chunks[1], &mut state);
+}
+
+fn render_storage(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(err) = &app.storage.error {
+        let text = format!("Could not read block device information:\n\n{err}");
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(Style::default().fg(Color::Red)), area);
+        return;
+    }
+    if app.storage.rows.is_empty() {
+        frame.render_widget(Paragraph::new(Span::styled("No block devices were reported by lsblk.", dim_style())), area);
+        return;
+    }
+    let wide = area.width >= 92;
+    let rows: Vec<Row> = app
+        .storage
+        .rows
+        .iter()
+        .map(|r| {
+            let mount = if r.mountpoints.is_empty() { "—".to_string() } else { r.mountpoints.clone() };
+            let fstype = if r.fstype.is_empty() { "—".to_string() } else { r.fstype.clone() };
+            let mut cells = vec![
+                Cell::from(r.name.clone()),
+                Cell::from(format_bytes(r.size)),
+                Cell::from(r.kind.clone()),
+                Cell::from(fstype),
+                Cell::from(mount),
+            ];
+            if wide {
+                cells.push(Cell::from(if r.label.is_empty() { "—".to_string() } else { r.label.clone() }));
+                cells.push(Cell::from(if r.model.is_empty() { "—".to_string() } else { r.model.clone() }));
+            }
+            Row::new(cells)
+        })
+        .collect();
+    let (header, widths) = if wide {
+        (
+            Row::new(vec!["Name", "Size", "Type", "FSType", "Mountpoints", "Label", "Model"]).style(header_style()),
+            vec![
+                Constraint::Length(16),
+                Constraint::Length(10),
+                Constraint::Length(6),
+                Constraint::Length(8),
+                Constraint::Min(10),
+                Constraint::Length(12),
+                Constraint::Min(10),
+            ],
+        )
+    } else {
+        (
+            Row::new(vec!["Name", "Size", "Type", "FSType", "Mountpoints"]).style(header_style()),
+            vec![
+                Constraint::Length(14),
+                Constraint::Length(9),
+                Constraint::Length(6),
+                Constraint::Length(8),
+                Constraint::Min(10),
+            ],
+        )
+    };
+    let mut state = TableState::default();
+    state.select(Some(app.storage_selected.min(app.storage.rows.len() - 1)));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, area, &mut state);
+}
+
+fn render_settings(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(4)])
+        .split(area);
+    let values = [
+        app.settings.hostname.clone(),
+        app.settings.timezone.clone(),
+        if app.settings.ntp { "On (systemd-timesyncd)".to_string() } else { "Off".to_string() },
+        if app.settings.keymap.is_empty() { "unknown".to_string() } else { app.settings.keymap.clone() },
+    ];
+    let rows: Vec<Row> = views::SETTINGS_ROWS
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let value = values.get(i).cloned().unwrap_or_default();
+            let action = if i == 2 { "Toggle" } else { "Edit" };
+            Row::new(vec![
+                Cell::from((*label).to_string()),
+                Cell::from(if value.is_empty() { "—".to_string() } else { value }),
+                Cell::from(action),
+            ])
+        })
+        .collect();
+    let header = Row::new(vec!["Setting", "Current value", "Action"]).style(header_style());
+    let mut state = TableState::default();
+    state.select(Some(app.settings_selected.min(values.len() - 1)));
+    let table = Table::new(rows, [Constraint::Length(24), Constraint::Min(14), Constraint::Length(8)])
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, chunks[0], &mut state);
+
+    let mut note: Vec<Line<'static>> = vec![
+        Line::from(Span::styled("Select a setting and press Enter to change it.", label_style())),
+        Line::from(Span::styled("Changes apply immediately via hostnamectl, timedatectl or localectl.", dim_style())),
+        Line::from(Span::styled("Keys: h hostname · t timezone · n NTP · k keyboard layout", dim_style())),
+    ];
+    if let Some(err) = &app.settings.error {
+        note.push(Line::from(Span::styled(format!("Note: {err}"), warn_style())));
+    }
+    frame.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), chunks[1]);
+}
+
+fn render_maintenance(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(3)])
+        .split(area);
+    let items: Vec<ListItem> = views::MAINTENANCE_ACTIONS
+        .iter()
+        .map(|(_, label)| ListItem::new(Line::from(Span::raw((*label).to_string()))))
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(app.maintenance_selected.min(items.len() - 1)));
+    let list = List::new(items)
+        .highlight_style(selected_style())
+        .highlight_symbol("› ")
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(list, chunks[0], &mut state);
+    let note = vec![
+        Line::from(Span::styled("Select an action and press Enter to run it.", label_style())),
+        Line::from(Span::styled("Commands run with live output; destructive steps ask for confirmation.", dim_style())),
+        Line::from(Span::styled("Updates use the configured Debian Stable repositories.", dim_style())),
+    ];
+    frame.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), chunks[1]);
+}
+
+fn render_shell(frame: &mut Frame, app: &App, area: Rect) {
+    let user_line = match &app.shell_target_user {
+        Some(user) => format!("Bash will run as '{user}' (the account that launched the Control Center)."),
+        None => "Bash will run as the account running the Control Center (root, if it was started via sudo from a login).".to_string(),
+    };
+    let lines = vec![
+        Line::from(Span::styled("Interactive Bash shell", title_style())),
+        Line::from(""),
+        Line::from("The Control Center does not emulate a terminal. It hands the real console to Bash: job control (Ctrl+Z, fg, bg), Ctrl+C, line editing, colours, UTF-8 and terminal resizing all work exactly as in a normal Linux login shell."),
+        Line::from(""),
+        Line::from(Span::styled(user_line, value_style())),
+        Line::from(""),
+        Line::from("Type exit (or press Ctrl+D) in the shell to return to the Control Center."),
+        Line::from(""),
+        Line::from(Span::styled("Things to try", label_style())),
+        Line::from("  astra-ctl info                     system summary"),
+        Line::from("  sudo apt update && sudo apt upgrade    keep Astra OS updated"),
+        Line::from("  nmcli device wifi list            wireless networks"),
+        Line::from("  systemctl status NetworkManager   service health"),
+        Line::from("  astra-installer                   install Astra OS to disk"),
+        Line::from(""),
+        Line::from(Span::styled("Press Enter to open Bash.", title_style())),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+fn footer_hints(app: &App) -> String {
+    match app.module {
+        Module::Overview => "←→ Modules · 1-9 Jump · r Refresh · i Install to disk (live) · F1 Help · q Quit".to_string(),
+        Module::Hardware => "↑↓ PgUp PgDn Scroll · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Packages => "↑↓ Select · / Filter · c Clear · i Install · x Remove · u Update lists · U Upgrade · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Network => "↑↓ Select · c Connect · d Disconnect · s Scan · w Wi-Fi on/off · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Services => "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Storage => "↑↓ Select · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Settings => "↑↓ Select · Enter Edit/Toggle · h Hostname · t Timezone · n NTP · k Keymap · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Maintenance => "↑↓ Select · Enter Run · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Shell => "Enter Open Bash shell · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
+    }
+}
+
+fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let line = match &app.mode {
+        Mode::Input(_) => Line::from(Span::styled(" Enter Confirm · Esc Cancel · ←→ Home End Edit · Ctrl+U Clear line ", label_style())),
+        Mode::Confirm(_) => Line::from(Span::styled(" y Confirm · n / Enter / Esc Cancel ", warn_style())),
+        Mode::Message(_) => Line::from(Span::styled(" ↑↓ PgUp PgDn Home End Scroll · Enter / Esc Close ", label_style())),
+        Mode::Help => Line::from(Span::styled(" Esc / F1 / Enter Close help ", label_style())),
+        Mode::Job => Line::from(Span::styled(" Operation in progress — output streams live; keys are ignored until it finishes ", label_style())),
+        Mode::Normal => {
+            if let Some(status) = &app.status {
+                let (prefix, style) = match status.kind {
+                    StatusKind::Info => (" » ", label_style()),
+                    StatusKind::Success => (" ✓ ", ok_style()),
+                    StatusKind::Error => (" ! ", err_style()),
+                };
+                let text = format!("{prefix}{}", status.text);
+                let limit = area.width.saturating_sub(2) as usize;
+                Line::from(Span::styled(truncate_chars(&text, limit), style))
+            } else {
+                Line::from(Span::styled(format!(" {}", footer_hints(app)), dim_style()))
+            }
+        }
+    };
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn render_modal(frame: &mut Frame, app: &App, area: Rect) {
+    match &app.mode {
+        Mode::Normal => {}
+        Mode::Input(input) => render_input_modal(frame, input, area),
+        Mode::Confirm(confirm) => render_confirm_modal(frame, confirm, area),
+        Mode::Message(msg) => render_message_modal(frame, msg, area),
+        Mode::Help => render_help_modal(frame, area),
+        Mode::Job => {
+            if let Some(job) = &app.job {
+                render_job_modal(frame, job, app.frames, area);
+            }
+        }
+    }
+}
+
+fn render_input_modal(frame: &mut Frame, input: &InputState, area: Rect) {
+    let popup = popup_rect(area, 78, 12);
+    frame.render_widget(Clear, popup);
+    let block = block_with_title(format!(" {} ", input.title), Color::Yellow);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(1)])
+        .split(inner);
+
+    let mut display = String::new();
+    for (i, ch) in input.value.iter().enumerate() {
+        if i == input.cursor {
+            display.push('█');
+        }
+        display.push(if input.secret { '•' } else { *ch });
+    }
+    if input.cursor >= input.value.len() {
+        display.push('█');
+    }
+    let mut lines: Vec<Line<'static>> = vec![
+        Line::from(Span::raw(input.prompt.clone())),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("› ", title_style()),
+            Span::styled(display, Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        ]),
+    ];
+    if let Some(err) = &input.error {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(format!("! {err}"), err_style())));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
+    frame.render_widget(Paragraph::new(Span::styled("Enter Confirm · Esc Cancel", dim_style())), chunks[1]);
+}
+
+fn render_confirm_modal(frame: &mut Frame, confirm: &ConfirmState, area: Rect) {
+    let popup = popup_rect(area, 80, 16);
+    frame.render_widget(Clear, popup);
+    let block = block_with_title(format!(" ! {} ", confirm.title), Color::Yellow);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(1)])
+        .split(inner);
+    frame.render_widget(Paragraph::new(confirm.body.clone()).wrap(Wrap { trim: false }).style(value_style()), chunks[0]);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" y", title_style()),
+            Span::styled(" Confirm   ", label_style()),
+            Span::styled("n", title_style()),
+            Span::styled(" / Enter / Esc", label_style()),
+            Span::styled("  Cancel", label_style()),
+        ])),
+        chunks[1],
+    );
+}
+
+fn render_message_modal(frame: &mut Frame, msg: &MessageState, area: Rect) {
+    let popup = popup_rect(area, 94, area.height.saturating_sub(4).max(8));
+    frame.render_widget(Clear, popup);
+    let border = if msg.ok { Color::Green } else { Color::Red };
+    let block = block_with_title(format!(" {} ", msg.title), border);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(1)])
+        .split(inner);
+    let lines: Vec<Line> = msg
+        .lines
+        .iter()
+        .map(|l| {
+            if l.starts_with("Exit status:") || l.starts_with("Error:") || l.starts_with('…') {
+                Line::from(Span::styled(l.clone(), dim_style()))
+            } else {
+                Line::from(Span::raw(l.clone()))
+            }
+        })
+        .collect();
+    let max_scroll = lines.len().saturating_sub(chunks[0].height as usize);
+    let scroll = msg.scroll.min(max_scroll) as u16;
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), chunks[0]);
+    let hint = if max_scroll > 0 {
+        format!(" ↑↓ PgUp PgDn Home End Scroll ({}/{}) · Enter Close ", (scroll as usize) + 1, lines.len())
+    } else {
+        " Enter Close ".to_string()
+    };
+    frame.render_widget(Paragraph::new(Span::styled(hint, dim_style())), chunks[1]);
+}
+
+fn render_job_modal(frame: &mut Frame, job: &JobState, frames: u64, area: Rect) {
+    let popup = popup_rect(area, 94, area.height.saturating_sub(4).max(10));
+    frame.render_widget(Clear, popup);
+    let block = block_with_title(format!(" Running: {} ", job.title), Color::Cyan);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(1), Constraint::Length(1)])
+        .split(inner);
+    let spinner = ['|', '/', '-', '\\'][(frames as usize) % 4];
+    let elapsed = job.started.elapsed().as_secs();
+    let header = vec![
+        Line::from(vec![
+            Span::styled(format!(" {spinner} "), title_style()),
+            Span::styled(job.title.clone(), Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("   {elapsed}s"), dim_style()),
+        ]),
+        Line::from(Span::styled(format!(" $ {}", truncate_chars(&job.display, inner.width.saturating_sub(4) as usize)), dim_style())),
+    ];
+    frame.render_widget(Paragraph::new(header), chunks[0]);
+
+    let available = chunks[1].height as usize;
+    let tail: Vec<Line> = job
+        .lines
+        .iter()
+        .rev()
+        .take(available)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|l| Line::from(Span::raw(l.clone())))
+        .collect();
+    if tail.is_empty() {
+        frame.render_widget(Paragraph::new(Span::styled("Waiting for output…", dim_style())), chunks[1]);
+    } else {
+        frame.render_widget(Paragraph::new(tail), chunks[1]);
+    }
+    frame.render_widget(
+        Paragraph::new(Span::styled("Working… the command streams its real output here. Keys are ignored while it runs.", dim_style())),
+        chunks[2],
+    );
+}
+
+fn render_help_modal(frame: &mut Frame, area: Rect) {
+    let popup = popup_rect(area, 96, area.height.saturating_sub(2).min(30));
+    frame.render_widget(Clear, popup);
+    let block = block_with_title(" Help — Keyboard reference ", Color::Cyan);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(1)])
+        .split(inner);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut section = |text: &str, lines: &mut Vec<Line<'static>>| {
+        lines.push(Line::from(Span::styled(text.to_string(), title_style())));
+    };
+    section("Navigation", &mut lines);
+    lines.push(Line::from(" 1-9, ←/→, Tab/Shift+Tab  Switch module"));
+    lines.push(Line::from(" ↑/↓ PgUp PgDn Home/End  Move selection / scroll"));
+    lines.push(Line::from(" Enter Activate · r Refresh · Esc Cancel · F1/? Help · q Quit"));
+    section("Module actions", &mut lines);
+    lines.push(Line::from(" Overview    i Install to disk (live medium)"));
+    lines.push(Line::from(" Packages    / filter · c clear · i install · x remove"));
+    lines.push(Line::from("             u update lists · U upgrade packages"));
+    lines.push(Line::from(" Network     c connect · d disconnect · s scan · w Wi-Fi radio"));
+    lines.push(Line::from(" Services    / filter · c clear · s start · x stop · t restart"));
+    lines.push(Line::from("             e enable · d disable"));
+    lines.push(Line::from(" Settings    Enter edit/toggle · h host · t zone · n NTP · k keymap"));
+    lines.push(Line::from(" Maintenance Enter run selected action"));
+    lines.push(Line::from(" Shell       Enter opens Bash as a real login shell; exit returns"));
+    section("Safety", &mut lines);
+    lines.push(Line::from(" Destructive actions ask y/n first. Jobs stream real command output;"));
+    lines.push(Line::from(" press Enter on the result to refresh. Every control runs a real tool:"));
+    lines.push(Line::from(" apt-get, systemctl, nmcli, hostnamectl, timedatectl, localectl,"));
+    lines.push(Line::from(" journalctl, fstrim. Esc or F1 closes this help."));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
+    frame.render_widget(Paragraph::new(Span::styled("Esc / F1 / Enter Close help", dim_style())), chunks[1]);
+}
+
+/// Headless self-test: render every module on an in-memory terminal. Used by
+/// `astra-tui --selftest-ui` and by the booted-system self-test.
+pub fn selftest_render() -> Result<(), String> {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let backend = TestBackend::new(100, 32);
+    let mut terminal = Terminal::new(backend).map_err(|e| format!("cannot create test terminal: {e}"))?;
+    let mut app = App::new();
+    for module in Module::ALL {
+        app.switch_to(module);
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .map_err(|e| format!("render failed for {}: {e}", module.title()))?;
+        let buffer = terminal.backend().buffer();
+        let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        if !text.contains("ASTRA OS") {
+            return Err(format!("header missing while rendering {}", module.title()));
+        }
+        if !text.contains(module.tagline()) {
+            return Err(format!("content missing while rendering {}", module.title()));
+        }
+    }
+    println!("TUI-SELFTEST: PASS ({} modules rendered at 100x32)", Module::ALL.len());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn all_modules_render_at_minimum_size() {
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = App::new();
+        for module in Module::ALL {
+            app.switch_to(module);
+            terminal.draw(|frame| render(frame, &mut app)).unwrap();
+            let text = buffer_text(&terminal);
+            assert!(text.contains("ASTRA OS"), "missing header for {:?}", module);
+            assert!(text.contains(module.title()), "missing module title for {:?}", module);
+        }
+    }
+
+    #[test]
+    fn tiny_terminal_shows_resize_message() {
+        let backend = TestBackend::new(60, 15);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = App::new();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Terminal too small"));
+    }
+
+    #[test]
+    fn help_and_input_dialogs_render() {
+        let backend = TestBackend::new(100, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = App::new();
+        app.mode = Mode::Help;
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Keyboard reference"));
+        assert!(text.contains("Navigation"));
+
+        app.mode = Mode::Input(InputState::new("Test input", "Enter a value:", "abc", false, InputPurpose::PkgFilter));
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Test input"));
+        assert!(text.contains("Enter Confirm"));
+    }
+
+    #[test]
+    fn confirm_and_message_dialogs_render() {
+        let backend = TestBackend::new(100, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = App::new();
+        app.mode = Mode::Confirm(ConfirmState {
+            title: "Remove package".into(),
+            body: "Remove htop?".into(),
+            action: ConfirmAction::RemovePackage("htop".into()),
+        });
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Remove package"));
+        assert!(text.contains("Confirm"));
+
+        app.mode = Mode::Message(MessageState {
+            title: "Update — completed".into(),
+            lines: vec!["line one".into(), "Exit status: 0".into()],
+            scroll: 0,
+            refresh: false,
+            ok: true,
+        });
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("line one"));
+    }
+}

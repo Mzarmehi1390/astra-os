@@ -1,0 +1,13 @@
+PRETTY_NAME="Astra OS @VERSION@"
+NAME="Astra OS"
+VERSION_ID="@VERSION@"
+VERSION="@VERSION@ (Trixie)"
+VERSION_CODENAME=trixie
+ID=astra
+ID_LIKE=debian
+HOME_URL="https://github.com/Mzarmehi1390/astra-os"
+SUPPORT_URL="https://github.com/Mzarmehi1390/astra-os/issues"
+BUG_REPORT_URL="https://github.com/Mzarmehi1390/astra-os/issues"
+DOCUMENTATION_URL="https://github.com/Mzarmehi1390/astra-os/blob/main/docs/USER-GUIDE.md"
+ANSI_COLOR="1;36"
+DEBIAN_CODENAME=trixie

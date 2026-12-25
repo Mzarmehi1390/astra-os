@@ -1,0 +1,10 @@
+build/
+dist/
+target/
+*.iso
+*.deb
+*.qcow2
+*.log
+.DS_Store
+__pycache__/
+*.pyc

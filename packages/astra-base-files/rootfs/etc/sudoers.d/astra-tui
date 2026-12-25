@@ -1,0 +1,3 @@
+# Members of astra-tui may launch the Astra Control Center (which performs
+# privileged system operations) without an interactive password prompt.
+%astra-tui ALL=(root) NOPASSWD: /usr/bin/astra-tui

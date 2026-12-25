@@ -1,0 +1,47 @@
+#!/bin/bash
+# Binary-stage branding for the boot menus. Paths are relative to the live-build
+# working directory. Only plain-text bootloader configuration files are edited.
+set -euo pipefail
+
+if [ -d binary/isolinux ]; then
+  for f in binary/isolinux/*.cfg; do
+    [ -f "$f" ] || continue
+    sed -i \
+      -e 's/Debian GNU\/Linux/Astra OS/g' \
+      -e 's/Debian Live/Astra OS Live/g' \
+      "$f"
+  done
+  if [ -f binary/isolinux/isolinux.cfg ]; then
+    sed -i 's/^timeout .*/timeout 50/' binary/isolinux/isolinux.cfg
+  fi
+  if [ -f binary/isolinux/menu.cfg ]; then
+    sed -i 's/^timeout .*/timeout 50/' binary/isolinux/menu.cfg
+  fi
+fi
+
+if [ -d binary/boot/grub ]; then
+  find binary/boot/grub -maxdepth 1 -type f -name '*.cfg' -print0 | while IFS= read -r -d '' f; do
+    sed -i \
+      -e 's/Debian GNU\/Linux/Astra OS/g' \
+      -e 's/Debian Live/Astra OS Live/g' \
+      -e 's/^set timeout=.*/set timeout=5/' \
+      "$f"
+  done
+fi
+
+if [ -d binary/boot ]; then
+  find binary/boot -maxdepth 1 -type f -name '*.cfg' -print0 | while IFS= read -r -d '' f; do
+    sed -i -e 's/Debian GNU\/Linux/Astra OS/g' -e 's/Debian Live/Astra OS Live/g' "$f"
+  done
+fi
+
+# Machine-readable build provenance on the medium.
+{
+  echo "name=Astra OS"
+  echo "version=${ASTRA_VERSION:-unknown}"
+  echo "architecture=${ASTRA_ARCH:-unknown}"
+  echo "suite=${ASTRA_SUITE:-trixie}"
+  echo "commit=${ASTRA_COMMIT:-unknown}"
+  echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > binary/.astra-build-info
+echo "I: Boot menu branding applied."

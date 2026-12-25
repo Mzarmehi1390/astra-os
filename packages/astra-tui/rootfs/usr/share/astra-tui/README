@@ -1,0 +1,12 @@
+Astra Control Center
+====================
+
+The Astra OS Control Center is installed as /usr/bin/astra-tui.
+
+On the live medium and on installed systems it starts automatically on tty1
+after login. Set ASTRA_NO_TUI=1 to keep a normal login shell.
+
+Every module and keyboard shortcut is listed in the built-in help (F1).
+Every control invokes the real underlying system tool: apt-get, dpkg-query,
+nmcli, systemctl, hostnamectl, timedatectl, localectl, journalctl, fstrim,
+systemctl reboot/poweroff, and Bash itself for the Shell module.

@@ -1,0 +1,16 @@
+[Unit]
+Description=Astra OS automated boot and integration tests
+Documentation=file:/usr/share/doc/astra-base-files/README.Debian
+After=live-config.service local-fs.target systemd-user-sessions.service
+ConditionPathExists=/proc/cmdline
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/astra-autotest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=0
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

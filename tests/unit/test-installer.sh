@@ -1,0 +1,91 @@
+#!/bin/bash
+# Unit tests for the pure installer helper functions.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LIB="$ROOT/packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh"
+# shellcheck source=/dev/null
+. "$LIB"
+
+PASS=0
+FAIL=0
+check_ok() { if "$@" >/dev/null 2>&1; then PASS=$((PASS + 1)); else echo "FAIL (expected ok): $*" >&2; FAIL=$((FAIL + 1)); fi; }
+check_fail() { if "$@" >/dev/null 2>&1; then echo "FAIL (expected error): $*" >&2; FAIL=$((FAIL + 1)); else PASS=$((PASS + 1)); fi; }
+assert_eq() {
+  local got="$1" want="$2" label="$3"
+  if [ "$got" = "$want" ]; then PASS=$((PASS + 1)); else echo "FAIL: $label: got '$got' want '$want'" >&2; FAIL=$((FAIL + 1)); fi
+}
+
+# validate_username
+for u in astra root2 _svc a-b user.name; do :; done
+check_ok validate_username astra
+check_ok validate_username root2
+check_ok validate_username _svc
+check_ok validate_username a-b
+for u in root Root 'bad name' '-bad' '' 'a:b' 'toolongusername01234567890123456789012345' 'UPPER'; do
+  check_fail validate_username "$u"
+done
+
+# validate_hostname
+check_ok validate_hostname astra
+check_ok validate_hostname astra-box-01
+check_fail validate_hostname localhost
+check_fail validate_hostname -bad
+check_fail validate_hostname bad-
+check_fail validate_hostname bad_name
+check_fail validate_hostname ''
+check_fail validate_hostname "$(printf 'a%.0s' $(seq 1 64))"
+
+# validate_password
+check_ok validate_password astra-test
+check_fail validate_password short
+check_fail validate_password $'line\nbreak'
+check_fail validate_password ''
+
+# validate_fullname
+check_ok validate_fullname "Astra User"
+check_fail validate_fullname ""
+check_fail validate_fullname "Bad: Name"
+check_fail validate_fullname $'line\nbreak'
+
+# part_path
+assert_eq "$(part_path /dev/sda 2)" "/dev/sda2" "sda partition path"
+assert_eq "$(part_path /dev/vda 1)" "/dev/vda1" "vda partition path"
+assert_eq "$(part_path /dev/nvme0n1 3)" "/dev/nvme0n1p3" "nvme partition path"
+assert_eq "$(part_path /dev/mmcblk0 1)" "/dev/mmcblk0p1" "mmc partition path"
+
+# largest_free_region with real parted machine-format examples.
+FIXTURE='BYT;
+/dev/vda:8192MiB:scsi:512:512:gpt:Virtio Block Device:;
+1:1.00MiB:513MiB:512MiB:fat32:ESP:boot, esp;
+2:513MiB:4096MiB:3583MiB:ext4:oldroot:;
+1:4096MiB:8192MiB:4096MiB:free;
+'
+assert_eq "$(printf '%s' "$FIXTURE" | largest_free_region)" "4096 8192 4096" "largest free region on GPT fixture"
+FIXTURE2='BYT;
+/dev/sda:100000MiB:scsi:512:512:msdos:ATA Disk:;
+1:1.00MiB:20000MiB:19999MiB:ntfs:primary:;
+1:20000MiB:30000MiB:10000MiB:free;
+2:30000MiB:90000MiB:60000MiB:ext4:primary:;
+2:90000MiB:100000MiB:10000MiB:free;
+'
+# Tie on size: the first region (20000-30000) is taken.
+assert_eq "$(printf '%s' "$FIXTURE2" | largest_free_region)" "20000 30000 10000" "free region selection with two holes"
+assert_eq "$(printf 'BYT;\n/dev/sda:100MiB:scsi:512:512:gpt:Disk:;\n' | largest_free_region)" "" "no free region"
+
+# size_at_least
+check_ok size_at_least 3072 3072
+check_ok size_at_least 4096.5 3072
+check_fail size_at_least 2048 3072
+check_fail size_at_least "" 3072
+
+# partition_table_type using a mocked parted.
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+cat > "$TMP/parted" <<'EOF'
+#!/bin/sh
+printf 'BYT;\n/dev/vda:8192MiB:scsi:512:512:gpt:Virtio Block Device:;\n'
+EOF
+chmod +x "$TMP/parted"
+assert_eq "$(PATH="$TMP:$PATH" partition_table_type /dev/vda)" "gpt" "partition table type via parted"
+
+echo "test-installer: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

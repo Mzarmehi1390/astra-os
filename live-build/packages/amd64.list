@@ -1,0 +1,4 @@
+# amd64: GRUB modules for both BIOS and UEFI target installations.
+grub-pc-bin
+grub-efi-amd64-bin
+grub-efi-amd64

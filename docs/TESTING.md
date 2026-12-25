@@ -1,0 +1,64 @@
+# Astra OS Testing and Verification Status
+
+Astra OS distinguishes evidence levels:
+
+- **Compiled** — the component compiles (Rust tests/build).
+- **Built** — packages/ISO were produced by the real build pipeline.
+- **Boot-tested** — firmware/bootloader loaded the kernel and the live system
+  reached userspace and completed the boot self-test in QEMU.
+- **Functionally tested** — installation, persistence, TUI rendering and
+  self-tests were executed and passed in a booted system.
+- **Hardware-validated** — tested on physical hardware (not yet performed).
+
+## Local / CI suites
+
+| Suite | Command | What it validates |
+|---|---|---|
+| Rust unit tests | `cargo test --manifest-path astra-tui/Cargo.toml` | Parsers, validation, job streaming, TUI state, render of every module/dialog on `TestBackend` |
+| Syntax | `bash tests/check-syntax.sh` | `bash -n` for scripts/hooks, `sh -n` for the login profile snippet |
+| Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package list policy (no X11/Wayland), boot cmdline, installer safeguards |
+| Installer helpers | `bash tests/unit/test-installer.sh` | Username/hostname/password/fullname validation, partition path naming, `parted` free-region parsing, table type parsing |
+| ShellCheck | `shellcheck -x …` (CI) | Shell errors in scripts and hooks |
+| QEMU live boot | `tests/qemu/live-boot.sh` (CI) | amd64/arm64 ISOs boot through real firmware/bootloader; `astra-selftest` passes in the booted system; persistence write/read across reboot |
+| QEMU install | `tests/qemu/install.sh` (CI) | Unattended whole-disk installation from the live ISO, then boot of the installed disk; submitted credentials work and `astra-selftest` passes |
+
+## CI pipeline (`.github/workflows/ci.yml`)
+
+1. `unit` — Rust tests, shell syntax, config validation, installer helper tests,
+   ShellCheck. Blocks ISO builds.
+2. `build` matrix (`amd64`, `arm64`) — builds native packages and the full ISO
+   inside a privileged Debian Trixie container (`scripts/ci-docker-build.sh`),
+   uploads ISO, checksum and build-info artifacts.
+3. QEMU integration jobs (added once the ISO build is established) download
+   artifacts, remaster them with a test trigger (`scripts/make-test-iso.sh`)
+   and verify live boot, persistence and installation.
+
+## Current status
+
+_Status is updated after each verified CI run; nothing is marked passed before
+evidence exists._
+
+| Area | amd64 | arm64 |
+|---|---|---|
+| Unit tests / Rust compile | Pending first CI run | Pending first CI run (cross compile) |
+| Astra `.deb` packages built | Pending | Pending |
+| ISO built | Pending | Pending |
+| Boot-tested in QEMU (BIOS) | Pending | n/a |
+| Boot-tested in QEMU (UEFI) | Pending | Pending |
+| Live selftest (booted OS) | Pending | Pending |
+| Persistence across reboot | Pending | Pending |
+| Full install + installed boot | Pending | Pending |
+| TUI interactive session | Pending | Pending |
+| Physical hardware | Not tested | Not tested |
+
+## Known constraints
+
+- QEMU tests run under emulation (TCG) unless KVM is available on the runner;
+  they validate the OS, not real hardware drivers.
+- The generic arm64 image targets UEFI systems (QEMU `virt` + AAVMF/EDK2 as
+  the reference); board-specific firmware/device trees are not claimed.
+- Secure Boot signing is not configured; tested firmware boots with Secure
+  Boot disabled.
+- Dual-boot installs in unallocated space preserve existing partitions and
+  add GRUB menu entries via `os-prober`; no automated QEMU test with a second
+  real OS is included unless listed above.

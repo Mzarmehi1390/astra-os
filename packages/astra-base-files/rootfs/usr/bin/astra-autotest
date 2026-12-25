@@ -1,0 +1,82 @@
+#!/bin/bash
+# astra-autotest — on-image automation hook used by QEMU validation builds.
+#
+# A test ISO differs from a production ISO only by an extra /astra-autotest
+# file on the medium. When the kernel was booted with astra.autotest=auto and
+# that trigger file exists, this service runs one of the actions below and
+# powers the machine off. Production media have no trigger file, so the unit
+# exits immediately and does nothing.
+set -u
+
+log() { printf 'ASTRA-AUTOTEST: %s\n' "$*"; }
+
+grep -qE '(^| )astra\.autotest=auto( |$)' /proc/cmdline 2>/dev/null || exit 0
+
+trigger=""
+for candidate in /run/live/medium/astra-autotest /lib/live/mount/medium/astra-autotest; do
+  if [ -f "$candidate" ]; then
+    trigger="$candidate"
+    break
+  fi
+done
+[ -n "$trigger" ] || exit 0
+
+action=""
+arg=""
+read -r action arg _ < "$trigger" || true
+[ -n "$action" ] || exit 0
+
+poweroff_now() {
+  sync
+  systemctl --no-block poweroff >/dev/null 2>&1 || poweroff -f >/dev/null 2>&1 || true
+}
+
+log "trigger=$trigger action=$action arg=${arg:-}"
+
+case "$action" in
+  selftest)
+    /usr/bin/astra-selftest
+    rc=$?
+    log "selftest exit=$rc"
+    poweroff_now
+    ;;
+  install|install-free)
+    mode="wipe"
+    [ "$action" = "install-free" ] && mode="free"
+    disk="${arg:-/dev/vda}"
+    /usr/bin/astra-installer --unattended --yes --mode "$mode" --disk "$disk" \
+      --hostname astra-test --fullname "Astra Test" --username astra --password astra-test
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "ASTRA-INSTALL-TEST: PASS mode=$mode disk=$disk"
+    else
+      echo "ASTRA-INSTALL-TEST: FAIL mode=$mode disk=$disk rc=$rc"
+    fi
+    poweroff_now
+    ;;
+  persistence-write)
+    mkdir -p /home/astra
+    token="$(date -u +%s)-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+    printf '%s\n' "$token" > /home/astra/.astra-persistence-marker
+    sync
+    if [ -s /home/astra/.astra-persistence-marker ]; then
+      echo "ASTRA-PERSISTENCE-TEST: WRITE-PASS token=$token"
+    else
+      echo "ASTRA-PERSISTENCE-TEST: WRITE-FAIL"
+    fi
+    poweroff_now
+    ;;
+  persistence-check)
+    if [ -s /home/astra/.astra-persistence-marker ]; then
+      echo "ASTRA-PERSISTENCE-TEST: PASS token=$(cat /home/astra/.astra-persistence-marker)"
+    else
+      echo "ASTRA-PERSISTENCE-TEST: FAIL marker missing"
+    fi
+    poweroff_now
+    ;;
+  *)
+    log "unknown action: $action"
+    poweroff_now
+    ;;
+esac
+exit 0

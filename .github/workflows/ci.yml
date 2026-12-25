@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests and static validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust unit tests
+        run: cargo test --manifest-path astra-tui/Cargo.toml
+      - name: Shell syntax, config validation, installer unit tests
+        run: |
+          bash tests/check-syntax.sh
+          bash tests/config-validate.sh
+          bash tests/unit/test-installer.sh
+      - name: ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          shellcheck -S warning -x \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh \
+            live-build/config/hooks/live/*.hook.* \
+            packages/astra-base-files/rootfs/usr/bin/astra-* \
+            packages/astra-installer/rootfs/usr/bin/astra-installer \
+            packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || true
+          shellcheck -S error -x \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh \
+            live-build/config/hooks/live/*.hook.* \
+            packages/astra-base-files/rootfs/usr/bin/astra-* \
+            packages/astra-installer/rootfs/usr/bin/astra-installer \
+            packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh
+          shellcheck -s sh -S error packages/astra-base-files/rootfs/etc/profile.d/astra-tui.sh
+
+  build:
+    name: Build ISO (${{ matrix.arch }})
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build inside privileged Debian trixie container
+        run: |
+          set -euo pipefail
+          EPOCH="$(git log -1 --format=%ct)"
+          docker run --privileged --rm \
+            -v "$PWD:/work" -w /work \
+            -e "ARCH=${{ matrix.arch }}" \
+            -e "SOURCE_DATE_EPOCH=$EPOCH" \
+            debian:trixie bash /work/scripts/ci-docker-build.sh
+      - name: Upload ISO artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-os-${{ matrix.arch }}
+          path: |
+            dist/astra-os-*-${{ matrix.arch }}.iso
+            dist/astra-os-*-${{ matrix.arch }}.iso.sha256
+            dist/astra-os-*-${{ matrix.arch }}.buildinfo
+          if-no-files-found: error
+          retention-days: 7
