@@ -47,17 +47,35 @@ evidence exists._
 
 | Area | amd64 | arm64 |
 |---|---|---|
-| Unit tests / Rust compile | Passed (28 unit tests + static validation + ShellCheck in CI) | Cross compile via rustup target |
-| Astra `.deb` packages built | Pending | Pending |
-| ISO built | Pending | Pending |
-| Boot-tested in QEMU (BIOS) | Pending | n/a |
-| Boot-tested in QEMU (UEFI) | Pending | Pending |
-| Live selftest (booted OS) | Pending | Pending |
-| Persistence across reboot | Pending | Pending |
-| Full install + installed boot | Pending | Pending |
-| Free-space dual-boot install | Pending | not covered by automated harness |
-| TUI interactive session | Pending | Pending |
+| Unit tests / static validation / ShellCheck | Passed (CI) | n/a (shared Rust + scripts) |
+| Astra `.deb` packages built | Passed (CI ISO pipeline) | Passed (CI ISO pipeline) |
+| ISO built | Passed — `astra-os-0.1.0-amd64.iso` (~883 MB) | Passed — `astra-os-0.1.0-arm64.iso` |
+| Boot-tested in QEMU (BIOS) | Passed — SeaBIOS + isolinux, 43/43 selftest checks | n/a (UEFI only) |
+| Boot-tested in QEMU (UEFI) | Passed — OVMF + GRUB, 43/43 selftest checks | Pending validation (ISO built) |
+| Live selftest (booted OS) | Passed — 43 checks under BIOS and UEFI | Pending |
+| Persistence across reboot | Passed — marker written, full power cycle, marker read back | Pending |
+| Whole-disk install + installed boot | BIOS: Passed (install, boot, login, selftest, TUI, Bash shell). UEFI: install passed; installed-disk boot fix (efivarfs bind + fallback loader) under re-test | Pending |
+| Free-space dual-boot install | Harness included; awaiting green run | Not covered by QEMU harness |
+| TUI interactive session | Passed — launched over serial, module switching, Shell module handed real console to Bash, background job via `%1` job spec, returned to TUI | Pending |
 | Physical hardware | Not tested | Not tested |
+
+### Evidence highlights from QEMU runs (amd64)
+
+- `ASTRA-SELFTEST: PASS (43 checks)` from the live system booted via BIOS
+  (SeaBIOS) and via UEFI (OVMF), each reaching poweroff cleanly (~53–55 s
+  under TCG).
+- `ASTRA-PERSISTENCE-TEST: PASS` with the same marker token before and after
+  a full QEMU power cycle using a `persistence`-labelled volume with
+  `persistence.conf` (`/ union`).
+- Installed (BIOS) system: login prompt `astra-test login:` accepted the
+  account created by the installer; `astra-selftest` reported 43/43 checks;
+  `astra-tui` launched on the serial console, opened the Shell module, Bash
+  ran a background job (`sleep 20 &`, `jobs`, `kill %1`) and returned to the
+  Control Center; `sudo poweroff` shut the VM down.
+- UEFI installation: the installer wrote the EFI System Partition and GRUB
+  files; the first installed-disk boot exposed a missing NVRAM/fallback boot
+  path, fixed by making `efivarfs` visible in the target chroot (`--rbind
+  /sys`) and installing the removable-name fallback loader.
 
 ## Known constraints
 

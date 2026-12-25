@@ -43,11 +43,13 @@ rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
   log "Live boot selftest failed (result $rc)"
-  [ -s "$WORK/qemu.err" ] && tail -n 15 "$WORK/qemu.err" >&2
-  show_serial_tail "$SERIAL" 60
-  if [ "$FIRMWARE" = "uefi" ]; then
+  # Put the ISO dump first so the serial log and QEMU error remain at the end
+  # of the CI log where they are visible.
+  if [ "$FIRMWARE" = "uefi" ] || [ "$ARCH" = "arm64" ]; then
     dump_iso_boot_config "$ISO"
   fi
+  show_serial_tail "$SERIAL" 30
+  [ -s "$WORK/qemu.err" ] && { echo "----- qemu stderr -----" >&2; tail -n 15 "$WORK/qemu.err" >&2; }
   exit 1
 fi
 log "Guest reported: $(grep -a 'ASTRA-SELFTEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"

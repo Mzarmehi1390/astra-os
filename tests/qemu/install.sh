@@ -112,7 +112,7 @@ log "Booting the installed system from disk ($ARCH/$FIRMWARE)"
 build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
 add_disk_args "$DISK" raw hd0 QEMU
 set +e
-LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
+LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test BOOT_TIMEOUT="${INSTALLED_BOOT_TIMEOUT:-420}" \
   python3 "$SCRIPT_DIR/installed-login.py" "$WORK/installed.serial" -- "${QEMU[@]}"
 rc=$?
 set -e

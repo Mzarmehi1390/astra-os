@@ -30,25 +30,33 @@ branding/defaults, installer orchestration and test tooling).
    files under `build/packages/<arch>/`, with generated conffile lists,
    explicit modes, version substitution and optional reproducible timestamps.
 2. **Live configuration** — copies `live-build/config` into a working
-   directory, installs the `.deb` files as live-build local packages
-   (`config/packages.chroot`) and the architecture package list, then invokes
-   `lb config` with the Debian Trixie mirror, `iso-hybrid`, bootloaders
-   (`syslinux,grub-efi` on amd64, `grub-efi` on arm64), zstd SquashFS, no
-   recommends/indices, and the shared live kernel command line.
+   directory and customises live-build's own bootloader templates before the
+   ISO is generated: Astra menu labels, a 5-second timeout (including an
+   injected `set timeout=5` / `timeout_style=menu` in the GRUB config, which
+   upstream leaves without a timeout), GRUB `unicode.pf2` for the menu font,
+   and `.astra-build-info` via `config/includes.binary`. It then installs the
+   `.deb` files as live-build local packages (`config/packages.chroot`) and
+   the architecture package list, and invokes `lb config` with the Debian
+   Trixie mirror, `iso-hybrid`, bootloaders (`syslinux,grub-efi` on amd64,
+   `grub-efi` on arm64), unsigned EFI GRUB (`--uefi-secure-boot disable`),
+   zstd SquashFS, no recommends/indices, and the shared live kernel command
+   line.
 3. **`lb build`** — Debian Live bootstraps the chroot, installs packages,
    copies local packages, runs preseed and chroot hooks, builds the SquashFS
-   root and the hybrid ISO, then runs the binary branding hook.
+   root and the hybrid ISO, and runs the binary branding hook.
 4. **Chroot hook (`9000-astra-finalize.hook.chroot`)** — installs the
    authoritative `/usr/lib/os-release` and `/etc/os-release` symlink, APT
-   sources, locale/timezone/keyboard/hosts, service policy (disables periodic
-   APT/man-db timers, NetworkManager-wait-online, ModemManager, e2scrub;
-   enables the autotest unit), cleans package lists/caches and asserts that
-   Astra binaries and packages are present.
-5. **Binary hook (`9500-astra-branding.hook.binary`)** — renames boot-menu
-   text to Astra OS, sets a 5-second menu timeout and writes
-   `/.astra-build-info`.
+   sources, locale/timezone/keyboard/hosts, GRUB defaults, service policy
+   (disables periodic APT/man-db timers, NetworkManager-wait-online,
+   ModemManager, e2scrub; enables the autotest unit), cleans package
+   lists/caches and asserts that Astra binaries and packages are present.
+5. **Binary hook (`9500-astra-branding.hook.binary`)** — secondary branding
+   of the binary tree and provenance; it is safe to run from the binary tree
+   root. Boot-menu branding and timeouts that must reach the ISO are applied
+   in step 2, because live-build runs binary hooks after creating the ISO.
 6. **Output** — `dist/astra-os-<version>-<arch>.iso`, `.sha256` and
-   `.buildinfo`.
+   `.buildinfo`; the build checks that `.astra-build-info` is present on the
+   produced ISO.
 
 Builds run in CI inside a privileged `debian:trixie` container so the build
 environment matches the target distribution. arm64 is a separate architecture
@@ -119,8 +127,11 @@ filesystems, partitioning, bootloading or copying itself:
   and the target ESP.
 - Target configuration: live user/sudo/autologin cleanup, hostname/hosts,
   fresh machine-id, fstab UUID entries, `adduser` + `chpasswd` + `usermod`,
-  bind-mounted `/dev /sys /proc /run`, `update-initramfs`, `grub-install`,
-  `update-grub` (with `os-prober`).
+  bind-mounted `/dev /proc /run` and recursively bound `/sys` (so efivarfs is
+  visible and `grub-install` can add an NVRAM boot entry), `update-initramfs`,
+  `grub-install`, `update-grub` (with `os-prober`), and a UEFI fallback loader
+  at `/EFI/BOOT/BOOTX64.EFI` (amd64) or `BOOTAA64.EFI` (arm64) for whole-disk
+  installs or when no existing fallback exists.
 - Verification: root UUID, fstab, account/shadow, kernel/initramfs, GRUB
   config and EFI/BIOS artifacts, Astra binaries, absence of live-config
   artefacts. Success is only reported after verification.

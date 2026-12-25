@@ -117,7 +117,12 @@ in Bash). The installer uses mature tools: `parted`, `wipefs`, `mkfs.ext4`,
   Shrink an existing partition from your current OS first if there is no free
   space. During installation the target's firmware boot entries are added
   under the name `astra`, and `update-grub` runs with `os-prober` enabled so
-  existing operating systems appear in the GRUB menu.
+  existing operating systems appear in the GRUB menu. On UEFI systems the
+  installer also installs the standard fallback loader
+  (`/EFI/BOOT/BOOTX64.EFI` on amd64, `/EFI/BOOT/BOOTAA64.EFI` on arm64) for
+  whole-disk installs, or when no other fallback loader exists, so firmware
+  can boot Astra even if its NVRAM entry is missing or reordered; dual-boot
+  systems keep an existing fallback loader.
 
 ### Safeguards
 

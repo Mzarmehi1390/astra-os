@@ -667,7 +667,9 @@ EOF
   run_step "Mounting virtual filesystems inside the target" bash -c '
     set -e
     mount --bind /dev "$1/dev"
-    mount --bind /sys "$1/sys"
+    # --rbind is required so /sys/firmware/efi/efivars (efivarfs) is visible
+    # inside the chroot; otherwise grub-install cannot add an NVRAM entry.
+    mount --rbind /sys "$1/sys"
     mount --bind /proc "$1/proc"
     mount --bind /run "$1/run"
   ' _ "$MNT"
@@ -695,6 +697,32 @@ EOF
       in_target grub-install --target=i386-pc --boot-directory=/boot --recheck "$DISK"
   fi
   run_step "Generating GRUB boot menu (with os-prober for existing systems)" in_target update-grub
+
+  # UEFI fallback loader: firmware can always boot \EFI\BOOT\BOOT{X64,AA64}.EFI
+  # even if the NVRAM boot entry is missing or not first in BootOrder. Install
+  # it on whole-disk systems, or when no other OS's fallback loader exists, so
+  # dual-boot systems keep their existing fallback loader.
+  if [ "$UEFI" -eq 1 ]; then
+    local efi_src="" efi_fallback="" efi_boot_dir="$MNT/boot/efi/EFI/BOOT"
+    case "$DEB_ARCH" in
+      amd64) efi_fallback="BOOTX64.EFI" ;;
+      arm64) efi_fallback="BOOTAA64.EFI" ;;
+    esac
+    for candidate in grubx64.efi grubaa64.efi grub.efi; do
+      if [ -s "$MNT/boot/efi/EFI/astra/$candidate" ]; then
+        efi_src="$MNT/boot/efi/EFI/astra/$candidate"
+        break
+      fi
+    done
+    [ -n "$efi_src" ] || die "GRUB EFI binary was not installed under /boot/efi/EFI/astra"
+    if [ "$MODE" = "wipe" ] || [ ! -e "$efi_boot_dir/$efi_fallback" ]; then
+      install -d -m 0755 "$efi_boot_dir"
+      cp "$efi_src" "$efi_boot_dir/$efi_fallback"
+      log "==> Installed UEFI fallback loader /EFI/BOOT/$efi_fallback (alongside NVRAM entry EFI/astra)"
+    else
+      log "==> Keeping existing UEFI fallback loader /EFI/BOOT/$efi_fallback (dual-boot)"
+    fi
+  fi
 
   # The autotest unit is only used by validation media; disable it on installed systems.
   rm -f "$MNT/etc/systemd/system/multi-user.target.wants/astra-autotest.service"

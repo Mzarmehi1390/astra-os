@@ -80,8 +80,8 @@ build_qemu_args() {
     detect_firmware "$arch" || die "UEFI firmware not found for $arch"
     [ -n "${UEFI_VARS_WORK:-}" ] || die "UEFI_VARS_WORK not set"
     _args+=(
-      -drive "if=pflash,format=raw,readonly=on,file=$UEFI_CODE"
-      -drive "if=pflash,format=raw,file=$UEFI_VARS_WORK"
+      -drive "if=pflash,format=raw,unit=0,readonly=on,file=$UEFI_CODE"
+      -drive "if=pflash,format=raw,unit=1,file=$UEFI_VARS_WORK"
     )
   fi
 }
