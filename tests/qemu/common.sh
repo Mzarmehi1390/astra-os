@@ -1,0 +1,160 @@
+#!/bin/bash
+# Shared QEMU integration-test helpers.
+
+log() { printf '[qemu-test] %s\n' "$*"; }
+die() { printf '[qemu-test] ERROR: %s\n' "$*" >&2; exit 1; }
+
+find_iso() {
+  local arch="$1" iso="${ISO:-}"
+  if [ -z "$iso" ]; then
+    iso="$(find "$REPO_ROOT/dist" -maxdepth 1 -type f -name "astra-os-*-${arch}.iso" 2>/dev/null | sort | head -n 1 || true)"
+  fi
+  [ -n "$iso" ] && [ -s "$iso" ] || die "ISO for $arch not found (set ISO=/path/to.iso or place it in dist/)"
+  printf '%s\n' "$iso"
+}
+
+require_tools() {
+  local t
+  for t in "$@"; do
+    command -v "$t" >/dev/null 2>&1 || die "required tool not found: $t"
+  done
+}
+
+detect_firmware() {
+  local arch="$1" f
+  UEFI_CODE=""
+  UEFI_VARS_TEMPLATE=""
+  if [ "$arch" = "amd64" ]; then
+    for base in /usr/share/OVMF /usr/share/edk2/x64 /usr/share/edk2-ovmf; do
+      for code in OVMF_CODE_4M.fd OVMF_CODE.fd OVMF_CODE_4M.secboot.fd; do
+        if [ -r "$base/$code" ]; then
+          case "$code" in
+            *4M.secboot.fd) vars="OVMF_VARS_4M.fd" ;;
+            *4M.fd) vars="OVMF_VARS_4M.fd" ;;
+            *) vars="OVMF_VARS.fd" ;;
+          esac
+          if [ -r "$base/$vars" ]; then UEFI_CODE="$base/$code"; UEFI_VARS_TEMPLATE="$base/$vars"; return 0; fi
+        fi
+      done
+    done
+  elif [ "$arch" = "arm64" ]; then
+    for base in /usr/share/AAVMF /usr/share/qemu-efi-aarch64 /usr/share/edk2/aarch64; do
+      for code in AAVMF_CODE.fd AAVMF_CODE.no-secboot.fd AAVMF_CODE.ms.fd QEMU_EFI.fd; do
+        [ -r "$base/$code" ] || continue
+        for vars in AAVMF_VARS.fd AAVMF_VARS.ms.fd; do
+          if [ -r "$base/$vars" ]; then UEFI_CODE="$base/$code"; UEFI_VARS_TEMPLATE="$base/$vars"; return 0; fi
+        done
+      done
+    done
+  fi
+  return 1
+}
+
+# Build the common QEMU argument list into the array named by $6.
+# Usage: build_qemu_args <arch> <bios|uefi> <serial_file|stdio> <varname>
+build_qemu_args() {
+  local arch="$1" firmware="$2" serial="$3"
+  local -n _args="$4"
+  _args=()
+  if [ "$arch" = "amd64" ]; then
+    local accel
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+      accel=(-accel kvm -cpu host)
+    else
+      accel=(-accel tcg,thread=multi -cpu max)
+    fi
+    _args=(qemu-system-x86_64 "${accel[@]}" -m 2048 -smp 2 -no-reboot -display none -monitor none)
+  elif [ "$arch" = "arm64" ]; then
+    _args=(qemu-system-aarch64 -machine virt -cpu max -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none)
+  else
+    die "unsupported QEMU arch: $arch"
+  fi
+  if [ "$serial" = "stdio" ]; then
+    _args+=(-serial stdio)
+  else
+    _args+=(-serial "file:$serial")
+  fi
+  if [ "$firmware" = "uefi" ]; then
+    detect_firmware "$arch" || die "UEFI firmware not found for $arch"
+    [ -n "${UEFI_VARS_WORK:-}" ] || die "UEFI_VARS_WORK not set"
+    _args+=(
+      -drive "if=pflash,format=raw,readonly=on,file=$UEFI_CODE"
+      -drive "if=pflash,format=raw,file=$UEFI_VARS_WORK"
+    )
+  fi
+}
+
+# Append a target disk (virtio-blk, visible as /dev/vda in the guest).
+add_disk_args() {
+  local disk="$1" fmt="$2" id="$3"
+  local -n _args="$4"
+  _args+=(
+    -drive "if=none,id=$id,file=$disk,format=$fmt,cache=writeback"
+    -device "virtio-blk-pci,drive=$id"
+  )
+}
+
+# Append a read-only ISO as CD-ROM (/dev/sr0 in the guest).
+add_cdrom_args() {
+  local iso="$1"
+  local -n _args="$2"
+  if [ "$QEMU_ARCH" = "amd64" ]; then
+    _args+=(-drive "file=$iso,format=raw,media=cdrom,readonly=on")
+  else
+    _args+=(
+      -drive "file=$iso,if=none,id=cd0,format=raw,media=cdrom,readonly=on"
+      -device virtio-scsi-pci,id=scsi0
+      -device scsi-cd,drive=cd0,bus=scsi0.0
+    )
+  fi
+}
+
+# Wait for a regex marker in a serial log while a QEMU process runs.
+# Usage: wait_for_guest_marker <pid> <serial_file> <marker_ere> <fail_ere> <timeout_seconds>
+wait_for_guest_marker() {
+  local pid="$1" serial="$2" marker="$3" fail_re="$4" timeout="$5"
+  local start elapsed
+  start="$(date +%s)"
+  while :; do
+    if [ -f "$serial" ] && grep -aqE "$marker" "$serial"; then
+      return 0
+    fi
+    if [ -f "$serial" ] && [ -n "$fail_re" ] && grep -aqE "$fail_re" "$serial"; then
+      return 2
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      if [ -f "$serial" ] && grep -aqE "$marker" "$serial"; then return 0; fi
+      return 1
+    fi
+    elapsed=$(( $(date +%s) - start ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      return 3
+    fi
+    sleep 2
+  done
+}
+
+show_serial_tail() {
+  local serial="$1" lines="${2:-100}"
+  if [ -f "$serial" ]; then
+    echo "----- serial log (last $lines lines) -----" >&2
+    tail -n "$lines" "$serial" | tr -d '\000' | sed 's/\r$//' >&2 || true
+    echo "----- end serial log -----" >&2
+  else
+    echo "(no serial log at $serial)" >&2
+  fi
+}
+
+wait_or_kill() {
+  local pid="$1" seconds="$2" i=0
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt "$seconds" ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+}

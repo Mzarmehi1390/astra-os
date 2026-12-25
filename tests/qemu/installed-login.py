@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Drive an installed Astra OS boot over a QEMU serial console.
+
+Logs in with the credentials created by the unattended installer, runs
+astra-selftest, opens the Control Center, checks that its Shell module hands
+the real console to Bash (and gets it back on exit), then shuts down.
+
+Usage: installed-login.py <transcript-file> -- <qemu command...>
+"""
+import os
+import sys
+import time
+
+import pexpect
+
+user = os.environ.get("LOGIN_USER", "astra")
+password = os.environ.get("LOGIN_PASSWORD", "astra-test")
+hostname = os.environ.get("LOGIN_HOSTNAME", "astra-test")
+boot_timeout = float(os.environ.get("BOOT_TIMEOUT", "900"))
+log_path = sys.argv[1]
+assert sys.argv[2] == "--"
+qemu_cmd = sys.argv[3:]
+if not qemu_cmd:
+    sys.exit("no QEMU command supplied")
+
+
+def fail(message):
+    print(f"installed-login: FAIL: {message}", flush=True)
+    sys.exit(1)
+
+
+def main():
+    print(f"installed-login: starting {qemu_cmd[0]} (login host {hostname})", flush=True)
+    child = pexpect.spawn(
+        qemu_cmd[0],
+        qemu_cmd[1:],
+        timeout=boot_timeout,
+        encoding="utf-8",
+        codec_errors="replace",
+        echo=False,
+    )
+    with open(log_path, "w", encoding="utf-8") as log:
+        child.logfile_read = log
+        try:
+            child.expect(rf"{hostname} login:", timeout=boot_timeout)
+            child.sendline(user)
+            child.expect(r"Password:", timeout=30)
+            child.sendline(password)
+            child.expect(r"[$#] ", timeout=60)
+
+            child.sendline("astra-ctl version")
+            child.expect(r"Astra OS \d+\.\d+\.\d+", timeout=30)
+
+            child.sendline("astra-selftest")
+            child.expect("ASTRA-SELFTEST: PASS", timeout=180)
+            print("installed-login: in-guest astra-selftest passed", flush=True)
+            child.expect(r"[$#] ", timeout=30)
+
+            # Interactive Control Center over the serial tty.
+            child.sendline("astra-tui")
+            child.expect("CONTROL CENTER", timeout=30)
+            child.send("9")  # Shell module
+            child.expect("Interactive Bash shell", timeout=20)
+            child.send("\r")
+            child.expect("interactive Bash", timeout=30)
+            child.sendline("echo $((6*7))")
+            child.expect(r"\b42\b", timeout=30)
+            child.sendline("exit")
+            child.expect("CONTROL CENTER", timeout=30)
+            child.send("q")
+            child.expect(r"[$#] ", timeout=30)
+            print("installed-login: TUI navigation and Bash shell hand-off passed", flush=True)
+
+            child.sendline(f"echo {password} | sudo -S poweroff")
+            # The sudo prompt is printed to the same serial console.
+            try:
+                child.expect(pexpect.EOF, timeout=180)
+            except pexpect.TIMEOUT:
+                child.close(force=True)
+                fail("guest did not power off after sudo poweroff")
+        except pexpect.TIMEOUT as exc:
+            log.write(f"\n[pexpect timeout: {exc}]\n")
+            child.close(force=True)
+            fail(f"timeout while waiting at step: {exc}")
+        except pexpect.EOF as exc:
+            log.write(f"\n[unexpected EOF: {exc}]\n")
+            child.close(force=True)
+            fail(f"QEMU exited early: {exc}")
+    print("installed-login: PASS", flush=True)
+
+
+if __name__ == "__main__":
+    main()

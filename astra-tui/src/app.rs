@@ -890,13 +890,16 @@ impl App {
             KeyCode::PageDown => self.package_selected = move_index(self.package_selected, 15, len),
             KeyCode::Home => self.package_selected = 0,
             KeyCode::End => self.package_selected = len.saturating_sub(1),
-            KeyCode::Char('/') => self.open_input(
-                "Filter installed packages",
-                "Show packages whose name or description contains (empty shows all):",
-                &self.package_filter,
-                false,
-                InputPurpose::PkgFilter,
-            ),
+            KeyCode::Char('/') => {
+                let initial = self.package_filter.clone();
+                self.open_input(
+                    "Filter installed packages",
+                    "Show packages whose name or description contains (empty shows all):",
+                    &initial,
+                    false,
+                    InputPurpose::PkgFilter,
+                );
+            }
             KeyCode::Char('c') => {
                 self.package_filter.clear();
                 self.package_selected = 0;
@@ -984,13 +987,16 @@ impl App {
             KeyCode::PageDown => self.service_selected = move_index(self.service_selected, 15, len),
             KeyCode::Home => self.service_selected = 0,
             KeyCode::End => self.service_selected = len.saturating_sub(1),
-            KeyCode::Char('/') => self.open_input(
-                "Filter services",
-                "Show services whose unit name or description contains (empty shows all):",
-                &self.service_filter,
-                false,
-                InputPurpose::ServiceFilter,
-            ),
+            KeyCode::Char('/') => {
+                let initial = self.service_filter.clone();
+                self.open_input(
+                    "Filter services",
+                    "Show services whose unit name or description contains (empty shows all):",
+                    &initial,
+                    false,
+                    InputPurpose::ServiceFilter,
+                );
+            }
             KeyCode::Char('c') => {
                 self.service_filter.clear();
                 self.service_selected = 0;
@@ -1080,20 +1086,26 @@ impl App {
 
     fn edit_setting(&mut self, index: usize) {
         match index {
-            0 => self.open_input(
-                "Hostname",
-                "System hostname (letters, digits and hyphens; applied immediately with hostnamectl):",
-                &self.settings.hostname,
-                false,
-                InputPurpose::Hostname,
-            ),
-            1 => self.open_input(
-                "Timezone",
-                "IANA timezone name, for example UTC or Europe/Berlin (must exist in the system timezone list):",
-                &self.settings.timezone,
-                false,
-                InputPurpose::Timezone,
-            ),
+            0 => {
+                let current = self.settings.hostname.clone();
+                self.open_input(
+                    "Hostname",
+                    "System hostname (letters, digits and hyphens; applied immediately with hostnamectl):",
+                    &current,
+                    false,
+                    InputPurpose::Hostname,
+                );
+            }
+            1 => {
+                let current = self.settings.timezone.clone();
+                self.open_input(
+                    "Timezone",
+                    "IANA timezone name, for example UTC or Europe/Berlin (must exist in the system timezone list):",
+                    &current,
+                    false,
+                    InputPurpose::Timezone,
+                );
+            }
             2 => {
                 let new_state = !self.settings.ntp;
                 if new_state {
@@ -1102,13 +1114,16 @@ impl App {
                     self.run_job("Disable network time", "timedatectl", &["set-ntp", "false"], true);
                 }
             }
-            3 => self.open_input(
-                "Console keyboard layout",
-                "Console keymap name, for example us or de (must exist in the system keymap list):",
-                &self.settings.keymap,
-                false,
-                InputPurpose::Keyboard,
-            ),
+            3 => {
+                let current = self.settings.keymap.clone();
+                self.open_input(
+                    "Console keyboard layout",
+                    "Console keymap name, for example us or de (must exist in the system keymap list):",
+                    &current,
+                    false,
+                    InputPurpose::Keyboard,
+                );
+            }
             _ => {}
         }
     }
