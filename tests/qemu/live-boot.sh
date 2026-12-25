@@ -34,7 +34,7 @@ log "Booting $ARCH live ISO via $FIRMWARE: $ISO"
 "${QEMU[@]}" >"$WORK/qemu.out" 2>"$WORK/qemu.err" &
 PID=$!
 set +e
-wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-SELFTEST: PASS' 'ASTRA-SELFTEST: FAIL' "${QEMU_TIMEOUT:-720}"
+wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-SELFTEST: PASS' 'ASTRA-SELFTEST: FAIL' "${QEMU_TIMEOUT:-360}"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then

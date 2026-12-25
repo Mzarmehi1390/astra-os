@@ -166,7 +166,8 @@ dump_iso_boot_config() {
     echo "----- strings $(basename "$img") -----" >&2
     strings "$img" | grep -E 'set timeout|timeout|live/vmlinuz|search|loadfont|theme|menuentry|Astra' | head -n 15 >&2 || true
   done
-  rm -rf "$tmp"
+  chmod -R u+w "$tmp" 2>/dev/null || true
+  rm -rf "$tmp" 2>/dev/null || true
   echo "----- end ISO boot dump -----" >&2
 }
 

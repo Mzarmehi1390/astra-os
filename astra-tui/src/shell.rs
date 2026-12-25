@@ -142,6 +142,10 @@ fn run_shell_child(target_user: Option<&str>) -> io::Result<i32> {
         let mut child = cmd.spawn()?;
         let child_pid = child.id() as libc::pid_t;
         unsafe {
+            // Both parent and child call setpgid (before and after exec
+            // respectively) to close the race; then make the child's group
+            // the terminal's foreground process group.
+            let _ = libc::setpgid(child_pid, child_pid);
             let _ = libc::tcsetpgrp(0, child_pid);
         }
         let status = child.wait();
