@@ -329,11 +329,12 @@ fn render_hardware(frame: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::from(Span::styled(trimmed.to_string(), label_style())));
         }
     }
-    let max_scroll = lines.len().saturating_sub(area.height as usize);
+    let total_lines = lines.len();
+    let max_scroll = total_lines.saturating_sub(area.height as usize);
     let scroll = app.hardware_scroll.min(max_scroll) as u16;
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
-    if lines.len() > area.height as usize {
-        let hint = format!(" {}–{} of {} lines ", scroll as usize + 1, (scroll as usize + area.height as usize).min(lines.len()), lines.len());
+    if total_lines > area.height as usize {
+        let hint = format!(" {}–{} of {} lines ", scroll as usize + 1, (scroll as usize + area.height as usize).min(total_lines), total_lines);
         let rect = Rect { x: area.x + area.width.saturating_sub(hint.chars().count() as u16), y: area.y + area.height.saturating_sub(1), width: hint.chars().count() as u16, height: 1 };
         frame.render_widget(Paragraph::new(Span::styled(hint, dim_style())), rect);
     }
@@ -896,11 +897,12 @@ fn render_message_modal(frame: &mut Frame, msg: &MessageState, area: Rect) {
             }
         })
         .collect();
-    let max_scroll = lines.len().saturating_sub(chunks[0].height as usize);
+    let total_lines = lines.len();
+    let max_scroll = total_lines.saturating_sub(chunks[0].height as usize);
     let scroll = msg.scroll.min(max_scroll) as u16;
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), chunks[0]);
     let hint = if max_scroll > 0 {
-        format!(" ↑↓ PgUp PgDn Home End Scroll ({}/{}) · Enter Close ", (scroll as usize) + 1, lines.len())
+        format!(" ↑↓ PgUp PgDn Home End Scroll ({}/{}) · Enter Close ", (scroll as usize) + 1, total_lines)
     } else {
         " Enter Close ".to_string()
     };
@@ -963,7 +965,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         .split(inner);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut section = |text: &str, lines: &mut Vec<Line<'static>>| {
+    let section = |text: &str, lines: &mut Vec<Line<'static>>| {
         lines.push(Line::from(Span::styled(text.to_string(), title_style())));
     };
     section("Navigation", &mut lines);

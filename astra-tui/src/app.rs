@@ -1167,16 +1167,19 @@ impl App {
     // --------------------------------------------------------------- tick
 
     pub fn tick(&mut self) {
-        if let Some(status) = &self.status {
-            if status.at.elapsed() > Duration::from_secs(6) {
-                self.status = None;
-            }
+        let status_expired = self
+            .status
+            .as_ref()
+            .map(|s| s.at.elapsed() > Duration::from_secs(6))
+            .unwrap_or(false);
+        if status_expired {
+            self.status = None;
         }
 
-        let mut finished: Option<(Result<i32, String>, JobState)> = None;
+        let mut collected_lines: Option<Vec<String>> = None;
+        let mut done: Option<Result<i32, String>> = None;
         if let Some(job) = self.job.as_mut() {
             self.frames = self.frames.wrapping_add(1);
-            let mut done: Option<Result<i32, String>> = None;
             loop {
                 match job.rx.try_recv() {
                     Ok(JobEvent::Line(line)) => {
@@ -1197,37 +1200,37 @@ impl App {
                 }
             }
             if done.is_some() {
-                if let Some(job_state) = self.job.take() {
-                    finished = Some((done.unwrap_or(Err("Job ended without a result.".into())), job_state));
-                }
+                collected_lines = Some(job.lines.iter().cloned().collect());
             }
         }
 
-        if let Some((result, job)) = finished {
-            let mut lines: Vec<String> = job.lines.into_iter().collect();
-            let elapsed = job.started.elapsed().as_secs();
-            let (title, ok) = match &result {
-                Ok(0) => (format!("{} — completed", job.title), true),
-                Ok(code) => (format!("{} — failed (exit status {code})", job.title), false),
-                Err(e) => (format!("{} — failed", job.title), false),
-            };
-            match &result {
-                Err(e) => lines.push(format!("Error: {e}")),
-                Ok(code) => lines.push(format!("Exit status: {code} · finished after {elapsed}s")),
+        if let Some(result) = done {
+            if let Some(job) = self.job.take() {
+                let mut lines: Vec<String> = collected_lines.unwrap_or_default();
+                let elapsed = job.started.elapsed().as_secs();
+                let (title, ok) = match &result {
+                    Ok(0) => (format!("{} — completed", job.title), true),
+                    Ok(code) => (format!("{} — failed (exit status {code})", job.title), false),
+                    Err(_) => (format!("{} — failed", job.title), false),
+                };
+                match &result {
+                    Err(e) => lines.push(format!("Error: {e}")),
+                    Ok(code) => lines.push(format!("Exit status: {code} · finished after {elapsed}s")),
+                }
+                if lines.len() > 200 {
+                    let omitted = lines.len() - 200;
+                    let mut tail: Vec<String> = vec![format!("… {omitted} earlier line(s) omitted; showing the last 200 lines …")];
+                    tail.extend(lines.into_iter().skip(omitted));
+                    lines = tail;
+                }
+                self.mode = Mode::Message(MessageState {
+                    title,
+                    lines,
+                    scroll: 0,
+                    refresh: true,
+                    ok,
+                });
             }
-            if lines.len() > 200 {
-                let omitted = lines.len() - 200;
-                let mut tail: Vec<String> = vec![format!("… {omitted} earlier line(s) omitted; showing the last 200 lines …")];
-                tail.extend(lines.into_iter().skip(omitted));
-                lines = tail;
-            }
-            self.mode = Mode::Message(MessageState {
-                title,
-                lines,
-                scroll: 0,
-                refresh: true,
-                ok,
-            });
         }
 
         if self.module == Module::Overview && !matches!(self.mode, Mode::Job) && self.last_dynamic_refresh.elapsed() >= Duration::from_secs(2) {

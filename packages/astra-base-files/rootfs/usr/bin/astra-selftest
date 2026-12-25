@@ -90,12 +90,20 @@ if [ "$nm_state" = "active" ]; then ok "NetworkManager is active"; else bad "Net
 if ip -o addr show lo 2>/dev/null | grep -q '127\.0\.0\.1'; then ok "IPv4 loopback is configured"; else bad "IPv4 loopback missing"; fi
 if ip link show lo >/dev/null 2>&1; then ok "ip link works"; else bad "ip link failed"; fi
 
-# Writable runtime filesystem.
-if tmp="$(mktemp /run/astra-selftest.XXXXXX 2>/dev/null)"; then
+# Writable runtime/temporary filesystem. Root runs can test /run; normal
+# users test /tmp so astra-selftest works from an interactive login too.
+tmp=""
+if [ "$(id -u)" -eq 0 ]; then
+  tmp="$(mktemp /run/astra-selftest.XXXXXX 2>/dev/null || true)"
+fi
+if [ -z "$tmp" ]; then
+  tmp="$(mktemp /tmp/astra-selftest.XXXXXX 2>/dev/null || true)"
+fi
+if [ -n "$tmp" ]; then
   rm -f "$tmp"
-  ok "root filesystem is writable"
+  ok "system filesystem is writable for $(id -un 2>/dev/null || echo user)"
 else
-  bad "root filesystem is not writable"
+  bad "no writable temporary filesystem"
 fi
 
 # Text-only guarantee: no display server is running.

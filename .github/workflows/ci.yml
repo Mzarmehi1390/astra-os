@@ -21,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Rust type-check (short diagnostics)
+        run: cargo check --manifest-path astra-tui/Cargo.toml --all-targets --message-format=short
       - name: Rust unit tests
         run: cargo test --manifest-path astra-tui/Cargo.toml
       - name: Shell syntax, config validation, installer unit tests
