@@ -1,5 +1,7 @@
 #!/bin/bash
-# Shared QEMU integration-test helpers.
+#!/bin/bash
+# Shared QEMU integration-test helpers (sourced by the test scripts).
+# shellcheck shell=bash
 
 log() { printf '[qemu-test] %s\n' "$*"; }
 die() { printf '[qemu-test] ERROR: %s\n' "$*" >&2; exit 1; }
