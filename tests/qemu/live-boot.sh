@@ -19,7 +19,7 @@ cleanup() { [ -n "${PID:-}" ] && kill "$PID" 2>/dev/null || true; rm -rf "$WORK"
 trap cleanup EXIT
 
 TEST_ISO="$WORK/selftest.iso"
-"$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO" "selftest" >/dev/null
+bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO" "selftest" >/dev/null
 
 if [ "$FIRMWARE" = "uefi" ]; then
   UEFI_VARS_WORK="$WORK/uefi_vars.fd"

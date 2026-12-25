@@ -58,9 +58,12 @@ else
   cp -a "$ROOT_DIR/live-build/config/." "$WORK/config/"
   rm -rf "$WORK/config/packages.chroot"
 fi
+# Git checkouts vary in whether executable bits survived; live-build only runs
+# executable hooks, so set the bits explicitly in the build tree.
+chmod +x "$WORK"/config/hooks/live/*.hook.* "$WORK"/config/hooks/normal/*.hook.* 2>/dev/null || true
 
 echo "==> Building Astra native packages ($ARCH)"
-"$ROOT_DIR/scripts/build-packages.sh" "$ARCH" "$PKG_DIR"
+bash "$ROOT_DIR/scripts/build-packages.sh" "$ARCH" "$PKG_DIR"
 mkdir -p "$WORK/config/packages.chroot"
 cp "$PKG_DIR"/*.deb "$WORK/config/packages.chroot/"
 cp "$ROOT_DIR/live-build/packages/$ARCH.list" "$WORK/config/package-lists/astra-arch.list.chroot"

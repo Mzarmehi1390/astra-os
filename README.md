@@ -71,8 +71,8 @@ Debian Trixie `live-build`, `debootstrap`, `xorriso`, `squashfs-tools`, Rust
 and Cargo (and `qemu-user-static` + `gcc-aarch64-linux-gnu` for arm64).
 
 ```sh
-sudo ./scripts/build-iso.sh amd64     # writes dist/astra-os-0.1.0-amd64.iso
-sudo ./scripts/build-iso.sh arm64     # cross build; needs binfmt + qemu-user-static
+sudo bash scripts/build-iso.sh amd64     # writes dist/astra-os-0.1.0-amd64.iso
+sudo bash scripts/build-iso.sh arm64     # cross build; needs binfmt + qemu-user-static
 ```
 
 The ISO is assembled entirely by Debian Live. Astra's own `.deb` packages are

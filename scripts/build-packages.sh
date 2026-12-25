@@ -21,7 +21,7 @@ mkdir -p "$OUT" "$ROOT_DIR/build/pkg-stage/$ARCH"
 echo "==> Building astra-tui for $ARCH"
 TUI_BIN="${ASTRA_TUI_BIN:-$ROOT_DIR/build/tui/$ARCH/astra-tui}"
 if [ ! -x "$TUI_BIN" ]; then
-  "$ROOT_DIR/scripts/build-tui.sh" "$ARCH" "$TUI_BIN"
+  bash "$ROOT_DIR/scripts/build-tui.sh" "$ARCH" "$TUI_BIN"
 fi
 
 stage_package() {

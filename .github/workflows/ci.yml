@@ -60,6 +60,12 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
+      - name: Register qemu-aarch64 binfmt on runner (arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64 || true
       - name: Build inside privileged Debian trixie container
         run: |
           set -euo pipefail

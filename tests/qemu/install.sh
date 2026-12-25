@@ -64,7 +64,7 @@ fi
 
 if [ "$MODE" = "wipe" ]; then TRIGGER="install /dev/vda"; else TRIGGER="install-free /dev/vda"; fi
 TEST_ISO="$WORK/install.iso"
-"$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO" "$TRIGGER" >/dev/null
+bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO" "$TRIGGER" >/dev/null
 
 SERIAL="$WORK/install.serial"
 build_qemu_args "$ARCH" "$FIRMWARE" "$SERIAL" QEMU

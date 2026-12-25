@@ -37,7 +37,7 @@ debugfs -R "stat persistence.conf" "$PERSIST" >/dev/null 2>&1 || die "could not 
 boot_round() {
   local trigger="$1" marker="$2" fail_re="$3" tag="$4" serial="$WORK/${4}.serial"
   local test_iso="$WORK/${tag}.iso"
-  "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$test_iso" "$trigger" >/dev/null
+  bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$test_iso" "$trigger" >/dev/null
   build_qemu_args "$ARCH" "$FIRMWARE" "$serial" QEMU
   add_disk_args "$PERSIST" raw pdisk QEMU
   add_cdrom_args "$test_iso" QEMU

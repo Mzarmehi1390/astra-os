@@ -124,19 +124,29 @@ in_target() {
     DEBIAN_FRONTEND=noninteractive "$@"
 }
 
+# Whiptail wrapper: dialog strings in this script use "\n" escapes; newt
+# expects real line breaks, so convert them in every argument.
+wt() {
+  local args=() arg
+  for arg in "$@"; do
+    args+=("${arg//\\n/$'\n'}")
+  done
+  whiptail "${args[@]}"
+}
+
 whiptail_msg() {
   local title="$1" text="$2"
-  whiptail --backtitle "$BACKTITLE" --title "$title" --msgbox "$text" 20 78 || true
+  wt --backtitle "$BACKTITLE" --title "$title" --msgbox "$text" 20 78 || true
 }
 
 ask_input() {
   local title="$1" text="$2" default="${3:-}" height="${4:-10}" width="${5:-72}"
-  whiptail --backtitle "$BACKTITLE" --title "$title" --inputbox "$text" "$height" "$width" "$default" 3>&1 1>&2 2>&3
+  wt --backtitle "$BACKTITLE" --title "$title" --inputbox "$text" "$height" "$width" "$default" 3>&1 1>&2 2>&3
 }
 
 ask_password() {
   local title="$1" text="$2"
-  whiptail --backtitle "$BACKTITLE" --title "$title" --passwordbox "$text" 10 72 3>&1 1>&2 2>&3
+  wt --backtitle "$BACKTITLE" --title "$title" --passwordbox "$text" 10 72 3>&1 1>&2 2>&3
 }
 
 format_mib() {
@@ -250,7 +260,7 @@ select_disk_interactive() {
   [ "${#menu[@]}" -gt 0 ] || { whiptail_msg "No disks" "No installable block devices were found."; return 1; }
 
   for n in $(seq 1 50); do
-    if ! choice="$(whiptail --backtitle "$BACKTITLE" --title "Select target disk" \
+    if ! choice="$(wt --backtitle "$BACKTITLE" --title "Select target disk" \
         --menu "Choose the disk to use for the Astra OS installation.\n\nAll data on the selected disk is erased in 'Erase disk' mode.\nIn 'Use unallocated space' mode existing partitions are kept." \
         22 84 10 "${menu[@]}" 3>&1 1>&2 2>&3)"; then
       return 1
@@ -350,11 +360,11 @@ parse_args() {
 
 interactive_plan() {
   local choice summary confirm_text
-  whiptail --backtitle "$BACKTITLE" --title "Welcome" --msgbox \
+  wt --backtitle "$BACKTITLE" --title "Welcome" --msgbox \
     "Astra OS $VERSION installer\n\nThis installer copies the running Astra OS live system onto a disk and makes it bootable.\n\nFirmware mode detected: $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\nArchitecture: $DEB_ARCH\n\nYou will choose a target disk, review its current layout, and confirm before anything is written." \
     20 78 || true
 
-  if ! choice="$(whiptail --backtitle "$BACKTITLE" --title "Installation mode" --menu \
+  if ! choice="$(wt --backtitle "$BACKTITLE" --title "Installation mode" --menu \
       "Choose how Astra OS should use the disk:" 16 78 4 \
       "wipe" "Erase a whole disk and install Astra OS on it" \
       "free" "Use unallocated space and keep existing partitions (dual boot)" \
@@ -395,7 +405,7 @@ Plan (BIOS / msdos):
   GRUB boot code: installed to the disk boot sector"
     fi
     confirm_text="WARNING: ALL DATA ON $DISK WILL BE PERMANENTLY ERASED.\n\n$summary\n\nContinue?"
-    if ! whiptail --backtitle "$BACKTITLE" --title "Confirm disk erase" --defaultno --yesno "$confirm_text" 26 86; then
+    if ! wt --backtitle "$BACKTITLE" --title "Confirm disk erase" --defaultno --yesno "$confirm_text" 26 86; then
       log "Cancelled by user at disk-erase confirmation."
       exit 0
     fi
@@ -423,7 +433,7 @@ Plan (free space — existing partitions are NOT modified):
 $esp_line
   GRUB: installed for $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) and added to the boot configuration"
     confirm_text="Review the plan carefully.\n\n$summary\n\nExisting partitions will be preserved. Continue?"
-    if ! whiptail --backtitle "$BACKTITLE" --title "Confirm free-space install" --defaultno --yesno "$confirm_text" 26 86; then
+    if ! wt --backtitle "$BACKTITLE" --title "Confirm free-space install" --defaultno --yesno "$confirm_text" 26 86; then
       log "Cancelled by user at confirmation."
       exit 0
     fi
@@ -431,7 +441,7 @@ $esp_line
 
   if ! prompt_details; then log "Cancelled by user."; exit 0; fi
 
-  if ! whiptail --backtitle "$BACKTITLE" --title "Ready to install" --yesno \
+  if ! wt --backtitle "$BACKTITLE" --title "Ready to install" --yesno \
       "Astra OS will now be installed.\n\n  Disk:      $DISK\n  Mode:      $MODE\n  Firmware:  $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\n  Hostname:  $HOSTNAME_VAL\n  User:      $USERNAME_VAL ($FULLNAME_VAL)\n\nProceed with installation?" 18 74; then
     log "Cancelled by user before installation."
     exit 0
@@ -791,7 +801,7 @@ main() {
   echo "ASTRA-INSTALLER: SUCCESS disk=$DISK mode=$MODE root_uuid=$ROOT_UUID firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)"
 
   if [ "$UNATTENDED" -eq 0 ]; then
-    if whiptail --backtitle "$BACKTITLE" --title "Installation complete" --yesno \
+    if wt --backtitle "$BACKTITLE" --title "Installation complete" --yesno \
         "Astra OS $VERSION was installed successfully to $DISK.\n\n  Hostname: $HOSTNAME_VAL\n  Administrator: $USERNAME_VAL\n  Firmware: $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\n\nThe target filesystems have been unmounted.\n\nReboot now?" 18 74; then
       reboot
     fi
