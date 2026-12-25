@@ -73,10 +73,13 @@ def main():
             child.expect("Bash shell", timeout=30)
             child.send("\r")
             child.expect("interactive Bash", timeout=30)
+            child.expect(r"[$#] ", timeout=30)
 
             # Real job control: suspend a foreground job with Ctrl+Z, resume it
-            # in the background, list it and terminate it.
+            # in the background, list it and terminate it. Wait until the
+            # foreground job is surely running before sending the tty signal.
             child.sendline("sleep 30")
+            time.sleep(3)
             child.sendcontrol("z")
             child.expect(r"Stopped|stopped", timeout=30)
             child.sendline("bg")
