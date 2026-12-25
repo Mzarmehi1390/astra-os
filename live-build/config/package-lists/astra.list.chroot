@@ -2,6 +2,7 @@
 # Text-only, systemd, Debian Live, APT/DPKG, networking and the installer tool set.
 apt
 apt-utils
+dpkg
 bash
 bash-completion
 ca-certificates
