@@ -87,6 +87,23 @@ fn install_panic_hook() {
     }));
 }
 
+/// Some serial consoles and pseudo-terminals report a 0x0 window size. Give
+/// them a sensible 80x24 default so the interface is usable instead of blank.
+fn ensure_terminal_size() {
+    match crossterm::terminal::size() {
+        Ok((w, h)) if w > 0 && h > 0 => {}
+        _ => unsafe {
+            let ws = libc::winsize {
+                ws_row: 24,
+                ws_col: 80,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let _ = libc::ioctl(1, libc::TIOCSWINSZ, &ws);
+        },
+    }
+}
+
 fn run() -> io::Result<()> {
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
         return Err(io::Error::new(
@@ -99,6 +116,7 @@ fn run() -> io::Result<()> {
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, Hide)?;
     stdout.flush()?;
+    ensure_terminal_size();
 
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
