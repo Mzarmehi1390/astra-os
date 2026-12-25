@@ -153,7 +153,8 @@ impl InputState {
     }
 
     fn clear_before_cursor(&mut self) {
-        self.value.drain(0..self.cursor);
+        let end = self.cursor.min(self.value.len());
+        self.value.drain(0..end);
         self.cursor = 0;
         self.error = None;
     }
@@ -1292,13 +1293,16 @@ mod tests {
         input.insert('d');
         assert_eq!(input.text(), "abcd");
         input.backspace();
+        assert_eq!(input.text(), "abc");
         input.cursor = 1;
         input.delete();
-        assert_eq!(input.text(), "acd");
-        input.cursor = 3;
+        assert_eq!(input.text(), "ac");
+        assert_eq!(input.display(), "••");
+        // Cursor past the end must not panic on clear-before-cursor.
+        input.cursor = 9;
         input.clear_before_cursor();
-        assert_eq!(input.text(), "d");
-        assert_eq!(input.display(), "•");
+        assert_eq!(input.text(), "");
+        assert_eq!(input.display(), "");
     }
 
     #[test]

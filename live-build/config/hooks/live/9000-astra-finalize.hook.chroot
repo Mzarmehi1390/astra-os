@@ -45,6 +45,13 @@ done
 systemctl mask ModemManager.service >/dev/null 2>&1 || true
 systemctl enable astra-autotest.service >/dev/null 2>&1 || true
 
+# Guarantee the automation unit is enabled even if systemctl could not talk to
+# an init system inside the chroot. The unit exits immediately unless a test
+# trigger file is present on the live medium.
+mkdir -p /etc/systemd/system/multi-user.target.wants
+ln -sf /usr/lib/systemd/system/astra-autotest.service \
+  /etc/systemd/system/multi-user.target.wants/astra-autotest.service
+
 # Ensure first-boot live-config autologin is enabled for tty1 unless the
 # live-config systemd component creates it itself.
 systemctl enable getty@tty1.service >/dev/null 2>&1 || true
@@ -60,5 +67,10 @@ test -x /usr/bin/astra-installer
 test -x /usr/bin/astra-ctl
 test -s /usr/lib/os-release
 grep -q '^ID=astra$' /usr/lib/os-release
-dpkg-query -W -f='${Status}\n' astra-base-files astra-tui astra-installer | grep -q 'install ok installed'
+for pkg in astra-base-files astra-tui astra-installer; do
+  dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -q 'install ok installed' || {
+    echo "E: Astra package not installed correctly: $pkg" >&2
+    exit 1
+  }
+done
 echo "I: Astra OS chroot finalisation complete."

@@ -269,7 +269,8 @@ pub fn parse_wifi_list(text: &str) -> Vec<WifiNetwork> {
 }
 
 /// Parse package rows produced by dpkg-query with tab-separated fields:
-/// name, version, installed-size-kib, summary.
+/// name, version, installed-size-kib, summary. Lines without the required
+/// tab-separated structure are ignored.
 pub fn parse_dpkg_rows(text: &str) -> Vec<PackageRow> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -278,10 +279,13 @@ pub fn parse_dpkg_rows(text: &str) -> Vec<PackageRow> {
         }
         let mut fields = line.splitn(4, '\t');
         let name = fields.next().unwrap_or("").trim().to_string();
+        let version = match fields.next() {
+            Some(v) => v.trim().to_string(),
+            None => continue,
+        };
         if name.is_empty() {
             continue;
         }
-        let version = fields.next().unwrap_or("").trim().to_string();
         let size_kb = fields
             .next()
             .unwrap_or("")
@@ -519,9 +523,9 @@ mod tests {
         let a = parse_cpu_stat("cpu  100 0 50 850 0 0 0 0 0 0\ncpu0 1 2 3 4\n").unwrap();
         assert_eq!(a, CpuSample { total: 1000, idle: 850 });
         let b = parse_cpu_stat("cpu  150 0 60 890 0 0 0 0 0 0\n").unwrap();
-        // delta total = 150, delta idle = 40 → busy 110 → 73.33%
+        // delta total = 100, delta idle = 40 → busy 60 → 60.0%
         let p = cpu_percent(&a, &b).unwrap();
-        assert!((p - 73.333).abs() < 0.1);
+        assert!((p - 60.0).abs() < 0.1);
         assert!(cpu_percent(&a, &a).is_none());
     }
 
