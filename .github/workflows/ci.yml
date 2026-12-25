@@ -36,32 +36,54 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck
           shellcheck -S warning -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || true
           shellcheck -S error -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh
           shellcheck -s sh -S error packages/astra-base-files/rootfs/etc/profile.d/astra-tui.sh
 
-  build:
-    name: Build ISO (${{ matrix.arch }})
+  build-amd64:
+    name: Build ISO (amd64)
     needs: unit
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build inside privileged Debian trixie container
+        run: |
+          set -euo pipefail
+          EPOCH="$(git log -1 --format=%ct)"
+          docker run --privileged --rm \
+            -v "$PWD:/work" -w /work \
+            -e "ARCH=amd64" \
+            -e "SOURCE_DATE_EPOCH=$EPOCH" \
+            debian:trixie bash /work/scripts/ci-docker-build.sh
+      - name: Upload ISO artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: |
+            dist/astra-os-*-amd64.iso
+            dist/astra-os-*-amd64.iso.sha256
+            dist/astra-os-*-amd64.buildinfo
+          if-no-files-found: error
+          retention-days: 7
+
+  build-arm64:
+    name: Build ISO (arm64)
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - name: Register qemu-aarch64 binfmt on runner (arm64)
-        if: matrix.arch == 'arm64'
         run: |
           sudo apt-get update
           # Newer Ubuntu runners provide qemu-user-static through qemu-user-binfmt.
@@ -74,23 +96,23 @@ jobs:
           EPOCH="$(git log -1 --format=%ct)"
           docker run --privileged --rm \
             -v "$PWD:/work" -w /work \
-            -e "ARCH=${{ matrix.arch }}" \
+            -e "ARCH=arm64" \
             -e "SOURCE_DATE_EPOCH=$EPOCH" \
             debian:trixie bash /work/scripts/ci-docker-build.sh
       - name: Upload ISO artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: astra-os-${{ matrix.arch }}
+          name: astra-os-arm64
           path: |
-            dist/astra-os-*-${{ matrix.arch }}.iso
-            dist/astra-os-*-${{ matrix.arch }}.iso.sha256
-            dist/astra-os-*-${{ matrix.arch }}.buildinfo
+            dist/astra-os-*-arm64.iso
+            dist/astra-os-*-arm64.iso.sha256
+            dist/astra-os-*-arm64.buildinfo
           if-no-files-found: error
           retention-days: 7
 
   qemu-boot-amd64:
     name: QEMU live boot and persistence (amd64)
-    needs: build
+    needs: build-amd64
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -116,7 +138,7 @@ jobs:
 
   qemu-install-amd64:
     name: QEMU installation tests (amd64)
-    needs: build
+    needs: build-amd64
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -145,7 +167,7 @@ jobs:
 
   qemu-arm64:
     name: QEMU validation (arm64)
-    needs: build
+    needs: build-arm64
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
