@@ -152,20 +152,21 @@ dump_iso_boot_config() {
   local iso="$1" tmp
   tmp="$(mktemp -d)"
   xorriso -indev "$iso" -osirrox on -extract /boot "$tmp/boot" >/dev/null 2>&1 || true
-  xorriso -indev "$iso" -osirrox on -extract /isolinux "$tmp/isolinux" >/dev/null 2>&1 || true
   echo "----- ISO boot files -----" >&2
-  find "$tmp" -maxdepth 4 -type f 2>/dev/null | sed "s|$tmp/||" | sort | head -n 25 >&2 || true
-  for f in "$tmp/boot/grub/grub.cfg" "$tmp/isolinux/isolinux.cfg" "$tmp/isolinux/live.cfg"; do
-    if [ -f "$f" ]; then
-      echo "----- $f -----" >&2
-      sed -n '1,30p' "$f" >&2 || true
-    fi
+  find "$tmp/boot" -maxdepth 3 -type f 2>/dev/null | sed "s|$tmp/||" | sort | head -n 20 >&2 || true
+  for f in boot/grub/config.cfg boot/grub/loopback.cfg boot/grub/theme.cfg; do
+    [ -f "$tmp/$f" ] || continue
+    echo "----- $f: key settings -----" >&2
+    grep -nE 'timeout|default|theme|loadfont|terminal|menuentry|linux |initrd|search|set root|prefix' "$tmp/$f" | head -n 18 >&2 || true
   done
-  for img in "$tmp"/boot/grub/*.efi "$tmp"/boot/grub/*/*.efi; do
-    [ -f "$img" ] || continue
-    echo "----- strings $(basename "$img") -----" >&2
-    strings "$img" | grep -E 'set timeout|timeout|live/vmlinuz|search|loadfont|theme|menuentry|Astra' | head -n 15 >&2 || true
-  done
+  if [ -f "$tmp/boot/grub/config.cfg" ]; then
+    echo "----- config.cfg first 16 lines -----" >&2
+    sed -n '1,16p' "$tmp/boot/grub/config.cfg" >&2 || true
+  fi
+  if [ -f "$tmp/boot/grub/efi.img" ]; then
+    echo "----- efi.img strings -----" >&2
+    strings "$tmp/boot/grub/efi.img" | grep -E 'config\.cfg|timeout|vmlinuz|search|grub\.cfg|/EFI/|BOOTX64|prefix' | head -n 14 >&2 || true
+  fi
   chmod -R u+w "$tmp" 2>/dev/null || true
   rm -rf "$tmp" 2>/dev/null || true
   echo "----- end ISO boot dump -----" >&2

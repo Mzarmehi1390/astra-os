@@ -33,8 +33,12 @@ add_cdrom_args "$TEST_ISO" QEMU
 log "Booting $ARCH live ISO via $FIRMWARE: $ISO"
 "${QEMU[@]}" >"$WORK/qemu.out" 2>"$WORK/qemu.err" &
 PID=$!
+# BIOS boot takes well under a minute under TCG; a UEFI boot that has produced
+# no kernel console output within 2.5 minutes needs diagnostics.
+LIVE_TIMEOUT="${QEMU_TIMEOUT:-360}"
+[ "$FIRMWARE" = "uefi" ] && LIVE_TIMEOUT="${QEMU_TIMEOUT:-150}"
 set +e
-wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-SELFTEST: PASS' 'ASTRA-SELFTEST: FAIL' "${QEMU_TIMEOUT:-360}"
+wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-SELFTEST: PASS' 'ASTRA-SELFTEST: FAIL' "$LIVE_TIMEOUT"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
