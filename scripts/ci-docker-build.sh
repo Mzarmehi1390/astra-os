@@ -3,7 +3,6 @@
 set -euo pipefail
 ARCH="${ARCH:?ARCH must be amd64 or arm64}"
 echo "==> Debian container: $(cat /etc/debian_version), arch $(dpkg --print-architecture), target $ARCH"
-git config --global --add safe.directory /work || true
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
@@ -14,4 +13,5 @@ apt-get install -y --no-install-recommends \
   qemu-user-static binfmt-support \
   rustc cargo gcc-aarch64-linux-gnu \
   zstd xz-utils file bzip2 unzip cpio
+git config --global --add safe.directory /work || true
 ./scripts/build-iso.sh "$ARCH"

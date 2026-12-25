@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -78,3 +79,106 @@ jobs:
             dist/astra-os-*-${{ matrix.arch }}.buildinfo
           if-no-files-found: error
           retention-days: 7
+
+  qemu-boot-amd64:
+    name: QEMU live boot and persistence (amd64)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso python3-pexpect
+      - name: Live ISO boot + in-guest selftest (BIOS)
+        timeout-minutes: 20
+        run: bash tests/qemu/live-boot.sh amd64 bios
+      - name: Live ISO boot + in-guest selftest (UEFI)
+        timeout-minutes: 20
+        run: bash tests/qemu/live-boot.sh amd64 uefi
+      - name: Persistence across reboot (BIOS)
+        timeout-minutes: 25
+        run: bash tests/qemu/persistence.sh amd64 bios
+
+  qemu-install-amd64:
+    name: QEMU installation tests (amd64)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Whole-disk install + installed boot (BIOS)
+        timeout-minutes: 50
+        run: bash tests/qemu/install.sh amd64 bios wipe
+      - name: Whole-disk install + installed boot (UEFI)
+        timeout-minutes: 50
+        run: bash tests/qemu/install.sh amd64 uefi wipe
+      - name: Free-space dual-boot install (BIOS)
+        timeout-minutes: 50
+        run: bash tests/qemu/install.sh amd64 bios free
+      - name: Free-space dual-boot install (UEFI)
+        timeout-minutes: 50
+        run: bash tests/qemu/install.sh amd64 uefi free
+
+  qemu-arm64:
+    name: QEMU validation (arm64)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso python3-pexpect
+      - name: Live ISO boot + in-guest selftest (UEFI)
+        timeout-minutes: 35
+        run: bash tests/qemu/live-boot.sh arm64 uefi
+      - name: Whole-disk install + installed boot (UEFI)
+        timeout-minutes: 90
+        run: bash tests/qemu/install.sh arm64 uefi wipe
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Astra OS ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            dist/astra-os-*.iso dist/astra-os-*.sha256 dist/astra-os-*.buildinfo
