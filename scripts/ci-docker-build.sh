@@ -46,19 +46,13 @@ if [ "$rc" -ne 0 ]; then
   echo "::group::Build failure diagnostics"
   log="/work/build/iso-$ARCH/astra-build.log"
   if [ -f "$log" ]; then
-    echo "--- last 70 lines of astra-build.log ($(wc -l < "$log") lines) ---"
-    tail -n 70 "$log" | sed 's/^/| /' || true
-    echo "--- apt/dpkg failures ---"
-    grep -n -E 'dpkg: error|Errors were encountered|E: |error:|failed' "$log" | tail -n 40 || true
+    echo "--- astra-build.log: $(wc -l < "$log") lines; last 45 lines ---"
+    tail -n 45 "$log" | sed 's/^/| /' || true
+    echo "--- errors ---"
+    grep -n -E 'dpkg: error|Errors were encountered|^E: |error:|Error:|failed|FAILED|cannot|not found' "$log" | tail -n 25 | sed 's/^/| /' || true
   else
     echo "no build log at $log"
   fi
-  for f in "/work/build/iso-$ARCH/chroot/var/log/dpkg.log" "/work/build/iso-$ARCH/chroot/var/log/apt/term.log"; do
-    if [ -f "$f" ]; then
-      echo "--- tail of $f ---"
-      tail -n 35 "$f" | sed 's/^/| /' || true
-    fi
-  done
   echo "::endgroup::"
 fi
 exit "$rc"
