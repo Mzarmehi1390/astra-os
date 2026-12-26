@@ -52,12 +52,26 @@ valid_timezone() {
 }
 
 valid_keymap() {
-  local value="$1"
+  local value="$1" list
   [ -n "$value" ] || return 1
-  if localectl list-keymaps 2>/dev/null | grep -Fxq "$value"; then
+  case "$value" in
+    *[!A-Za-z0-9_-]*) return 1 ;;
+  esac
+  list="$(localectl list-keymaps 2>/dev/null || true)"
+  if [ -n "$list" ] && printf '%s\n' "$list" | grep -Fxq "$value"; then
     return 0
   fi
-  find /usr/share/keymaps -type f \( -name "$value.map.gz" -o -name "$value.kmap.gz" -o -name "$value.map" \) -print -quit 2>/dev/null | grep -q .
+  if [ -r /etc/default/keyboard ]; then
+    if awk -F= '/^XKBLAYOUT=/ { gsub(/"/, "", $2); print $2; exit }' /etc/default/keyboard 2>/dev/null | tr ',' '\n' | grep -Fxq "$value"; then
+      return 0
+    fi
+  fi
+  if find /usr/share/keymaps -type f \( -name "$value.map.gz" -o -name "$value.kmap.gz" -o -name "$value.map" \) -print -quit 2>/dev/null | grep -q .; then
+    return 0
+  fi
+  # If localectl cannot enumerate keymaps on this image, accept the validated
+  # syntax and let localectl set-keymap be the final authority when applying.
+  [ -z "$list" ]
 }
 
 valid_locale() {

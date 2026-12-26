@@ -14,11 +14,12 @@ branding/defaults, installer orchestration and test tooling).
 | Boot and firmware | `lb config --bootloaders`, packages, installer `grub-install` | BIOS/UEFI ISO boot; installed GRUB for `i386-pc`, `x86_64-efi` or `arm64-efi` |
 | Package configuration | `live-build/config/package-lists`, `live-build/packages/<arch>.list`, preseed | Explicit, minimal package set; no X11/Wayland; noninteractive build |
 | Astra packages | `packages/astra-*` | Real `.deb` packages built by `scripts/build-packages.sh` |
-| System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, APT sources, systemd presets, journald/sysctl/GRUB defaults, sudoers policy |
-| Control Center | `astra-tui/` (Rust) | Text UI, data collection, background jobs, shell hand-off |
-| Installer | `packages/astra-installer` | Text UI and orchestration of parted/mkfs/rsync/chroot/grub |
-| Build infrastructure | `scripts/`, `.github/workflows/` | Reproducible ISO/package builds, CI, QEMU verification |
-| Tests | `tests/` | Syntax, configuration, unit, installer helper, QEMU integration |
+| System utilities | `astra-base-files/rootfs/usr/bin` | `astra-ctl` (info/health/logs/report/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot` |
+| System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, HTTPS APT sources, systemd presets, journald/sysctl/GRUB defaults, sudoers policy |
+| Control Center | `astra-tui/` (Rust) | Text UI, system data collection, background jobs with stdin support, shell hand-off |
+| Installer | `packages/astra-installer` | Text UI and orchestration of parted/mkfs/rsync/chroot/grub with space validation, recovery logging and verification |
+| Build infrastructure | `scripts/`, `.github/workflows/` | Reproducible ISO/package builds, CI, QEMU verification and benchmarks |
+| Tests | `tests/` | Syntax, configuration, unit, installer helper, QEMU integration and benchmark suites |
 
 ## Build pipeline
 
@@ -100,26 +101,56 @@ so PL011 UARTs (as on QEMU `virt`) receive `/dev/console`.
 it uses only 16 ANSI colours for Linux virtual-console compatibility.
 
 - `model.rs` — data types and pure parsers for `os-release`, `/proc/stat`,
-  `/proc/meminfo`, `df`, `dpkg-query`, `nmcli`, `systemctl`, `lsblk`,
-  `localectl`; includes unit tests.
+  `/proc/meminfo`, `df`, `dpkg-query`, `apt-cache search`, `nmcli`,
+  `systemctl`, `lsblk`, `ps`, `/etc/passwd` and `/etc/group`, `localectl`,
+  `ip route`/`resolv.conf`, IPv4/CIDR validation and account/password
+  validation; all covered by unit tests.
 - `system.rs` — read-only collectors reading real files/`/proc`/`/sys` or
   invoking real tools. Dynamic overview refresh only reads `/proc`.
 - `jobs.rs` — launches commands in a worker thread, streams stdout/stderr
-  lines over an `mpsc` channel, and reports the exit status. Privileged jobs
-  are prefixed with `sudo -n --` when not already root.
-- `app.rs` — state machine: modules, list selections, modal input/confirm/
-  message/help/job modes, validation, keybindings and action dispatch.
-- `ui.rs` — rendering, responsive 80×24 minimum layout, dialogs, and
-  `selftest_render()` which draws every module on a Ratatui `TestBackend`.
+  lines over an `mpsc` channel, optionally feeds stdin (used for `chpasswd`),
+  and reports the exit status. Privileged jobs are prefixed with `sudo -n --`
+  when not already root.
+- `app.rs` — state machine: 9 modules, sub-views for package search, running
+  processes and user accounts, modal input/confirm/message/help/job modes,
+  validation, keybindings and action dispatch.
+- `ui.rs` — rendering, responsive 80×24 minimum layout, scrollable tables,
+  dialogs, loading/empty/error states, and `selftest_render()` which draws
+  every module on a Ratatui `TestBackend`.
 - `shell.rs` — suspends raw mode/alternate screen, starts `/bin/bash -l` in a
   new process group made the terminal's foreground group (`setpgid` +
   `tcsetpgrp`) so job control and signals work, and resumes the TUI when Bash
   exits. If the TUI runs as root after a `sudo` launch, Bash drops privileges
   to the invoking account with `initgroups`/`setgid`/`setuid`.
-- `views.rs` — shared hardware text lines and action/setting lists.
+- `views.rs` — shared hardware text lines and maintenance/settings lists.
 
 No simulated data or placeholder controls exist: unavailable commands are
 shown as errors; background jobs show real streaming output and exit status.
+System management covers packages (installed filter, repository search,
+install/remove/update/upgrade, policy/metadata details), networking (device
+and Wi-Fi status, connect/disconnect/scan/radio, interface/route/DNS
+diagnostics, gateway ping, static IPv4), services and processes (systemd
+start/stop/restart/enable/disable plus real `ps` listing and guarded
+SIGTERM/SIGKILL), storage (mount/unmount/details with system-mount
+protection), settings (hostname, timezone, NTP, keyboard, locale), users and
+permissions (list, create, password, group membership, delete, id/stat
+details), maintenance (update, upgrade, clean, autoremove, package repair,
+log view, health check, diagnostic report, journal vacuum, fstrim, power).
+
+### Integrated terminal decision
+
+The Shell module hands the real controlling terminal to a real `/bin/bash -l`
+instead of embedding a terminal emulator inside the TUI. On serial consoles
+and SSH the controlling terminal is already a PTY, and on local consoles a
+virtual terminal; the shell therefore receives correct PTY/terminal resizing
+(`SIGWINCH`), signal handling, job control, line editing, colour and all
+terminal control sequences without a second emulation layer. Embedding would
+require an additional mature VT parser/emulator crate and duplicate input
+encoding/resize handling inside the TUI while still being less faithful for
+full-screen programs. The trade-off is that Bash occupies the screen until
+`exit`/Ctrl+D returns to the Control Center rather than sharing a split pane;
+this keeps the implementation small and reliable, and the user always has the
+native Linux console plus getty shells on other virtual terminals.
 
 ## Installer design
 
@@ -128,23 +159,32 @@ unit-tested helper library (`installer-lib.sh`). It never implements
 filesystems, partitioning, bootloading or copying itself:
 
 - Disk discovery and checks: `lsblk`, `blockdev`, `parted -m print`,
-  `parted -m print free`, `blkid`.
+  `parted -m print free`, `blkid`, `findmnt`, `udevadm`, plus live-source,
+  transport, mounted-partition and required-space (live root size + 512 MiB
+  margin, minimum floors) checks.
 - Wipe: `wipefs`, `parted mklabel/mkpart/set`, `mkfs.vfat`, `mkfs.ext4`.
 - Free-space install: parse `parted` machine output for the largest free
-  region, add one partition, reuse an existing GPT ESP on UEFI.
+  region, add one partition, reuse an existing GPT ESP on UEFI, and run
+  `os-prober` to show detected operating systems before confirmation.
 - Copy: `rsync -aHAXx` of the running overlay root with explicit excludes for
   runtime directories, live mounts, the ephemeral live user home, machine-id
   and the target ESP.
 - Target configuration: live user/sudo/autologin cleanup, hostname/hosts,
   fresh machine-id, fstab UUID entries, `adduser` + `chpasswd` + `usermod`,
-  bind-mounted `/dev /proc /run` and recursively bound `/sys` (so efivarfs is
-  visible and `grub-install` can add an NVRAM boot entry), `update-initramfs`,
-  `grub-install`, `update-grub` (with `os-prober`), and a UEFI fallback loader
-  at `/EFI/BOOT/BOOTX64.EFI` (amd64) or `BOOTAA64.EFI` (arm64) for whole-disk
-  installs or when no existing fallback exists.
-- Verification: root UUID, fstab, account/shadow, kernel/initramfs, GRUB
-  config and EFI/BIOS artifacts, Astra binaries, absence of live-config
-  artefacts. Success is only reported after verification.
+  locked root password (`passwd -l root`), bind-mounted `/dev /proc /run` and
+  recursively bound `/sys` (so efivarfs is visible and `grub-install` can add
+  an NVRAM boot entry), `update-initramfs`, `grub-install`, `update-grub`
+  (with `os-prober`), a UEFI fallback loader at `/EFI/BOOT/BOOTX64.EFI`
+  (amd64) or `BOOTAA64.EFI` (arm64) for whole-disk installs or when no
+  existing fallback exists, and the `/etc/astra/first-boot` marker.
+- Recovery: `EXIT`/`ERR`/`INT`/`TERM` traps unmount recursively (with lazy
+  fallback), retain the installer log on the target when possible and print
+  recovery guidance; failure never claims success.
+- Verification: root UUID, fstab, account/shadow, locked root state, sudo and
+  `astra-tui` group membership, nonempty kernel/initramfs, GRUB config
+  referencing the root UUID and kernel, GRUB/EFI files and fallback loader,
+  first-boot marker, Astra binaries, and absence of live-config artefacts.
+  Success is only reported after verification.
 
 ## Automated validation design
 
@@ -154,8 +194,26 @@ the live medium contains `/astra-autotest`. Production ISOs have no trigger
 file, so the script exits immediately. Test ISOs are created from production
 ISOs with `scripts/make-test-iso.sh` (xorriso adds the trigger and replays the
 boot image). Trigger actions: `selftest`, `install`, `install-free`,
-`persistence-write`, `persistence-check`; each powers off after printing
-machine-readable markers. QEMU harnesses parse the markers.
+`persistence-create`, `persistence-write`, `persistence-check`, `benchmark`;
+each powers off after printing machine-readable markers. QEMU harnesses parse
+the markers.
+
+## System utilities, first boot and diagnostics
+
+- `astra-firstboot` is a one-time setup wizard launched from the `tty1` login
+  profile while `/etc/astra/first-boot` exists. It validates and applies
+  hostname, timezone/NTP, locale and keyboard layout, displays network status
+  and runs `astra-ctl health`. `--unattended` validates the same values and
+  health without prompts and clears the marker; `--check` supports the narrow
+  sudoers probe. Only `%astra-tui` members may run it as root through the
+  explicit sudoers rule.
+- `astra-persistence status|verify|create` inspects persistence-labelled
+  devices/mounts, verifies the live `/ union` configuration and can format an
+  unmounted device as ext4 label `persistence` with `persistence.conf`.
+- `astra-ctl` provides `info`, `health`, `logs`, `report`, `repair`, `mode`,
+  `version`, `selftest` and `bench`; `astra-bench` measures real memory, idle
+  CPU, boot uptime, process/service counts, package/storage footprint and TUI
+  startup/headless render time for reproducible performance records.
 
 ## Architecture support policy
 
