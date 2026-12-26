@@ -1,0 +1,127 @@
+#!/bin/bash
+# Secure Boot validation (amd64 UEFI):
+#   1. install Astra to disk from the live ISO (live ISO itself is unsigned in
+#      this cycle; installed systems use the Debian signed shim + GRUB chain)
+#   2. verify the installer selected and verified the signed chain
+#   3. boot the installed disk under OVMF Secure Boot firmware with fresh
+#      Microsoft-keyed NVRAM variables (forcing the removable signed fallback
+#      loader) and run the complete installed validation, including checking
+#      the SecureBoot efivar is 1, plus reinstalling the signed Debian kernel
+#      package and updating GRUB
+#   4. boot again under Secure Boot enforcement (proves the updated kernel/
+#      initramfs/GRUB chain still boots)
+#   5. negative test: corrupt the removable fallback loader, boot under Secure
+#      Boot with fresh NVRAM and verify the firmware refuses to boot it
+# Usage: tests/qemu/secureboot.sh [amd64]
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=tests/qemu/common.sh
+. "$SCRIPT_DIR/common.sh"
+
+ARCH="${1:-amd64}"
+[ "$ARCH" = "amd64" ] || die "secureboot.sh currently validates amd64 UEFI only"
+QEMU_ARCH="$ARCH"
+FIRMWARE="uefi"
+ISO="$(find_iso "$ARCH")"
+require_tools xorriso parted python3 sha256sum qemu-system-x86_64 mount umount losetup timeout
+python3 -c 'import pexpect' 2>/dev/null || die "python3-pexpect is required"
+
+detect_secureboot_firmware "$ARCH" || die "Secure Boot firmware (OVMF_CODE_4M.secboot.fd + MS vars) not found"
+SB_VARS_TEMPLATE="$UEFI_VARS_TEMPLATE"
+detect_firmware "$ARCH" || die "standard UEFI firmware not found"
+NORMAL_VARS_TEMPLATE="$UEFI_VARS_TEMPLATE"
+
+WORK="$(mktemp -d)"
+PID=""
+LOOP=""
+MNT=""
+SUDO=""
+[ "$(id -u)" -ne 0 ] && SUDO="sudo"
+cleanup() {
+  [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
+  if [ -n "$MNT" ]; then $SUDO umount "$MNT" 2>/dev/null || true; fi
+  if [ -n "$LOOP" ]; then $SUDO losetup -d "$LOOP" 2>/dev/null || true; fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+DISK="$WORK/target.img"
+truncate -s 8G "$DISK"
+
+# Phase 1: install from the live ISO using ordinary (unsigned live) UEFI boot.
+TEST_ISO="$WORK/install.iso"
+bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO" "install /dev/vda" >/dev/null
+VARS_INSTALL="$WORK/vars-install.fd"
+cp "$NORMAL_VARS_TEMPLATE" "$VARS_INSTALL"
+ASTRA_SECUREBOOT=0 UEFI_VARS_WORK="$VARS_INSTALL" build_qemu_args "$ARCH" "$FIRMWARE" "$WORK/install.serial" QEMU
+add_disk_args "$DISK" raw hd0 QEMU
+add_cdrom_args "$TEST_ISO" QEMU
+log "Phase 1: installing Astra OS (signed chain expected on target)"
+"${QEMU[@]}" >"$WORK/install.out" 2>"$WORK/install.err" &
+PID=$!
+set +e
+wait_for_guest_marker "$PID" "$WORK/install.serial" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-1500}"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+  log "Secure Boot phase 1 installation failed (result $rc)"
+  show_serial_tail "$WORK/install.serial" 120
+  exit 1
+fi
+grep -aq 'Secure Boot chain verified' "$WORK/install.serial" \
+  || die "installer did not verify the signed shim/GRUB chain (signed packages missing?)"
+log "Installer reported the signed Secure Boot chain verified"
+wait_or_kill "$PID" 120
+PID=""
+
+# Helper: run installed-login.py under Secure Boot firmware with fresh MS vars.
+run_sb_installed() {
+  local tag="$1"; shift
+  local vars="$WORK/vars-${tag}.fd"
+  cp "$SB_VARS_TEMPLATE" "$vars"
+  ASTRA_SECUREBOOT=1 UEFI_VARS_WORK="$vars" build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
+  add_disk_args "$DISK" raw hd0 QEMU
+  QEMU+=(-nic "user,model=e1000")
+  log "Booting installed system under Secure Boot firmware ($tag, fresh Microsoft vars)"
+  env EXPECT_SECURE_BOOT=1 EXPECT_NETWORK=1 \
+    LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
+    BOOT_TIMEOUT="${SB_BOOT_TIMEOUT:-900}" STEP_TIMEOUT="${STEP_TIMEOUT:-120}" \
+    "$@" python3 "$SCRIPT_DIR/installed-login.py" "$WORK/${tag}.serial" -- "${QEMU[@]}"
+}
+
+# Phase 2: full installed validation under Secure Boot + signed kernel update.
+run_sb_installed "installed" KERNEL_REINSTALL=1
+log "Installed system passed full validation under Secure Boot and updated the signed kernel package"
+
+# Phase 3: boot again after the kernel/GRUB update under Secure Boot.
+run_sb_installed "post-update" BOOT_CHECK_ONLY=1
+log "Post-kernel-update boot under Secure Boot passed"
+
+# Phase 4: negative test with a corrupted fallback loader and fresh NVRAM.
+LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
+for _ in $(seq 1 40); do [ -b "${LOOP}p1" ] && break; sleep 0.5; done
+[ -b "${LOOP}p1" ] || die "ESP partition did not appear for negative Secure Boot test"
+MNT="$(mktemp -d "$WORK/esp.XXXXXX")"
+$SUDO mount "${LOOP}p1" "$MNT" || die "cannot mount ESP for negative test"
+if [ -f "$MNT/EFI/BOOT/BOOTX64.EFI" ]; then
+  printf 'not a valid signed EFI application\n' > "$MNT/EFI/BOOT/BOOTX64.EFI"
+else
+  die "installed ESP has no EFI/BOOT/BOOTX64.EFI fallback loader"
+fi
+sync
+$SUDO umount "$MNT"
+MNT=""
+$SUDO losetup -d "$LOOP"
+LOOP=""
+cp "$SB_VARS_TEMPLATE" "$WORK/vars-negative.fd"
+ASTRA_SECUREBOOT=1 UEFI_VARS_WORK="$WORK/vars-negative.fd" build_qemu_args "$ARCH" "$FIRMWARE" "$WORK/negative.serial" QEMU
+add_disk_args "$DISK" raw hd0 QEMU
+set +e
+timeout 75 "${QEMU[@]}" >"$WORK/negative.out" 2>"$WORK/negative.err"
+set -e
+if grep -aq 'astra-test login:' "$WORK/negative.serial"; then
+  die "negative Secure Boot test unexpectedly booted with a corrupted fallback loader"
+fi
+log "Negative Secure Boot check passed (corrupted fallback loader did not boot to login)"
+log "secureboot: PASS — signed shim/GRUB chain installed, installed system booted and fully validated under Secure Boot enforcement, signed kernel package reinstall and subsequent boot passed, and negative test rejected corrupted fallback."

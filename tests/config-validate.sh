@@ -26,10 +26,18 @@ for f in \
   packages/astra-base-files/rootfs/usr/bin/astra-bench \
   packages/astra-base-files/rootfs/usr/bin/astra-firstboot \
   packages/astra-base-files/rootfs/usr/bin/astra-network-test \
+  packages/astra-base-files/rootfs/usr/bin/astra-boot-repair \
   packages/astra-installer/rootfs/usr/bin/astra-installer \
   packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh \
   scripts/build-dualboot-os.sh \
+  scripts/build-windows-fixture.sh \
+  scripts/build-lvm-fixture.sh \
+  scripts/verify-release-artifacts.sh \
   tests/qemu/dualboot.sh \
+  tests/qemu/windows-dualboot.sh \
+  tests/qemu/lvm.sh \
+  tests/qemu/recovery.sh \
+  tests/qemu/secureboot.sh \
   tests/qemu/portable.sh \
   tests/qemu/network.sh; do
   [ -s "$f" ] || err "missing required file: $f"
@@ -88,6 +96,15 @@ grep -q 'astra-bench' packages/astra-base-files/rootfs/usr/bin/astra-autotest ||
 grep -q 'usb-install' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks usb-install action"
 grep -q 'network-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks network-test action"
 grep -q 'astra-network-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest network-test does not run astra-network-test"
+grep -q 'boot-repair' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks boot-repair action"
+grep -q 'astra-boot-repair' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest boot-repair does not run astra-boot-repair"
+grep -q 'disable systemd-networkd.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "networkd preset disable missing"
+grep -q 'LVM physical volumes' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks LVM detection"
+grep -q 'Secure Boot signed EFI chain' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks Secure Boot signed chain support"
+grep -q 'shim-signed' live-build/packages/amd64.list || err "amd64 package list lacks shim-signed"
+grep -q 'grub-efi-amd64-signed' live-build/packages/amd64.list || err "amd64 package list lacks grub-efi-amd64-signed"
+grep -q 'hwinfo' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks hwinfo command"
+grep -q 'idle_cpu_busy_min_pct' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks standardized idle sample metrics"
 grep -q 'terminal_spawn_ready_ms' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks embedded terminal startup metric"
 grep -q 'terminal_roundtrip_ms' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks embedded terminal round-trip metric"
 grep -q 'astra-firstboot' packages/astra-base-files/rootfs/etc/sudoers.d/astra-tui || err "sudoers rule for astra-firstboot missing"
@@ -98,7 +115,7 @@ grep -q 'AllowInsecureRepositories "false"' packages/astra-base-files/rootfs/etc
 grep -q 'kernel.dmesg_restrict = 1' packages/astra-base-files/rootfs/etc/sysctl.d/90-astra.conf || err "dmesg restriction missing"
 
 # Docs that define done-ness.
-for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/SECURE-BOOT.md; do
+for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/HARDWARE-TESTING.md docs/SECURE-BOOT.md docs/RELEASING.md; do
   [ -s "$doc" ] || err "missing documentation file: $doc"
 done
 

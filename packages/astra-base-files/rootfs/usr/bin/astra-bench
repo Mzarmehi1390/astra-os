@@ -53,9 +53,11 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 astra-bench — reproducible Astra OS performance and resource measurements
 
 Measures real values from /proc, systemd, dpkg, df, ps and astra-tui:
-  memory, idle CPU sample, boot time, running services/processes, storage
-  footprint, package footprint, TUI startup/headless render time and embedded
-  PTY terminal startup/command round-trip time.
+  memory, standardized idle CPU samples (warm-up, 5 x 1 s samples,
+  median/min/max), boot time when systemd-analyze is complete, running
+  services/processes, storage footprint, package footprint, TUI
+  startup/headless render time, active memory during the TUI render and
+  embedded PTY terminal startup/command round-trip time.
 Prints machine-readable "ASTRA-BENCH: metric name=... value=..." lines and
 ends with "ASTRA-BENCH: DONE". Exit status is non-zero if a required
 measurement cannot be taken.
@@ -88,15 +90,60 @@ metric mem_used_pct "$(awk -v u="$MEM_USED" -v t="$MEM_TOTAL" 'BEGIN { if (t > 0
 metric uptime_ms "$(uptime_ms)"
 metric cpu_count "$(nproc 2>/dev/null || echo 1)"
 
-# Idle CPU busy percentage over a one-second sample
-read -r T1 I1 <<< "$(cpu_sample)"
+# Boot time from systemd-analyze when boot has completed (installed systems);
+# live autotest can run before bootup finishes, in which case 0 is reported.
+BOOT_TIME_MS="$(systemd-analyze time 2>/dev/null | awk '
+  function sec(p,   t, a) {
+    gsub(/^[ \t]+|[ \t]+$/, "", p);
+    t = p;
+    if (t ~ /min/) { split(t, a, "min"); return (a[1]+0)*60 + (a[2]+0) }
+    if (t ~ /h/) { split(t, a, "h"); return (a[1]+0)*3600 + (a[2]+0) }
+    if (t ~ /ms/) return (t+0)/1000;
+    if (t ~ /s/) return t+0;
+    return 0;
+  }
+  /^Startup finished in/ {
+    line = $0;
+    sub(/^Startup finished in /, "", line);
+    split(line, seg, " = ");
+    parts = seg[1];
+    gsub(/ \([^)]*\)/, "", parts);
+    n = split(parts, p, " \\+ ");
+    total = 0;
+    for (i = 1; i <= n; i++) total += sec(p[i]);
+    printf "%.0f\n", total * 1000;
+    exit;
+  }' 2>/dev/null || true)"
+BOOT_TIME_MS="${BOOT_TIME_MS:-0}"
+metric boot_time_ms "$BOOT_TIME_MS"
+
+# Standardized idle CPU measurement: 1 s warm-up, then 5 independent 1 s
+# samples; the legacy metric reports the median, with min/max alongside.
+IDLE_SAMPLES=()
 sleep 1
-read -r T2 I2 <<< "$(cpu_sample)"
-BUSY_PCT="$(awk -v t1="$T1" -v i1="$I1" -v t2="$T2" -v i2="$I2" 'BEGIN {
-  dt = t2 - t1; di = i2 - i1;
-  if (dt <= 0) { print "0.0" } else { printf "%.2f", (dt - di) / dt * 100 }
+for _ in 1 2 3 4 5; do
+  read -r T1 I1 <<< "$(cpu_sample)"
+  sleep 1
+  read -r T2 I2 <<< "$(cpu_sample)"
+  BUSY="$(awk -v t1="$T1" -v i1="$I1" -v t2="$T2" -v i2="$I2" 'BEGIN {
+    dt = t2 - t1; di = i2 - i1;
+    if (dt <= 0) { print "0.00" } else { printf "%.2f", (dt - di) / dt * 100 }
+  }')"
+  IDLE_SAMPLES+=("$BUSY")
+done
+IDLE_MEDIAN="$(printf '%s\n' "${IDLE_SAMPLES[@]}" | sort -n | awk '{ a[NR] = $1 + 0 } END {
+  if (NR == 0) print "0.00";
+  else if (NR % 2) printf "%.2f\n", a[(NR + 1) / 2];
+  else printf "%.2f\n", (a[NR / 2] + a[NR / 2 + 1]) / 2
 }')"
-metric idle_cpu_busy_pct "$BUSY_PCT"
+IDLE_MIN="$(printf '%s\n' "${IDLE_SAMPLES[@]}" | sort -n | head -n 1)"
+IDLE_MAX="$(printf '%s\n' "${IDLE_SAMPLES[@]}" | sort -n | tail -n 1)"
+metric idle_cpu_busy_pct "$IDLE_MEDIAN"
+metric idle_cpu_busy_min_pct "$IDLE_MIN"
+metric idle_cpu_busy_max_pct "$IDLE_MAX"
+metric idle_cpu_samples "${#IDLE_SAMPLES[@]}"
+metric idle_cpu_sample_interval_ms 1000
+metric idle_cpu_warmup_ms 1000
 
 # Processes and services
 PROC_COUNT="$(ps -e --no-headers 2>/dev/null | wc -l | tr -d ' ')"
@@ -133,11 +180,24 @@ END_NS="$(date +%s%N)"
 metric tui_check_ms "$(( (END_NS - START_NS) / 1000000 ))"
 
 START_NS="$(date +%s%N)"
-if ! /usr/bin/astra-tui --selftest-ui >/dev/null 2>&1; then
+/usr/bin/astra-tui --selftest-ui >/dev/null 2>&1 &
+TUI_BENCH_PID=$!
+MIN_AVAIL_KIB="$MEM_AVAIL"
+while kill -0 "$TUI_BENCH_PID" 2>/dev/null; do
+  CUR_AVAIL="$(mem_kb MemAvailable)"
+  if [ "${CUR_AVAIL:-0}" -gt 0 ] && [ "$CUR_AVAIL" -lt "$MIN_AVAIL_KIB" ]; then
+    MIN_AVAIL_KIB="$CUR_AVAIL"
+  fi
+  sleep 0.05
+done
+if ! wait "$TUI_BENCH_PID"; then
   fail "astra-tui --selftest-ui failed"
 fi
 END_NS="$(date +%s%N)"
 metric tui_selftest_ms "$(( (END_NS - START_NS) / 1000000 ))"
+ACTIVE_MEM_USED=$((MEM_TOTAL - MIN_AVAIL_KIB))
+if [ "$ACTIVE_MEM_USED" -lt "$MEM_USED" ]; then ACTIVE_MEM_USED="$MEM_USED"; fi
+metric active_mem_used_kib "$ACTIVE_MEM_USED"
 
 # Embedded PTY terminal startup and interactive command round-trip.
 TERM_BENCH="$(/usr/bin/astra-tui --benchmark-terminal 2>&1)" || fail "astra-tui --benchmark-terminal failed: $TERM_BENCH"

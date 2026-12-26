@@ -56,7 +56,7 @@ fi
 
 RESULTS="$WORK/benchmark-results.txt"
 grep -a 'ASTRA-BENCH:' "$SERIAL" | tr -d '\r\000' | sed 's/.*\(ASTRA-BENCH:\)/\1/' > "$RESULTS" || true
-for key in mem_total_kib mem_used_kib idle_cpu_busy_pct process_count running_services package_count tui_check_ms tui_selftest_ms terminal_spawn_ready_ms terminal_roundtrip_ms uptime_ms root_used_kib; do
+for key in mem_total_kib mem_used_kib idle_cpu_busy_pct idle_cpu_busy_min_pct idle_cpu_busy_max_pct idle_cpu_samples active_mem_used_kib boot_time_ms process_count running_services package_count tui_check_ms tui_selftest_ms terminal_spawn_ready_ms terminal_roundtrip_ms uptime_ms root_used_kib; do
   if ! grep -q "metric name=$key " "$RESULTS"; then
     log "Missing benchmark metric: $key"
     cat "$RESULTS" >&2

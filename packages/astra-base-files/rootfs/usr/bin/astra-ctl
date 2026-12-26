@@ -343,6 +343,96 @@ cmd_repair() {
   return "$rc"
 }
 
+generate_hwinfo() {
+  local f iface driver sb efivar
+  echo "Astra OS hardware validation report"
+  echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "Version: $VERSION"
+  echo "Architecture: $(dpkg --print-architecture 2>/dev/null || uname -m)"
+  echo "Kernel: $(uname -r)"
+  echo ""
+  echo "=== Firmware ==="
+  if [ -d /sys/firmware/efi ]; then
+    echo "Firmware mode: UEFI"
+    efivar="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    if [ -r "$efivar" ]; then
+      sb="$(od -An -t u1 -j 4 -N 1 "$efivar" 2>/dev/null | tr -d '[:space:]')"
+      echo "SecureBoot: ${sb:-unknown}"
+    else
+      echo "SecureBoot: unknown (efivar unreadable)"
+    fi
+    efibootmgr 2>&1 | head -n 30 | sed 's/^/  /' || true
+  else
+    echo "Firmware mode: BIOS/legacy"
+  fi
+  echo ""
+  echo "=== CPU and memory ==="
+  echo "CPU: $(cpu_model)"
+  echo "Logical CPUs: $(nproc 2>/dev/null || echo unknown)"
+  awk '/^MemTotal:|^MemAvailable:|^MemFree:/ { print }' /proc/meminfo 2>/dev/null || true
+  echo ""
+  echo "=== DMI ==="
+  for f in /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/product_version /sys/class/dmi/id/bios_vendor /sys/class/dmi/id/bios_version /sys/class/dmi/id/board_vendor /sys/class/dmi/id/board_name; do
+    if [ -r "$f" ]; then echo "  $(basename "$f"): $(tr -d '\000' < "$f")"; fi
+  done
+  echo ""
+  echo "=== PCI ==="
+  if command -v lspci >/dev/null 2>&1; then lspci -nnk 2>&1 || true; else echo "lspci unavailable"; fi
+  echo ""
+  echo "=== USB ==="
+  if command -v lsusb >/dev/null 2>&1; then lsusb 2>&1 || true; else echo "lsusb unavailable"; fi
+  echo ""
+  echo "=== Storage ==="
+  lsblk -o NAME,PATH,TRAN,TYPE,SIZE,MODEL,ROTA,FSTYPE,LABEL,UUID,MOUNTPOINTS 2>&1 || true
+  echo "--- controllers ---"
+  for d in /sys/class/scsi_host/host*/proc_name /sys/block/*/device/model; do
+    if [ -r "$d" ]; then echo "$d: $(cat "$d")"; fi
+  done
+  echo ""
+  echo "=== Network ==="
+  ip -brief addr 2>&1 || true
+  ip route 2>&1 || true
+  if command -v nmcli >/dev/null 2>&1; then nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>&1 || true; fi
+  for iface in /sys/class/net/*; do
+    [ -e "$iface" ] || continue
+    driver="$(basename "$(readlink -f "$iface/device/driver" 2>/dev/null || echo unknown)")"
+    echo "  interface $(basename "$iface"): driver=$driver"
+  done
+  if command -v iw >/dev/null 2>&1; then iw dev 2>&1 || true; fi
+  if command -v rfkill >/dev/null 2>&1; then rfkill list 2>&1 || true; fi
+  echo "--- Wi-Fi/firmware packages ---"
+  dpkg-query -W -f='${Package} ${Version}\n' 'firmware-*' 2>/dev/null || true
+  echo ""
+  echo "=== Kernel firmware/hardware messages ==="
+  if dmesg >/dev/null 2>&1; then
+    dmesg 2>/dev/null | grep -iE 'firmware|microcode|pcie|usb|thermal|hardware error|failed' | tail -n 60 || true
+  else
+    echo "(dmesg restricted; run astra-ctl hwinfo as root for firmware messages)"
+  fi
+  echo ""
+  echo "=== Failed systemd units ==="
+  systemctl --failed --no-pager --plain 2>&1 || true
+  echo "=== Loading kernel modules (first 80) ==="
+  lsmod 2>&1 | head -n 80 || true
+  echo "=== Kernel command line ==="
+  cat /proc/cmdline 2>/dev/null || true
+  echo ""
+  echo "End of hardware validation report"
+}
+
+cmd_hwinfo() {
+  local output="${1:-}"
+  if [ -n "$output" ]; then
+    if ! ( umask 077; generate_hwinfo > "$output" ); then
+      echo "astra-ctl hwinfo: cannot write $output" >&2
+      return 1
+    fi
+    echo "Hardware validation report written to $output"
+  else
+    generate_hwinfo
+  fi
+}
+
 cmd_help() {
   cat <<'EOF'
 astra-ctl — Astra OS information and health helper
@@ -354,6 +444,7 @@ Commands:
   health              Run read-only health checks (exit 1 on failures)
   logs [lines]        Show error-priority journal entries from this boot
   report [file]       Generate a comprehensive diagnostic report (or write to file)
+  hwinfo [file]       Collect hardware/firmware validation data for physical testing
   repair              Repair package state (dpkg --configure -a, apt-get -f install)
   mode                Print 'live' or 'installed'
   version             Print the Astra OS version
@@ -372,6 +463,7 @@ case "$CMD" in
   health) cmd_health ;;
   logs) cmd_logs "${2:-}" ;;
   report) cmd_report "${2:-}" ;;
+  hwinfo) cmd_hwinfo "${2:-}" ;;
   repair) cmd_repair ;;
   mode) cmd_mode ;;
   version) cmd_version ;;

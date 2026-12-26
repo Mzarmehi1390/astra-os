@@ -24,6 +24,9 @@ portable_setup = os.environ.get("PORTABLE_SETUP") == "1"
 portable_verify = os.environ.get("PORTABLE_VERIFY") == "1"
 expect_network = os.environ.get("EXPECT_NETWORK") == "1"
 expect_other_os_grub = os.environ.get("EXPECT_OTHER_OS_GRUB") == "1"
+expect_secure_boot = os.environ.get("EXPECT_SECURE_BOOT") == "1"
+boot_check_only = os.environ.get("BOOT_CHECK_ONLY") == "1"
+kernel_reinstall = os.environ.get("KERNEL_REINSTALL") == "1"
 portable_token = os.environ.get("PORTABLE_TOKEN", "portable-token-42")
 log_path = sys.argv[1]
 assert sys.argv[2] == "--"
@@ -74,6 +77,13 @@ def sh_rc(child, command, timeout=step_timeout):
 def cache_sudo(child):
     send_line(child, f"echo {password} | sudo -S -v")
     expect_prompt(child, timeout=step_timeout)
+
+
+def check_secure_boot(child):
+    efivar = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    sh(child, f"test -r {efivar}")
+    sh(child, f"test \"$(od -An -t u1 -j 4 -N 1 {efivar} | tr -d '[:space:]')\" = 1")
+    print("installed-login: Secure Boot enforcement verified (efivar SecureBoot=1)", flush=True)
 
 
 def portable_stage_setup(child):
@@ -165,6 +175,12 @@ def run_tool_tests(child):
         fail("astra-persistence verify should fail cleanly on an installed system")
     sh(child, "grep -q 'VERIFY FAIL' /tmp/persist-verify.txt")
     sh(child, "astra-bench --help | grep -q 'astra-bench'")
+    sh(child, "astra-ctl hwinfo /tmp/astra-hwinfo.txt", timeout=max(step_timeout, 120))
+    sh(child, "test \"$(stat -c '%a' /tmp/astra-hwinfo.txt)\" = 600")
+    sh(child, "grep -q 'Astra OS hardware validation report' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q '=== PCI ===' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q '=== Network ===' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q 'End of hardware validation report' /tmp/astra-hwinfo.txt")
     if sh_rc(child, "astra-firstboot --bogus >/dev/null 2>&1") != 2:
         fail("astra-firstboot invalid option did not return exit code 2")
 
@@ -210,7 +226,7 @@ def run_tool_tests(child):
     sh(child, "sudo -n sh -c 'test -d /var/lib/dpkg'")
     sh(child, "astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
     sh(child, "sudo -n rm -rf /tmp/astra-repair-pkg /tmp/astra-repair-test.deb /tmp/astra-repair-install.txt /tmp/astra-repair-retry-marker")
-    sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt")
+    sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt /tmp/astra-hwinfo.txt")
     print("installed-login: astra-ctl health/logs/report/repair, interrupted-package recovery, permissions, persistence and invalid-input checks passed", flush=True)
 
 
@@ -325,6 +341,22 @@ def main():
             expect_prompt(child, timeout=step_timeout)
             cache_sudo(child)
 
+            if expect_secure_boot:
+                check_secure_boot(child)
+
+            if boot_check_only:
+                send_line(child, "uname -r")
+                expect_prompt(child, timeout=step_timeout)
+                print("installed-login: post-update Secure Boot boot check PASS", flush=True)
+                cache_sudo(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("guest did not power off after boot check")
+                return
+
             if portable_setup:
                 cache_sudo(child)
                 portable_stage_setup(child)
@@ -394,6 +426,18 @@ def main():
             expect_prompt(child, timeout=step_timeout)
 
             run_tui_terminal_tests(child)
+
+            if kernel_reinstall:
+                print("installed-login: reinstalling the Debian signed kernel package and updating GRUB", flush=True)
+                sh(child, "sudo -n apt-get update", timeout=max(step_timeout, 300))
+                sh(
+                    child,
+                    "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall linux-image-amd64 linux-image-$(uname -r)",
+                    timeout=max(step_timeout, 600),
+                )
+                sh(child, "test -s /boot/grub/grub.cfg")
+                sh(child, "grep -q vmlinuz /boot/grub/grub.cfg")
+                print("installed-login: kernel package reinstall and GRUB update completed; reboot check follows", flush=True)
 
             cache_sudo(child)
             send_line(child, "sudo -n poweroff")

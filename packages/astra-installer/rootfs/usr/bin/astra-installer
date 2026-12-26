@@ -47,6 +47,11 @@ ROOT_PART=""
 ROOT_UUID=""
 ESP_UUID=""
 EFI_FALLBACK_PATH=""
+SIGNED_EFI_CHAIN=0
+SIGNED_SHIM_NAME=""
+SIGNED_GRUB_NAME=""
+SIGNED_SHIM_SRC=""
+SIGNED_GRUB_SRC=""
 REQUIRED_ROOT_MIB=""
 CLEANED=0
 
@@ -218,6 +223,31 @@ existing_os_lines() {
       "$disk"*) printf '  %s: %s (%s)\n' "$dev" "$os" "$kind" ;;
     esac
   done < <(timeout 10 os-prober 2>/dev/null || true)
+}
+
+# Show existing LVM physical volumes (and layered storage) on a target disk.
+# The installer never creates, activates or formats logical volumes; free-space
+# installs preserve these partitions unchanged.
+disk_lvm_partitions() {
+  local disk="$1"
+  lsblk -nrpo NAME,FSTYPE "$disk" 2>/dev/null \
+    | awk -v d="$disk" '$1 != d && $2 == "LVM2_member" { printf "%s ", $1 }'
+}
+
+disk_storage_notes() {
+  local disk="$1" lvm luks raid
+  lvm="$(disk_lvm_partitions "$disk")"
+  luks="$(lsblk -nrpo NAME,FSTYPE "$disk" 2>/dev/null | awk -v d="$disk" '$1 != d && $2 == "crypto_LUKS" { printf "%s ", $1 }')"
+  raid="$(lsblk -nrpo NAME,FSTYPE "$disk" 2>/dev/null | awk -v d="$disk" '$1 != d && $2 == "linux_raid_member" { printf "%s ", $1 }')"
+  if [ -n "$lvm" ]; then
+    printf '  LVM physical volumes (preserved in free mode, not activated): %s\n' "$lvm"
+  fi
+  if [ -n "$luks" ]; then
+    printf '  Encrypted (LUKS) partitions (preserved, not modified): %s\n' "$luks"
+  fi
+  if [ -n "$raid" ]; then
+    printf '  Linux RAID member partitions (preserved, not modified): %s\n' "$raid"
+  fi
 }
 
 portable_note() {
@@ -451,11 +481,12 @@ interactive_plan() {
 
   select_disk_interactive "$MODE" || { log "Cancelled by user."; exit 0; }
 
-  local bytes need_mib os_lines portable
+  local bytes need_mib os_lines portable storage_notes
   bytes="$(disk_size_bytes "$DISK")"
   need_mib="$(required_disk_mib)"
   os_lines=""
   portable="$(portable_note "$DISK" || true)"
+  storage_notes="$(disk_storage_notes "$DISK" || true)"
   if [ "$MODE" = "wipe" ]; then
     if ! size_at_least "$((bytes / 1048576))" "$need_mib"; then
       whiptail_msg "Disk too small" "$DISK is $(disk_size "$DISK"); at least $(format_mib "$need_mib") is required."
@@ -512,6 +543,7 @@ Plan (BIOS / msdos):
 Plan (free space — existing partitions are NOT modified):
   New root partition: $(format_mib "$FREE_SIZE") from ${FREE_START} MiB to ${FREE_END} MiB, ext4, formatted
 $esp_line
+$storage_notes
   GRUB: installed for $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) and added to the boot configuration$portable"
     if [ -n "$os_lines" ]; then
       summary="$summary
@@ -698,6 +730,7 @@ copy_system() {
 
 configure_target() {
   local target_etc="$MNT/etc"
+  local esp_num=""
   log "==> Configuring hostname, users, fstab and bootloader"
 
   # Remove the ephemeral live user and its group; the real administrator is
@@ -796,8 +829,64 @@ EOF
       arm64) grub_target="arm64-efi" ;;
       *) die "unsupported architecture for UEFI GRUB: $DEB_ARCH" ;;
     esac
-    run_step "Installing GRUB for UEFI ($grub_target) to $ESP_PART" \
-      in_target grub-install --target="$grub_target" --efi-directory=/boot/efi --bootloader-id=astra --recheck
+    # Prefer the Debian Secure Boot signed chain when the packages are
+    # available in the target. Debian's signed GRUB uses the fixed prefix
+    # /EFI/debian, so preserve another OS's /EFI/debian/grub.cfg if present
+    # (existing Debian dual-boot) and fall back to the unsigned EFI/astra chain.
+    SIGNED_EFI_CHAIN=0
+    case "$DEB_ARCH" in
+      amd64)
+        SIGNED_SHIM_NAME="shimx64.efi"; SIGNED_GRUB_NAME="grubx64.efi"
+        SIGNED_SHIM_SRC="/usr/lib/shim/shimx64.efi.signed"
+        SIGNED_GRUB_SRC="/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
+        ;;
+      arm64)
+        SIGNED_SHIM_NAME="shimaa64.efi"; SIGNED_GRUB_NAME="grubaa64.efi"
+        SIGNED_SHIM_SRC="/usr/lib/shim/shimaa64.efi.signed"
+        SIGNED_GRUB_SRC="/usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed"
+        ;;
+    esac
+    if [ -n "$SIGNED_SHIM_SRC" ] && [ -s "$MNT$SIGNED_SHIM_SRC" ] && [ -s "$MNT$SIGNED_GRUB_SRC" ] \
+        && [ ! -e "$MNT/boot/efi/EFI/debian/grub.cfg" ]; then
+      local signed_fallback efi_fallback
+      SIGNED_EFI_CHAIN=1
+      case "$DEB_ARCH" in
+        amd64) efi_fallback="BOOTX64.EFI" ;;
+        arm64) efi_fallback="BOOTAA64.EFI" ;;
+        *) efi_fallback="" ;;
+      esac
+      log "==> Installing Secure Boot signed EFI chain (shim + signed GRUB)"
+      run_step "Installing GRUB EFI files for UEFI ($grub_target, no NVRAM)" \
+        in_target grub-install --target="$grub_target" --efi-directory=/boot/efi --bootloader-id=astra --no-nvram --recheck
+      install -d -m 0755 "$MNT/boot/efi/EFI/astra" "$MNT/boot/efi/EFI/debian" "$MNT/boot/efi/EFI/BOOT"
+      cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/astra/$SIGNED_SHIM_NAME"
+      cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/astra/$SIGNED_GRUB_NAME"
+      cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_SHIM_NAME"
+      cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_GRUB_NAME"
+      {
+        echo "search.fs_uuid $ROOT_UUID root"
+        echo "set prefix=(\$root)/boot/grub"
+        echo "configfile \$prefix/grub.cfg"
+      } > "$MNT/boot/efi/EFI/debian/grub.cfg"
+      cp "$MNT/boot/efi/EFI/debian/grub.cfg" "$MNT/boot/efi/EFI/astra/grub.cfg"
+      signed_fallback="$MNT/boot/efi/EFI/BOOT/$efi_fallback"
+      if [ "$MODE" = "wipe" ] || [ ! -e "$signed_fallback" ]; then
+        cp "$MNT$SIGNED_SHIM_SRC" "$signed_fallback"
+        cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/BOOT/$SIGNED_GRUB_NAME"
+        log "==> Installed signed UEFI fallback loader /EFI/BOOT/$efi_fallback (shim + signed GRUB)"
+      else
+        log "==> Keeping existing UEFI fallback loader /EFI/BOOT/$efi_fallback (dual-boot)"
+      fi
+      EFI_FALLBACK_PATH="$signed_fallback"
+      esp_num="$(lsblk -no PARTN "$ESP_PART" 2>/dev/null | tr -d '[:space:]' || true)"
+      if [ -n "$esp_num" ] && in_target efibootmgr >/dev/null 2>&1; then
+        in_target efibootmgr -c -d "$DISK" -p "$esp_num" -L "Astra OS" -l "\\EFI\\astra\\$SIGNED_SHIM_NAME" >>"$LOG" 2>&1 \
+          || log "Warning: could not create NVRAM entry for signed shim; removable fallback loader remains available"
+      fi
+    else
+      run_step "Installing GRUB for UEFI ($grub_target) to $ESP_PART" \
+        in_target grub-install --target="$grub_target" --efi-directory=/boot/efi --bootloader-id=astra --recheck
+    fi
   else
     run_step "Installing GRUB for BIOS to $DISK" \
       in_target grub-install --target=i386-pc --boot-directory=/boot --recheck "$DISK"
@@ -808,7 +897,7 @@ EOF
   # even if the NVRAM boot entry is missing or not first in BootOrder. Install
   # it on whole-disk systems, or when no other OS's fallback loader exists, so
   # dual-boot systems keep their existing fallback loader.
-  if [ "$UEFI" -eq 1 ]; then
+  if [ "$UEFI" -eq 1 ] && [ "$SIGNED_EFI_CHAIN" -eq 0 ]; then
     local efi_src="" efi_fallback="" efi_boot_dir="$MNT/boot/efi/EFI/BOOT"
     case "$DEB_ARCH" in
       amd64) efi_fallback="BOOTX64.EFI" ;;
@@ -891,6 +980,15 @@ verify_installation() {
     if [ -z "$EFI_FALLBACK_PATH" ] || [ ! -s "$EFI_FALLBACK_PATH" ]; then
       ok=0; log "VERIFY FAIL: UEFI fallback loader missing under /boot/efi/EFI/BOOT"
     fi
+    if [ "$SIGNED_EFI_CHAIN" -eq 1 ]; then
+      if [ ! -s "$MNT/boot/efi/EFI/astra/$SIGNED_SHIM_NAME" ] || [ ! -s "$MNT/boot/efi/EFI/debian/grub.cfg" ]; then
+        ok=0; log "VERIFY FAIL: Secure Boot signed shim/early GRUB config missing"
+      elif ! grep -q "$ROOT_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg"; then
+        ok=0; log "VERIFY FAIL: Secure Boot early GRUB config does not reference the root UUID"
+      else
+        log "Secure Boot chain verified: Microsoft-signed shim, Debian-signed GRUB and early config present"
+      fi
+    fi
     local efi_entries
     efi_entries="$(chroot "$MNT" efibootmgr 2>/dev/null || true)"
     if grep -qi 'astra' <<< "$efi_entries"; then
@@ -966,6 +1064,11 @@ main() {
   fi
 
   log "Plan: mode=$MODE disk=$DISK hostname=$HOSTNAME_VAL user=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) transport=$(disk_tran "$DISK") required_root_mib=${REQUIRED_ROOT_MIB:-unknown}"
+  storage_notes="$(disk_storage_notes "$DISK" || true)"
+  if [ -n "$storage_notes" ]; then
+    log "Storage layout notes for $DISK:"
+    printf '%s\n' "$storage_notes" | while IFS= read -r line; do log "$line"; done
+  fi
   if [ "$MODE" = "free" ]; then
     log "Free-space plan: region=${FREE_START}-${FREE_END}MiB size=${FREE_SIZE}MiB esp=${ESP_PART:-none}"
   fi

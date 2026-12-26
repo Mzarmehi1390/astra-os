@@ -1,4 +1,7 @@
-# amd64: GRUB modules for both BIOS and UEFI target installations.
+# amd64: GRUB modules for BIOS and UEFI target installations, plus the
+# Debian signed UEFI chain (Microsoft-signed shim + Debian-signed GRUB).
 grub-pc-bin
 grub-efi-amd64-bin
 grub-efi-amd64
+grub-efi-amd64-signed
+shim-signed

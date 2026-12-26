@@ -118,6 +118,17 @@ case "$action" in
     fi
     poweroff_now
     ;;
+  boot-repair)
+    disk="${arg:-/dev/vda}"
+    rc=0
+    /usr/bin/astra-boot-repair --disk "$disk" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "ASTRA-BOOT-REPAIR-TEST: PASS disk=$disk"
+    else
+      echo "ASTRA-BOOT-REPAIR-TEST: FAIL disk=$disk rc=$rc"
+    fi
+    poweroff_now
+    ;;
   *)
     log "unknown action: $action"
     poweroff_now

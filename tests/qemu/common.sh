@@ -1,5 +1,4 @@
 #!/bin/bash
-#!/bin/bash
 # Shared QEMU integration-test helpers (sourced by the test scripts).
 # shellcheck shell=bash
 
@@ -53,6 +52,42 @@ detect_firmware() {
   return 1
 }
 
+# Locate UEFI firmware with Secure Boot support and Microsoft keys (OVMF
+# secboot + ms vars, or AAVMF ms/secboot). Sets UEFI_CODE/UEFI_VARS_TEMPLATE.
+detect_secureboot_firmware() {
+  local arch="$1"
+  UEFI_CODE=""
+  UEFI_VARS_TEMPLATE=""
+  if [ "$arch" = "amd64" ]; then
+    for base in /usr/share/OVMF /usr/share/edk2/x64 /usr/share/edk2-ovmf /usr/share/ovmf; do
+      for code in OVMF_CODE_4M.secboot.fd OVMF_CODE.secboot.fd; do
+        [ -r "$base/$code" ] || continue
+        for vars in OVMF_VARS_4M.ms.fd OVMF_VARS_4M.fd OVMF_VARS.ms.fd OVMF_VARS.fd; do
+          if [ -r "$base/$vars" ]; then
+            UEFI_CODE="$base/$code"
+            UEFI_VARS_TEMPLATE="$base/$vars"
+            return 0
+          fi
+        done
+      done
+    done
+  elif [ "$arch" = "arm64" ]; then
+    for base in /usr/share/AAVMF /usr/share/qemu-efi-aarch64 /usr/share/edk2/aarch64; do
+      for code in AAVMF_CODE.ms.fd AAVMF_CODE.secboot.fd; do
+        [ -r "$base/$code" ] || continue
+        for vars in AAVMF_VARS.ms.fd AAVMF_VARS.secboot.fd; do
+          if [ -r "$base/$vars" ]; then
+            UEFI_CODE="$base/$code"
+            UEFI_VARS_TEMPLATE="$base/$vars"
+            return 0
+          fi
+        done
+      done
+    done
+  fi
+  return 1
+}
+
 # Build the common QEMU argument list into the array named by $6.
 # Usage: build_qemu_args <arch> <bios|uefi> <serial_file|stdio> <varname>
 build_qemu_args() {
@@ -66,7 +101,11 @@ build_qemu_args() {
     else
       accel=(-accel tcg,thread=multi -cpu max)
     fi
-    _args=(qemu-system-x86_64 "${accel[@]}" -m 2048 -smp 2 -boot order=d -no-reboot -display none -monitor none)
+    if [ "${ASTRA_SECUREBOOT:-0}" = "1" ] && [ "$firmware" = "uefi" ]; then
+      _args=(qemu-system-x86_64 "${accel[@]}" -machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on -m 2048 -smp 2 -boot order=d -no-reboot -display none -monitor none)
+    else
+      _args=(qemu-system-x86_64 "${accel[@]}" -m 2048 -smp 2 -boot order=d -no-reboot -display none -monitor none)
+    fi
   elif [ "$arch" = "arm64" ]; then
     # cortex-a57 is a stable generic ARMv8 model for TCG; current AAVMF builds
     # hang during CPU init with -cpu max under emulation.
@@ -82,9 +121,13 @@ build_qemu_args() {
     _args+=(-serial "file:$serial")
   fi
   if [ "$firmware" = "uefi" ]; then
-    detect_firmware "$arch" || die "UEFI firmware not found for $arch"
+    if [ "${ASTRA_SECUREBOOT:-0}" = "1" ]; then
+      detect_secureboot_firmware "$arch" || die "Secure Boot UEFI firmware not found for $arch (install OVMF/AAVMF with Secure Boot support)"
+    else
+      detect_firmware "$arch" || die "UEFI firmware not found for $arch"
+    fi
     [ -n "${UEFI_VARS_WORK:-}" ] || die "UEFI_VARS_WORK not set"
-    echo "[qemu-test] UEFI firmware: $UEFI_CODE (vars: $UEFI_VARS_WORK)" >&2
+    echo "[qemu-test] UEFI firmware: $UEFI_CODE (vars: $UEFI_VARS_WORK, secureboot=${ASTRA_SECUREBOOT:-0})" >&2
     _args+=(
       -drive "if=pflash,format=raw,unit=0,readonly=on,file=$UEFI_CODE"
       -drive "if=pflash,format=raw,unit=1,file=$UEFI_VARS_WORK"

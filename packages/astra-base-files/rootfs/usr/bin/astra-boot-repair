@@ -1,0 +1,225 @@
+#!/bin/bash
+# astra-boot-repair — repair Astra OS GRUB configuration and bootloaders from
+# a live Astra OS medium using the installed system's own tools.
+#
+# Usage:
+#   astra-boot-repair --disk /dev/vda       (whole target disk, auto-detect root)
+#   astra-boot-repair --root /dev/vda2      (explicit Astra root partition)
+#
+# It mounts the installed root partition and (for UEFI) the ESP referenced by
+# the installed fstab, binds virtual filesystems and runs grub-install /
+# update-grub inside the target. Existing Microsoft EFI files and an existing
+# fallback loader are preserved; signed Debian shim+GRUB are restored when the
+# target has the signed packages.
+set -euo pipefail
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+MNT="${ASTRA_BOOT_REPAIR_MNT:-/mnt/astra-boot-repair}"
+DISK=""
+ROOT_PART=""
+ESP_PART=""
+LOOP=""
+UEFI=0
+SIGNED=0
+SIGNED_SHIM=""
+SIGNED_GRUB=""
+SIGNED_SHIM_SRC=""
+SIGNED_GRUB_SRC=""
+EFI_FALLBACK=""
+ARCH="$(dpkg --print-architecture 2>/dev/null || echo unknown)"
+
+log() { printf '%s\n' "$*"; }
+die() { printf 'astra-boot-repair: ERROR: %s\n' "$*" >&2; exit 1; }
+
+cleanup() {
+  set +e
+  trap - ERR
+  if mountpoint -q "$MNT" 2>/dev/null; then
+    sync
+    umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R -l "$MNT" 2>/dev/null || true; }
+  fi
+  rmdir "$MNT" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<EOF
+astra-boot-repair — repair Astra OS GRUB boot configuration and bootloader
+
+Usage:
+  astra-boot-repair --disk DEVICE   Target disk containing an Astra OS install
+  astra-boot-repair --root PART     Explicit Astra OS root partition
+  astra-boot-repair --help
+
+Must be run as root from an Astra OS live session or another rescue system
+that has grub-install, update-grub, blkid, lsblk and mount.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --disk) DISK="${2:?--disk requires a device}"; shift ;;
+    --root) ROOT_PART="${2:?--root requires a partition}"; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) die "unknown argument '$1' (see --help)" ;;
+  esac
+  shift
+done
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+
+is_astra_root() {
+  local part="$1" tmp
+  tmp="$(mktemp -d)"
+  if mount -o ro "$part" "$tmp" 2>/dev/null; then
+    local ok=1
+    grep -q '^ID=astra$' "$tmp/etc/os-release" 2>/dev/null || ok=0
+    [ -d "$tmp/usr/bin" ] || ok=0
+    umount "$tmp" 2>/dev/null || true
+    rmdir "$tmp" 2>/dev/null || true
+    [ "$ok" -eq 1 ]
+  else
+    rmdir "$tmp" 2>/dev/null || true
+    return 1
+  fi
+}
+
+if [ -z "$ROOT_PART" ] && [ -z "$DISK" ]; then
+  usage >&2
+  exit 2
+fi
+if [ -n "$ROOT_PART" ]; then
+  [ -b "$ROOT_PART" ] || die "root partition does not exist: $ROOT_PART"
+  DISK="/dev/$(lsblk -no PKNAME "$ROOT_PART" 2>/dev/null | head -n 1)"
+  [ -b "$DISK" ] || die "cannot determine parent disk for $ROOT_PART"
+else
+  [ -b "$DISK" ] || die "target disk does not exist: $DISK"
+  [ "$(lsblk -dn -o TYPE "$DISK" 2>/dev/null | tr -d '[:space:]')" = "disk" ] || die "not a whole disk: $DISK"
+  for p in $(lsblk -nrpo NAME "$DISK" | tail -n +2); do
+    [ -b "$p" ] || continue
+    if is_astra_root "$p"; then ROOT_PART="$p"; break; fi
+  done
+  [ -n "$ROOT_PART" ] || die "no Astra OS root partition found on $DISK"
+fi
+
+install -d -m 0755 "$MNT"
+mount "$ROOT_PART" "$MNT" || die "cannot mount $ROOT_PART"
+ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
+[ -n "$ROOT_UUID" ] || die "cannot read UUID of $ROOT_PART"
+log "==> Repairing Astra OS on $ROOT_PART (disk $DISK, root UUID $ROOT_UUID)"
+
+# Locate the ESP from the installed fstab, or fall back to the GPT ESP type.
+if [ -f "$MNT/etc/fstab" ]; then
+  esp_spec="$(awk '$2 == "/boot/efi" { print $1; exit }' "$MNT/etc/fstab" 2>/dev/null || true)"
+  case "$esp_spec" in
+    UUID=*)
+      ESP_PART="$(blkid -U "${esp_spec#UUID=}" 2>/dev/null || true)"
+      ;;
+    /dev/*)
+      ESP_PART="$esp_spec"
+      ;;
+  esac
+fi
+if [ -z "$ESP_PART" ]; then
+  ESP_PART="$(lsblk -nrpo NAME,PARTTYPE "$DISK" 2>/dev/null | awk 'tolower($2) ~ /^c12a7328-f81f-11d2-ba4b-00a0c93ec93b$/ { print $1; exit }')"
+fi
+if [ -n "$ESP_PART" ] && [ -b "$ESP_PART" ]; then
+  UEFI=1
+  install -d -m 0755 "$MNT/boot/efi"
+  mount "$ESP_PART" "$MNT/boot/efi" || die "cannot mount EFI System Partition $ESP_PART"
+  log "==> Mounted EFI System Partition $ESP_PART"
+fi
+
+in_target() {
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root TERM=linux LANG=C \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    DEBIAN_FRONTEND=noninteractive "$@"
+}
+
+install -d -m 0755 "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT/run"
+mount --bind /dev "$MNT/dev"
+mount --rbind /sys "$MNT/sys"
+mount --make-rslave "$MNT/sys"
+mount --bind /proc "$MNT/proc"
+mount --bind /run "$MNT/run"
+
+case "$ARCH" in
+  amd64)
+    UEFI_TARGET="x86_64-efi"
+    SIGNED_SHIM="shimx64.efi"; SIGNED_GRUB="grubx64.efi"; EFI_FALLBACK="BOOTX64.EFI"
+    SIGNED_SHIM_SRC="/usr/lib/shim/shimx64.efi.signed"
+    SIGNED_GRUB_SRC="/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
+    UNSIGNED_SRC="/boot/efi/EFI/astra/grubx64.efi"
+    ;;
+  arm64)
+    UEFI_TARGET="arm64-efi"
+    SIGNED_SHIM="shimaa64.efi"; SIGNED_GRUB="grubaa64.efi"; EFI_FALLBACK="BOOTAA64.EFI"
+    SIGNED_SHIM_SRC="/usr/lib/shim/shimaa64.efi.signed"
+    SIGNED_GRUB_SRC="/usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed"
+    UNSIGNED_SRC="/boot/efi/EFI/astra/grubaa64.efi"
+    ;;
+  *) die "unsupported architecture: $ARCH" ;;
+esac
+
+WRITTEN_EARLY_CFG=0
+if [ "$UEFI" -eq 1 ]; then
+  if [ -s "$MNT$SIGNED_SHIM_SRC" ] && [ -s "$MNT$SIGNED_GRUB_SRC" ] \
+      && { [ ! -e "$MNT/boot/efi/EFI/debian/grub.cfg" ] || grep -q "$ROOT_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg" 2>/dev/null; }; then
+    SIGNED=1
+    log "==> Restoring Secure Boot signed shim + GRUB chain"
+    in_target grub-install --target="$UEFI_TARGET" --efi-directory=/boot/efi --bootloader-id=astra --no-nvram --recheck >/dev/null
+    install -d -m 0755 "$MNT/boot/efi/EFI/astra" "$MNT/boot/efi/EFI/debian" "$MNT/boot/efi/EFI/BOOT"
+    cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/astra/$SIGNED_SHIM"
+    cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/astra/$SIGNED_GRUB"
+    cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_SHIM"
+    cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_GRUB"
+    {
+      echo "search.fs_uuid $ROOT_UUID root"
+      echo "set prefix=(\$root)/boot/grub"
+      echo "configfile \$prefix/grub.cfg"
+    } > "$MNT/boot/efi/EFI/debian/grub.cfg"
+    cp "$MNT/boot/efi/EFI/debian/grub.cfg" "$MNT/boot/efi/EFI/astra/grub.cfg"
+    WRITTEN_EARLY_CFG=1
+    if [ ! -e "$MNT/boot/efi/EFI/BOOT/$EFI_FALLBACK" ]; then
+      cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/BOOT/$EFI_FALLBACK"
+      cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/BOOT/$SIGNED_GRUB"
+      log "==> Restored signed removable fallback loader /EFI/BOOT/$EFI_FALLBACK"
+    fi
+    esp_num="$(lsblk -no PARTN "$ESP_PART" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [ -n "$esp_num" ] && in_target efibootmgr >/dev/null 2>&1; then
+      if ! in_target efibootmgr 2>/dev/null | grep -q 'Astra'; then
+        in_target efibootmgr -c -d "$DISK" -p "$esp_num" -L "Astra OS" -l "\\EFI\\astra\\$SIGNED_SHIM" >/dev/null 2>&1 \
+          || log "Warning: could not recreate NVRAM boot entry"
+      fi
+    fi
+  else
+    log "==> Restoring unsigned UEFI GRUB loader under EFI/astra"
+    in_target grub-install --target="$UEFI_TARGET" --efi-directory=/boot/efi --bootloader-id=astra --recheck >/dev/null
+    install -d -m 0755 "$MNT/boot/efi/EFI/BOOT"
+    if [ ! -e "$MNT/boot/efi/EFI/BOOT/$EFI_FALLBACK" ] && [ -s "$MNT$UNSIGNED_SRC" ]; then
+      cp "$MNT$UNSIGNED_SRC" "$MNT/boot/efi/EFI/BOOT/$EFI_FALLBACK"
+    fi
+  fi
+else
+  log "==> Restoring BIOS GRUB boot code on $DISK"
+  in_target grub-install --target=i386-pc --boot-directory=/boot --recheck "$DISK" >/dev/null
+fi
+
+log "==> Regenerating GRUB configuration"
+in_target update-grub >/dev/null
+
+[ -s "$MNT/boot/grub/grub.cfg" ] || die "grub.cfg was not generated"
+grep -q "$ROOT_UUID" "$MNT/boot/grub/grub.cfg" || die "grub.cfg does not reference root UUID $ROOT_UUID"
+grep -q 'vmlinuz' "$MNT/boot/grub/grub.cfg" || die "grub.cfg does not reference a kernel"
+compgen -G "$MNT/boot/vmlinuz-*" >/dev/null || die "no kernel image in /boot"
+compgen -G "$MNT/boot/initrd.img-*" >/dev/null || die "no initramfs image in /boot"
+if [ "$UEFI" -eq 1 ]; then
+  [ -s "$MNT/boot/efi/EFI/astra/$([ "$SIGNED" -eq 1 ] && echo "$SIGNED_GRUB" || basename "$UNSIGNED_SRC")" ] \
+    || die "GRUB EFI binary missing under EFI/astra"
+  [ -s "$MNT/boot/efi/EFI/BOOT/$EFI_FALLBACK" ] || die "UEFI fallback loader missing"
+  if [ "$WRITTEN_EARLY_CFG" -eq 1 ]; then
+    grep -q "$ROOT_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg" || die "early signed GRUB config invalid"
+  fi
+fi
+
+log "ASTRA-BOOT-REPAIR: PASS root=$ROOT_PART disk=$DISK firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) chain=$([ "$SIGNED" -eq 1 ] && echo signed || echo standard)"

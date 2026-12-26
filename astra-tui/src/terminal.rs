@@ -741,6 +741,27 @@ mod tests {
     }
 
     #[test]
+    fn close_terminates_shell_with_foreground_job_and_reaps_child() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let mut cmd = CommandBuilder::new("/bin/bash");
+        cmd.args(["--noprofile", "--norc", "-i"]);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("PATH", FULL_PATH);
+        let mut session = TerminalSession::spawn_command(cmd, 12, 40).expect("spawn shell");
+        let pid = session.child.process_id().expect("shell pid");
+        session.write(b"sleep 30\r").expect("write foreground job");
+        thread::sleep(Duration::from_millis(400));
+        let started = std::time::Instant::now();
+        session.close();
+        assert!(session.exited, "session was not marked exited");
+        assert!(started.elapsed() < Duration::from_secs(6), "close() took too long");
+        let alive = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        assert_ne!(alive, 0, "shell process {pid} was not reaped after close()");
+    }
+
+    #[test]
     fn pty_runs_bash_resizes_and_handles_job_control() {
         if !Path::new("/bin/bash").exists() {
             return;

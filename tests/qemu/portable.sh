@@ -17,6 +17,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ARCH="${1:-amd64}"
 case "$ARCH" in amd64|arm64) ;; *) die "usage: portable.sh <amd64|arm64>" ;; esac
 FIRMWARE="uefi"
+SECUREBOOT="${SECUREBOOT:-0}"
 QEMU_ARCH="$ARCH"
 ISO="$(find_iso "$ARCH")"
 require_tools xorriso parted python3 sha256sum \
@@ -33,6 +34,12 @@ trap cleanup EXIT
 
 detect_firmware "$ARCH" || die "UEFI firmware not found for $ARCH"
 UEFI_VARS_TEMPLATE_SAVED="$UEFI_VARS_TEMPLATE"
+SB_VARS_TEMPLATE=""
+if [ "$SECUREBOOT" = "1" ]; then
+  detect_secureboot_firmware "$ARCH" || die "Secure Boot firmware not found for $ARCH"
+  SB_VARS_TEMPLATE="$UEFI_VARS_TEMPLATE"
+  log "Portable installed rounds will enforce UEFI Secure Boot (fresh Microsoft-keyed NVRAM)"
+fi
 
 # Create a simulated internal host disk with a real GPT partition layout
 # (different layouts for host A and host B) and deterministic marker data in
@@ -93,6 +100,10 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 log "Guest reported: $(grep -a 'ASTRA-USB-INSTALL-TEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
+if [ "$SECUREBOOT" = "1" ]; then
+  grep -aq 'Secure Boot chain verified' "$SERIAL" || die "portable installation did not verify the signed Secure Boot chain"
+  log "Portable USB installation verified the signed Secure Boot chain"
+fi
 wait_or_kill "$PID" 120
 PID=""
 verify_host_unchanged() {
@@ -117,23 +128,29 @@ log "USB image contains GPT ESP (fat32, esp flag) and ext4 root partition"
 # removable fallback loader is exercised), no CD, host disk attached.
 run_installed_round() {
   local tag="$1" host="$2" mode="$3" vars="$WORK/vars-${1}.fd" before after snapshot attempt rc round_serial
+  local vars_template="$UEFI_VARS_TEMPLATE_SAVED" sb_env=0 sb_expect=()
+  if [ "$SECUREBOOT" = "1" ]; then
+    vars_template="$SB_VARS_TEMPLATE"
+    sb_env=1
+    sb_expect=(EXPECT_SECURE_BOOT=1)
+  fi
   before="$(file_hash "$host")"
   snapshot="$WORK/$(basename "$host").before-${tag}"
   cp --sparse=always "$host" "$snapshot"
   rc=1
   for attempt in 1 2; do
-    cp "$UEFI_VARS_TEMPLATE_SAVED" "$vars"
+    cp "$vars_template" "$vars"
     UEFI_VARS_WORK="$vars"
-    build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
+    ASTRA_SECUREBOOT="$sb_env" build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
     add_disk_args "$host" raw host0 QEMU
     add_usb_disk_args "$USB" raw usb0 QEMU
     round_serial="$WORK/${tag}.serial"
     if [ "$attempt" -eq 2 ]; then
       round_serial="$WORK/${tag}-retry.serial"
     fi
-    log "Booting installed portable USB ($tag) with fresh UEFI NVRAM and host disk $(basename "$host") (attempt $attempt)"
+    log "Booting installed portable USB ($tag) with fresh UEFI NVRAM and host disk $(basename "$host") (attempt $attempt, secureboot=$SECUREBOOT)"
     if [ "$mode" = "setup" ]; then
-      if env PORTABLE_SETUP=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
+      if env "${sb_expect[@]}" PORTABLE_SETUP=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
         LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
         BOOT_TIMEOUT="${PORTABLE_BOOT_TIMEOUT:-480}" STEP_TIMEOUT=120 \
         python3 "$SCRIPT_DIR/installed-login.py" "$round_serial" -- "${QEMU[@]}"; then
@@ -142,7 +159,7 @@ run_installed_round() {
         rc=$?
       fi
     else
-      if env PORTABLE_VERIFY=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
+      if env "${sb_expect[@]}" PORTABLE_VERIFY=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
         LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
         BOOT_TIMEOUT="${PORTABLE_BOOT_TIMEOUT:-480}" STEP_TIMEOUT=120 \
         python3 "$SCRIPT_DIR/installed-login.py" "$round_serial" -- "${QEMU[@]}"; then

@@ -44,12 +44,42 @@ engineering audit, not an independent penetration test or certification.
 | Embedded terminal | Real Bash runs on a pseudo-terminal owned by `astra-tui` (`portable-pty`); when the TUI runs as root via `sudo`, the shell drops to the invoking account with `setpriv --init-groups`; terminal close attempts graceful exit, then SIGHUP, then kill/wait/reap to avoid leftover shells | `astra-tui/src/terminal.rs` |
 | Diagnostics | `astra-ctl report` writes with umask 077 when given a file and contains system state only (no passwords or shadow hashes) | `astra-ctl` |
 
+## Cycle 3 security audit notes
+
+- Audited: default users/groups (created admin in `sudo` and `astra-tui`;
+  root password locked), sudoers drop-in, systemd presets/services (no
+  systemd-networkd, no SSH daemon, ModemManager masked), sysctl hardening,
+  APT HTTPS + signature enforcement, installer root requirement/live-source
+  protection/`--yes` safeguard, TUI input validation and `sudo -n --` job
+  argument passing, embedded PTY privilege drop/cleanup, diagnostic report
+  permissions (`umask 077`), temp file locations, and recovery tooling.
+- Fixes included in this cycle: `astra-bench` standardized sampling; new
+  `astra-ctl hwinfo` writes mode 0600; `astra-boot-repair` validates device
+  arguments, mounts only the target root/ESP and preserves existing fallback
+  loaders; installer signed-chain handling avoids overwriting another OS's
+  `/EFI/debian/grub.cfg`; package rootfs has no world-writable files.
+- Remaining accepted limitations: unattended installer accepts `--password` in
+  argv (visible briefly in process list/automation logs); Wi-Fi passwords
+  passed to `nmcli` in program arguments during connect may be briefly visible
+  to local process listings; the TUI process runs as root for `%astra-tui`
+  members; no disk encryption is enabled by default; no SSH firewall needed
+  because no SSH server is installed; physical firmware security remains
+  unverified.
+
 ## Verified checks
 
 The following are exercised automatically in CI/QEMU:
 
 - `visudo -c` passes on the packaged sudoers drop-in and inside the installed
   target during installation.
+- `tests/security-audit.sh` (CI unit job) statically verifies: command-specific
+  `NOPASSWD` sudoers rules (no `ALL` wildcard), installer root-password lock
+  and verification, HTTPS-only APT sources with mandatory signatures (no
+  `trusted=yes`), kernel/fs hardening sysctls, absence of SSH server/graphical
+  stack packages, networkd disabled in preset, `umask 077` report handling,
+  mktemp use in health tooling, PTY privilege drop (`setpriv`, `SUDO_*`
+  scrubbing, `initgroups`), no world-writable files in package rootfs, and
+  release workflow ISO artifacts.
 - `astra-selftest` checks release identity, package integrity (`dpkg --audit`),
   presence of admin/installer tools, systemd as PID 1, NetworkManager active,
   loopback networking, writable runtime storage, and absence of any display

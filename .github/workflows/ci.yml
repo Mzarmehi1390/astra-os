@@ -26,23 +26,24 @@ jobs:
         run: cargo check --manifest-path astra-tui/Cargo.toml --all-targets --message-format=short
       - name: Rust unit tests
         run: cargo test --manifest-path astra-tui/Cargo.toml
-      - name: Shell syntax, config validation, installer unit tests
+      - name: Shell syntax, config validation, security audit, installer unit tests
         run: |
           bash tests/check-syntax.sh
           bash tests/config-validate.sh
+          bash tests/security-audit.sh
           bash tests/unit/test-installer.sh
       - name: ShellCheck
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
           shellcheck -S warning -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh tests/qemu/*.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || true
           shellcheck -S error -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/unit/test-installer.sh tests/qemu/*.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
@@ -241,6 +242,118 @@ jobs:
         timeout-minutes: 120
         run: bash tests/qemu/dualboot.sh amd64 build/dualboot/disk.img
 
+  secureboot-amd64:
+    name: Secure Boot validation (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Secure Boot signed chain, installed boot, kernel update, negative test
+        timeout-minutes: 70
+        run: bash tests/qemu/secureboot.sh amd64
+      - name: Secure Boot portable USB fallback boot
+        timeout-minutes: 45
+        run: SECUREBOOT=1 bash tests/qemu/portable.sh amd64
+
+  windows-dualboot-amd64:
+    name: Windows-like dual-boot fixture (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Build Windows-like fixture disk
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          mkdir -p build/windows
+          docker run --privileged --rm \
+            -v "$PWD:/work" -v /dev:/dev -w /work \
+            debian:trixie bash /work/scripts/build-windows-fixture.sh /work/build/windows/disk.img
+          sudo chown -R "$(id -u):$(id -g)" build/windows
+          ls -lh build/windows
+      - name: Free-space install, ESP/partition/BitLocker preservation and installed boot
+        timeout-minutes: 70
+        run: bash tests/qemu/windows-dualboot.sh amd64 build/windows/disk.img
+
+  lvm-amd64:
+    name: LVM storage compatibility (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted lvm2 python3-pexpect
+      - name: Build LVM fixture and validate detection/preservation
+        timeout-minutes: 75
+        run: |
+          set -euo pipefail
+          mkdir -p build/lvm
+          sudo bash scripts/build-lvm-fixture.sh "$PWD/build/lvm/disk.img"
+          sudo chown -R "$(id -u):$(id -g)" build/lvm
+          bash tests/qemu/lvm.sh amd64 build/lvm/disk.img
+
+  recovery-amd64:
+    name: Bootloader recovery scenarios (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Repair failed GRUB/bootloader scenarios and verify boot
+        timeout-minutes: 110
+        run: bash tests/qemu/recovery.sh amd64
+
+  release-integrity:
+    name: Release artifact integrity
+    needs: [build-amd64, build-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify ISOs, checksums and buildinfo
+        run: bash scripts/verify-release-artifacts.sh dist
+
   qemu-arm64:
     name: QEMU validation (arm64)
     needs: build-arm64
@@ -276,7 +389,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64]
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, release-integrity]
     runs-on: ubuntu-latest
     permissions:
       contents: write
