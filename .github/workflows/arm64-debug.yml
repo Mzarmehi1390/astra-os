@@ -1,4 +1,4 @@
-name: ARM64 QEMU display probe (existing ISO)
+name: ARM64 minimal-GRUB remaster probe
 
 on:
   push:
@@ -10,10 +10,10 @@ permissions:
   actions: read
 
 jobs:
-  arm64-probe:
-    name: Probe cortex-a57 with ramfb / virtio-gpu on existing ISO
+  arm64-remaster-probe:
+    name: Remaster arm64 ISO with text GRUB config and boot-test it
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Download existing arm64 ISO artifact
@@ -24,34 +24,51 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" -n astra-os-arm64 -D dist >/dev/null
-      - name: Install QEMU tools
+      - name: Install tools
         run: |
           sudo apt-get update >/dev/null
           sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso python3-pexpect >/dev/null
-      - name: Probe display options
+      - name: Remaster with minimal text-mode GRUB config + selftest trigger
+        run: |
+          set -euo pipefail
+          ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
+          cat > /tmp/min-grub.cfg <<'EOF'
+          set default=0
+          set timeout=5
+          set timeout_style=menu
+          terminal_output console
+          EOF
+          sed -i 's/^          //' /tmp/min-grub.cfg
+          echo "selftest" > /tmp/astra-autotest
+          rm -f /tmp/arm64-test.iso
+          xorriso -indev "$ISO" -outdev /tmp/arm64-test.iso -overwrite on \
+            -map /tmp/min-grub.cfg /boot/grub/config.cfg \
+            -map /tmp/astra-autotest /astra-autotest \
+            -boot_image any replay 2>&1 | tail -n 8
+          ls -lh /tmp/arm64-test.iso
+      - name: Boot remastered arm64 test ISO with cortex-a57
         run: |
           set -uo pipefail
-          ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
-          run_variant() {
-            local name="$1"; shift
-            local serial="/tmp/serial-${name}.log" err="/tmp/err-${name}.log"
-            rm -f "$serial" "$err"; cp /usr/share/AAVMF/AAVMF_VARS.fd "/tmp/vars-${name}.fd"
-            qemu-system-aarch64 -machine virt -cpu cortex-a57 -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none -serial "file:$serial" \
-              -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd \
-              -drive "if=pflash,format=raw,unit=1,file=/tmp/vars-${name}.fd" \
-              "$@" \
-              -drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on,format=raw" \
-              -device virtio-scsi-pci,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0 >/dev/null 2>"$err" &
-            local pid=$! t=0
-            while kill -0 "$pid" 2>/dev/null && [ "$t" -lt 75 ]; do
-              if [ -f "$serial" ] && grep -aqE 'Linux version|ASTRA-SELFTEST|Kernel panic' "$serial"; then sleep 2; break; fi
-              sleep 1; t=$((t + 1))
-            done
-            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-            echo "=== VARIANT $name (ran ${t}s) ==="
-            head -n 2 "$err" 2>/dev/null | sed 's/^/ERR: /' || true
-            grep -aE 'Linux version|Kernel command line|ASTRA-|BdsDxe|Welcome to GRUB|no suitable video|error: file' "$serial" 2>/dev/null | head -n 8 | tr -d '\000' | cut -c1-190 || true
-          }
-          run_variant "ramfb" -device ramfb
-          run_variant "virtio-gpu-pci" -device virtio-gpu-pci
-          run_variant "no-display-device"
+          cp /usr/share/AAVMF/AAVMF_VARS.fd /tmp/vars.fd
+          qemu-system-aarch64 -machine virt -cpu cortex-a57 -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none \
+            -serial file:/tmp/serial.log \
+            -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd \
+            -drive if=pflash,format=raw,unit=1,file=/tmp/vars.fd \
+            -drive file=/tmp/arm64-test.iso,if=none,id=cd0,media=cdrom,readonly=on,format=raw \
+            -device virtio-scsi-pci,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0 >/dev/null 2>/tmp/qemu.err &
+          pid=$!
+          t=0
+          while kill -0 "$pid" 2>/dev/null && [ "$t" -lt 1200 ]; do
+            if [ -f /tmp/serial.log ] && grep -aqE 'ASTRA-SELFTEST: (PASS|FAIL)' /tmp/serial.log; then break; fi
+            if [ -f /tmp/serial.log ] && grep -aq 'Kernel panic' /tmp/serial.log; then break; fi
+            sleep 2; t=$((t + 2))
+          done
+          if grep -aqE 'ASTRA-SELFTEST: (PASS|FAIL)' /tmp/serial.log 2>/dev/null; then
+            sleep 20
+          fi
+          kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+          echo "=== ran ${t}s; qemu.err ==="; head -n 5 /tmp/qemu.err || true
+          echo "=== serial markers ==="
+          grep -aE 'Linux version|Kernel command line|BdsDxe|Welcome to GRUB|error:|ASTRA-SELFTEST|astra-autotest|Kernel panic|login:' /tmp/serial.log 2>/dev/null | head -n 25 | tr -d '\000' | cut -c1-190 || true
+          echo "=== tail ==="
+          tail -n 15 /tmp/serial.log 2>/dev/null | tr -d '\000' | cut -c1-190 || true
