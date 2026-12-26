@@ -45,12 +45,104 @@ pub struct ServiceRow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StorageRow {
     pub name: String,
+    pub path: String,
     pub size: u64,
     pub kind: String,
     pub fstype: String,
     pub label: String,
     pub mountpoints: String,
     pub model: String,
+}
+
+impl StorageRow {
+    pub fn mountpoint_list(&self) -> Vec<String> {
+        self.mountpoints
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "—")
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    pub fn can_mount(&self) -> bool {
+        matches!(self.kind.as_str(), "part" | "lvm" | "crypt" | "disk")
+            && !self.fstype.is_empty()
+            && self.mountpoint_list().is_empty()
+            && self.path.starts_with("/dev/")
+    }
+
+    /// A single safe-to-unmount mountpoint, excluding the root filesystem,
+    /// system boot partitions and live-medium mounts.
+    pub fn safe_unmount_target(&self) -> Option<String> {
+        let mounts = self.mountpoint_list();
+        if mounts.len() != 1 {
+            return None;
+        }
+        let mp = &mounts[0];
+        if !mp.starts_with('/') {
+            return None;
+        }
+        if mp == "/" || mp == "/boot" || mp == "/boot/efi" {
+            return None;
+        }
+        if mp.starts_with("/run/live") || mp.starts_with("/lib/live") {
+            return None;
+        }
+        Some(mp.clone())
+    }
+}
+
+pub fn mount_dir_for(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect();
+    if safe.is_empty() {
+        "/mnt/astra/volume".to_string()
+    } else {
+        format!("/mnt/astra/{safe}")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PasswdRecord {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub gecos: String,
+    pub home: String,
+    pub shell: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupRecord {
+    pub name: String,
+    pub gid: u32,
+    pub members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserRow {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub gecos: String,
+    pub home: String,
+    pub shell: String,
+    pub groups: Vec<String>,
+    pub admin: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProcessRow {
+    pub pid: u32,
+    pub ppid: u32,
+    pub user: String,
+    pub cpu: f32,
+    pub mem: f32,
+    pub rss_kb: u64,
+    pub state: String,
+    pub command: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -419,14 +511,23 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<HashMap<String, String>> {
 pub fn parse_storage(text: &str) -> Vec<StorageRow> {
     parse_lsblk_pairs(text)
         .into_iter()
-        .map(|m| StorageRow {
-            name: m.get("NAME").cloned().unwrap_or_default(),
-            size: m.get("SIZE").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0),
-            kind: m.get("TYPE").cloned().unwrap_or_default(),
-            fstype: m.get("FSTYPE").cloned().unwrap_or_default(),
-            label: m.get("LABEL").cloned().unwrap_or_default(),
-            mountpoints: m.get("MOUNTPOINTS").cloned().unwrap_or_default().replace('\n', ", "),
-            model: m.get("MODEL").cloned().unwrap_or_default(),
+        .map(|m| {
+            let name = m.get("NAME").cloned().unwrap_or_default();
+            let path = m
+                .get("PATH")
+                .cloned()
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| format!("/dev/{name}"));
+            StorageRow {
+                name,
+                path,
+                size: m.get("SIZE").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0),
+                kind: m.get("TYPE").cloned().unwrap_or_default(),
+                fstype: m.get("FSTYPE").cloned().unwrap_or_default(),
+                label: m.get("LABEL").cloned().unwrap_or_default(),
+                mountpoints: m.get("MOUNTPOINTS").cloned().unwrap_or_default().replace('\n', ", "),
+                model: m.get("MODEL").cloned().unwrap_or_default(),
+            }
         })
         .collect()
 }
@@ -458,6 +559,322 @@ pub fn parse_key_values(text: &str) -> HashMap<String, String> {
         }
     }
     map
+}
+
+/// Parse /etc/passwd-style records, ignoring malformed lines.
+pub fn parse_passwd(text: &str) -> Vec<PasswdRecord> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() < 7 || fields[0].is_empty() {
+            continue;
+        }
+        let uid = match fields[2].parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let gid = match fields[3].parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        out.push(PasswdRecord {
+            name: fields[0].to_string(),
+            uid,
+            gid,
+            gecos: fields[4].split(',').next().unwrap_or("").to_string(),
+            home: fields[5].to_string(),
+            shell: fields[6].to_string(),
+        });
+    }
+    out
+}
+
+/// Parse /etc/group-style records, ignoring malformed lines.
+pub fn parse_groups(text: &str) -> Vec<GroupRecord> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() < 4 || fields[0].is_empty() {
+            continue;
+        }
+        let gid = match fields[2].parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let members = fields[3]
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        out.push(GroupRecord {
+            name: fields[0].to_string(),
+            gid,
+            members,
+        });
+    }
+    out
+}
+
+/// Combine passwd and group records into human-account rows (root and
+/// regular users, excluding system service accounts and nobody).
+pub fn build_user_rows(passwd: &[PasswdRecord], groups: &[GroupRecord]) -> Vec<UserRow> {
+    let mut rows = Vec::new();
+    for p in passwd {
+        if !(p.uid == 0 || (1000..=60000).contains(&p.uid)) {
+            continue;
+        }
+        let mut ugroups: Vec<String> = Vec::new();
+        for g in groups {
+            if g.gid == p.gid || g.members.iter().any(|m| m == &p.name) {
+                if !ugroups.contains(&g.name) {
+                    ugroups.push(g.name.clone());
+                }
+            }
+        }
+        ugroups.sort();
+        let admin = ugroups.iter().any(|g| g == "sudo" || g == "astra-tui");
+        rows.push(UserRow {
+            name: p.name.clone(),
+            uid: p.uid,
+            gid: p.gid,
+            gecos: p.gecos.clone(),
+            home: p.home.clone(),
+            shell: p.shell.clone(),
+            groups: ugroups,
+            admin,
+        });
+    }
+    rows.sort_by(|a, b| a.uid.cmp(&b.uid).then(a.name.cmp(&b.name)));
+    rows
+}
+
+/// Parse `ps -eo pid=,ppid=,user=,pcpu=,pmem=,rss=,stat=,comm=` output.
+pub fn parse_ps_processes(text: &str) -> Vec<ProcessRow> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 8 {
+            continue;
+        }
+        let pid = match fields[0].parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let ppid = fields[1].parse::<u32>().unwrap_or(0);
+        let cpu = fields[3].replace(',', ".").parse::<f32>().unwrap_or(0.0);
+        let mem = fields[4].replace(',', ".").parse::<f32>().unwrap_or(0.0);
+        let rss_kb = fields[5].parse::<u64>().unwrap_or(0);
+        out.push(ProcessRow {
+            pid,
+            ppid,
+            user: fields[2].to_string(),
+            cpu,
+            mem,
+            rss_kb,
+            state: fields[6].to_string(),
+            command: fields[7..].join(" "),
+        });
+    }
+    out
+}
+
+/// Parse `apt-cache search` output ("name - description").
+pub fn parse_apt_search(text: &str) -> Vec<PackageRow> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (name, summary) = match line.split_once(" - ") {
+            Some((n, s)) => (n.trim(), s.trim()),
+            None => (line, ""),
+        };
+        if validate_package_name(name).is_ok() {
+            out.push(PackageRow {
+                name: name.to_string(),
+                version: String::new(),
+                size_kb: 0,
+                summary: summary.to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// Extract LANG=... from `localectl status` output.
+pub fn parse_system_locale(text: &str) -> String {
+    for line in text.lines() {
+        if let Some((key, value)) = line.split_once(':') {
+            if key.trim() == "System Locale" {
+                for token in value.split_whitespace() {
+                    if let Some(lang) = token.strip_prefix("LANG=") {
+                        return lang.to_string();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// Extract the default gateway IPv4 address from `ip route show default`.
+pub fn parse_default_gateway(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.first().copied() != Some("default") {
+            continue;
+        }
+        if let Some(pos) = tokens.iter().position(|t| *t == "via") {
+            if let Some(gw) = tokens.get(pos + 1) {
+                if validate_ipv4(gw).is_ok() {
+                    return Some((*gw).to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract nameserver addresses from /etc/resolv.conf-style text.
+pub fn parse_dns_servers(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if parts.next() != Some("nameserver") {
+            continue;
+        }
+        if let Some(addr) = parts.next() {
+            let valid = addr.contains(':') || validate_ipv4(addr).is_ok();
+            if valid && !out.iter().any(|a| a == addr) {
+                out.push(addr.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn validate_ipv4(addr: &str) -> Result<(), String> {
+    let addr = addr.trim();
+    let parts: Vec<&str> = addr.split('.').collect();
+    if parts.len() != 4 {
+        return Err("Enter an IPv4 address such as 192.168.1.50.".into());
+    }
+    for part in parts {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return Err("IPv4 addresses contain four decimal octets.".into());
+        }
+        if part.len() > 1 && part.starts_with('0') {
+            return Err("IPv4 octets must not have leading zeros.".into());
+        }
+        let value = part.parse::<u16>().map_err(|_| "IPv4 octet out of range.".to_string())?;
+        if value > 255 {
+            return Err("IPv4 octet out of range.".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_ipv4_cidr(value: &str) -> Result<(), String> {
+    let value = value.trim();
+    let (addr, prefix) = value
+        .split_once('/')
+        .ok_or_else(|| "Enter an IPv4 address with prefix length, for example 192.168.1.50/24.".to_string())?;
+    validate_ipv4(addr)?;
+    if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Prefix length must be a number from 0 to 32.".into());
+    }
+    let prefix = prefix.parse::<u8>().map_err(|_| "Prefix length must be a number from 0 to 32.".to_string())?;
+    if prefix > 32 {
+        return Err("Prefix length must be a number from 0 to 32.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_optional_ipv4(value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        Ok(())
+    } else {
+        validate_ipv4(value)
+    }
+}
+
+const RESERVED_USERNAMES: [&str; 19] = [
+    "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy",
+    "www-data", "backup", "list", "irc", "_apt", "nobody", "systemd-network",
+];
+
+pub fn validate_account_name(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 32 {
+        return Err("Usernames must be 1-32 characters.".into());
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap_or(' ');
+    if !(first.is_ascii_lowercase() || first == '_') {
+        return Err("Usernames start with a lowercase letter or '_'.".into());
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') {
+        return Err("Use lowercase letters, digits, '_' or '-' in usernames.".into());
+    }
+    if RESERVED_USERNAMES.contains(&name) || name == "systemd-timesync" {
+        return Err(format!("'{name}' is reserved for a system account."));
+    }
+    Ok(())
+}
+
+pub fn validate_group_name(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 32 {
+        return Err("Group names must be 1-32 characters.".into());
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap_or(' ');
+    if !(first.is_ascii_lowercase() || first == '_') {
+        return Err("Group names start with a lowercase letter or '_'.".into());
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-') {
+        return Err("Use lowercase letters, digits, '_' or '-' in group names.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_password_value(password: &str) -> Result<(), String> {
+    let count = password.chars().count();
+    if count < 6 {
+        return Err("Passwords must contain at least 6 characters.".into());
+    }
+    if count > 128 {
+        return Err("Passwords must be at most 128 characters.".into());
+    }
+    if password.chars().any(|c| c.is_control() || c == ':') {
+        return Err("Passwords must not contain control characters or ':'.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_fullname(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err("Enter a full name of 1-64 characters.".into());
+    }
+    if name.chars().any(|c| c.is_control() || c == ':') {
+        return Err("Full names must not contain control characters or ':'.".into());
+    }
+    Ok(())
+}
+
+pub fn account_exists_in_passwd(text: &str, name: &str) -> bool {
+    text.lines().any(|line| line.split(':').next() == Some(name))
+}
+
+pub fn group_exists_in_group_file(text: &str, name: &str) -> bool {
+    text.lines().any(|line| line.split(':').next() == Some(name))
 }
 
 /// Validate a package name for apt-get.
@@ -620,7 +1037,105 @@ mod tests {
         let (km, x11) = parse_localectl("System Locale: LANG=en_US.UTF-8\n    VC Keymap: us\n   X11 Layout: us\n");
         assert_eq!(km, "us");
         assert_eq!(x11, "us");
+        assert_eq!(parse_system_locale("   System Locale: LANG=en_US.UTF-8\n    VC Keymap: us\n"), "en_US.UTF-8");
         let kv = parse_key_values("Timezone=UTC\nNTP=yes\n");
         assert_eq!(kv.get("NTP").map(String::as_str), Some("yes"));
+    }
+
+    #[test]
+    fn users_and_groups_parsing() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n\
+                      astra:x:1000:1000:Astra User,,,:/home/astra:/bin/bash\n\
+                      broken:x:notnum:0::/home/broken:/bin/sh\n";
+        let groups = "root:x:0:\nastra:x:1000:\nsudo:x:27:astra\nadm:x:4:astra\nbroken:x:bad:astra\n";
+        let p = parse_passwd(passwd);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[2].gecos, "Astra User");
+        let g = parse_groups(groups);
+        assert_eq!(g.len(), 4);
+        let users = build_user_rows(&p, &g);
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].name, "root");
+        assert_eq!(users[1].name, "astra");
+        assert!(users[1].admin);
+        assert!(users[1].groups.contains(&"adm".to_string()));
+        assert!(!users[0].admin);
+        assert!(account_exists_in_passwd(passwd, "astra"));
+        assert!(!account_exists_in_passwd(passwd, "nobody"));
+        assert!(group_exists_in_group_file(groups, "sudo"));
+        assert!(!group_exists_in_group_file(groups, "docker"));
+    }
+
+    #[test]
+    fn process_parsing() {
+        let text = "    1     0 root      0.1  0.2   1024 S systemd\n 1234     1 astra     12.5  3.4  65536 R bash\nbad line here\n";
+        let rows = parse_ps_processes(text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].pid, 1);
+        assert_eq!(rows[0].command, "systemd");
+        assert_eq!(rows[1].ppid, 1);
+        assert_eq!(rows[1].user, "astra");
+        assert!((rows[1].cpu - 12.5).abs() < 0.01);
+        assert_eq!(rows[1].rss_kb, 65536);
+    }
+
+    #[test]
+    fn account_password_and_search_validation() {
+        assert!(validate_account_name("astra").is_ok());
+        assert!(validate_account_name("_svc").is_ok());
+        assert!(validate_account_name("root").is_err());
+        assert!(validate_account_name("Upper").is_err());
+        assert!(validate_account_name("bad name").is_err());
+        assert!(validate_group_name("astra-tui").is_ok());
+        assert!(validate_group_name("sudo").is_ok());
+        assert!(validate_group_name("Bad Group").is_err());
+        assert!(validate_password_value("secret1").is_ok());
+        assert!(validate_password_value("short").is_err());
+        assert!(validate_password_value("bad:password").is_err());
+        assert!(validate_fullname("Astra User").is_ok());
+        assert!(validate_fullname("Bad: Name").is_err());
+        let results = parse_apt_search("htop - interactive process viewer\nvim-tiny - Vi IMproved\nnot a package\n");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].name, "htop");
+        assert_eq!(results[0].summary, "interactive process viewer");
+    }
+
+    #[test]
+    fn network_diagnostics_parsing_and_validation() {
+        let route = "default via 192.168.1.1 dev eth0 proto dhcp metric 100\n10.0.0.0/8 dev eth0\n";
+        assert_eq!(parse_default_gateway(route).as_deref(), Some("192.168.1.1"));
+        assert_eq!(parse_default_gateway("10.0.0.0/8 dev eth0\n"), None);
+        let resolv = "# comment\nnameserver 192.168.1.1\nnameserver 9.9.9.9\nnameserver 192.168.1.1\nsearch lan\n";
+        assert_eq!(
+            parse_dns_servers(resolv),
+            vec!["192.168.1.1".to_string(), "9.9.9.9".to_string()]
+        );
+        assert!(validate_ipv4("192.168.1.50").is_ok());
+        assert!(validate_ipv4("256.1.1.1").is_err());
+        assert!(validate_ipv4("192.168.01.1").is_err());
+        assert!(validate_ipv4("not-an-ip").is_err());
+        assert!(validate_ipv4_cidr("192.168.1.50/24").is_ok());
+        assert!(validate_ipv4_cidr("192.168.1.50/33").is_err());
+        assert!(validate_ipv4_cidr("192.168.1.50").is_err());
+        assert!(validate_optional_ipv4("").is_ok());
+        assert!(validate_optional_ipv4("192.168.1.1").is_ok());
+        assert!(validate_optional_ipv4("bad").is_err());
+    }
+
+    #[test]
+    fn storage_mount_helpers() {
+        let text = "NAME=\"vdb1\" PATH=\"/dev/vdb1\" SIZE=\"1073741824\" TYPE=\"part\" FSTYPE=\"ext4\" LABEL=\"DATA\" MOUNTPOINTS=\"\"\n\
+                    NAME=\"vda2\" PATH=\"/dev/vda2\" SIZE=\"1073741824\" TYPE=\"part\" FSTYPE=\"ext4\" MOUNTPOINTS=\"/\"\n\
+                    NAME=\"vdb2\" PATH=\"/dev/vdb2\" SIZE=\"1073741824\" TYPE=\"part\" FSTYPE=\"vfat\" MOUNTPOINTS=\"/mnt/usb\"\n";
+        let rows = parse_storage(text);
+        assert_eq!(rows[0].path, "/dev/vdb1");
+        assert!(rows[0].can_mount());
+        assert_eq!(rows[1].safe_unmount_target(), None);
+        assert!(!rows[1].can_mount());
+        assert_eq!(rows[2].safe_unmount_target().as_deref(), Some("/mnt/usb"));
+        assert_eq!(mount_dir_for("vdb1"), "/mnt/astra/vdb1");
+        assert_eq!(mount_dir_for("bad/name"), "/mnt/astra/bad_name");
+        assert_eq!(mount_dir_for(""), "/mnt/astra/volume");
     }
 }

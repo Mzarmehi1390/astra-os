@@ -215,6 +215,8 @@ impl SystemInfo {
 pub struct NetworkData {
     pub devices: Vec<NetDevice>,
     pub wifi: Vec<WifiNetwork>,
+    pub gateway: Option<String>,
+    pub dns: Vec<String>,
     pub radio_on: bool,
     pub wifi_available: bool,
     pub error: Option<String>,
@@ -233,6 +235,12 @@ impl NetworkData {
         data.radio_on = run_capture("nmcli", &["radio", "wifi"])
             .map(|s| s.trim() == "enabled")
             .unwrap_or(false);
+        data.gateway = run_capture("ip", &["route", "show", "default"])
+            .ok()
+            .and_then(|t| parse_default_gateway(&t));
+        data.dns = fs::read_to_string("/etc/resolv.conf")
+            .map(|t| parse_dns_servers(&t))
+            .unwrap_or_default();
         if data.wifi_available {
             match run_capture(
                 "nmcli",
@@ -262,6 +270,14 @@ impl NetworkData {
             .find(|w| w.in_use)
             .map(|w| w.ssid.as_str())
     }
+
+    /// An active connection that can be disconnected or reconfigured.
+    pub fn active_connection(&self) -> Option<(String, String)> {
+        self.devices
+            .iter()
+            .find(|d| d.state == "connected" && !d.connection.is_empty() && d.kind != "loopback")
+            .map(|d| (d.device.clone(), d.connection.clone()))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -274,12 +290,38 @@ impl StorageData {
     pub fn collect() -> Self {
         match run_capture(
             "lsblk",
-            &["-b", "-P", "-o", "NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS,MODEL"],
+            &["-b", "-P", "-o", "NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS,MODEL"],
         ) {
             Ok(text) => StorageData { rows: parse_storage(&text), error: None },
             Err(e) => StorageData { rows: Vec::new(), error: Some(e) },
         }
     }
+}
+
+pub fn collect_users() -> Result<Vec<UserRow>, String> {
+    let passwd = fs::read_to_string("/etc/passwd").map_err(|e| format!("cannot read /etc/passwd: {e}"))?;
+    let group_text = fs::read_to_string("/etc/group").unwrap_or_default();
+    Ok(build_user_rows(&parse_passwd(&passwd), &parse_groups(&group_text)))
+}
+
+pub fn collect_processes() -> Result<Vec<ProcessRow>, String> {
+    let text = run_capture(
+        "ps",
+        &["-eo", "pid=,ppid=,user=,pcpu=,pmem=,rss=,stat=,comm=", "--sort=-pcpu"],
+    )?;
+    Ok(parse_ps_processes(&text))
+}
+
+pub fn existing_group(name: &str) -> bool {
+    fs::read_to_string("/etc/group")
+        .map(|t| group_exists_in_group_file(&t, name))
+        .unwrap_or(false)
+}
+
+pub fn existing_account(name: &str) -> bool {
+    fs::read_to_string("/etc/passwd")
+        .map(|t| account_exists_in_passwd(&t, name))
+        .unwrap_or(false)
 }
 
 pub fn collect_services() -> Result<Vec<ServiceRow>, String> {
@@ -301,8 +343,10 @@ pub struct SettingsData {
     pub timezone: String,
     pub ntp: bool,
     pub keymap: String,
+    pub locale: String,
     pub timezones: Vec<String>,
     pub keymaps: Vec<String>,
+    pub locales: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -331,6 +375,19 @@ impl SettingsData {
         if let Ok(text) = run_capture("localectl", &["status"]) {
             let (km, _x11) = parse_localectl(&text);
             data.keymap = km;
+            data.locale = parse_system_locale(&text);
+        }
+        if data.locale.is_empty() {
+            if let Ok(text) = fs::read_to_string("/etc/default/locale") {
+                for line in text.lines() {
+                    if let Some(v) = line.strip_prefix("LANG=") {
+                        data.locale = v.trim().trim_matches('"').to_string();
+                    }
+                }
+            }
+        }
+        if data.locale.is_empty() {
+            data.locale = "C.UTF-8".to_string();
         }
         if data.keymap.is_empty() {
             if let Ok(text) = fs::read_to_string("/etc/default/keyboard") {
@@ -348,6 +405,14 @@ impl SettingsData {
         data.keymaps = run_capture("localectl", &["list-keymaps"])
             .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
             .unwrap_or_default();
+        data.locales = run_capture("localectl", &["list-locales"])
+            .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default();
+        if data.locales.is_empty() {
+            data.locales = run_capture("locale", &["-a"])
+                .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+                .unwrap_or_default();
+        }
         data
     }
 }

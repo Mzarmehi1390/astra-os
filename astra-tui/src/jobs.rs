@@ -1,7 +1,7 @@
 //! Background command execution with streamed output for long-running
 //! operations (APT, NetworkManager, systemd, maintenance tasks).
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -19,6 +19,8 @@ pub struct JobSpec {
     pub program: String,
     pub args: Vec<String>,
     pub privileged: bool,
+    /// Optional data written to the process's stdin (for example chpasswd).
+    pub stdin: Option<String>,
 }
 
 impl JobSpec {
@@ -35,7 +37,13 @@ impl JobSpec {
             program: program.into(),
             args: args.iter().map(|s| s.to_string()).collect(),
             privileged,
+            stdin: None,
         }
+    }
+
+    pub fn with_stdin(mut self, data: impl Into<String>) -> Self {
+        self.stdin = Some(data.into());
+        self
     }
 }
 
@@ -102,7 +110,7 @@ pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
             .args(&spec.args)
             .env("LC_ALL", "C")
             .env("DEBIAN_FRONTEND", "noninteractive")
-            .stdin(Stdio::null())
+            .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -113,6 +121,15 @@ pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
                 return;
             }
         };
+
+        if let Some(input) = spec.stdin.as_ref() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(input.as_bytes());
+                let _ = stdin.flush();
+                // Dropping stdin closes the pipe so programs such as chpasswd
+                // finish reading and exit.
+            }
+        }
 
         let mut readers = Vec::new();
         if let Some(stdout) = child.stdout.take() {
@@ -196,5 +213,23 @@ mod tests {
     fn sanitizer_strips_control_characters() {
         assert_eq!(sanitize_line("  hello\u{1b}[0m  \n"), "  hello[0m");
         assert_eq!(sanitize_line("plain\r"), "plain");
+    }
+
+    #[test]
+    fn job_feeds_stdin_to_process() {
+        let spec = JobSpec::new("Stdin test", "cat", "cat", &[], false).with_stdin("astra-secret\n");
+        let rx = spawn_job(spec).unwrap();
+        let mut lines = Vec::new();
+        let mut finished = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && finished.is_none() {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(JobEvent::Line(l)) => lines.push(l),
+                Ok(JobEvent::Finished(r)) => finished = Some(r),
+                Err(_) => {}
+            }
+        }
+        assert!(lines.iter().any(|l| l == "astra-secret"), "lines: {lines:?}");
+        assert_eq!(finished.unwrap().unwrap(), 0);
     }
 }

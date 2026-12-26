@@ -338,6 +338,10 @@ fn render_hardware(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_packages(frame: &mut Frame, app: &App, area: Rect) {
+    if app.package_view == PackageView::Search {
+        render_package_search(frame, app, area);
+        return;
+    }
     if let Some(err) = &app.package_error {
         let text = format!("Could not read the installed package list:\n\n{err}");
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(Style::default().fg(Color::Red)), area);
@@ -404,6 +408,55 @@ fn render_packages(frame: &mut Frame, app: &App, area: Rect) {
     };
     let mut state = TableState::default();
     state.select(Some(app.package_selected.min(filtered.len() - 1)));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, chunks[1], &mut state);
+}
+
+fn render_package_search(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+    let summary = format!(
+        "Available packages   Search: “{}”   Results: {}   (Esc returns to installed)",
+        truncate_chars(&app.package_search_term, 24),
+        app.package_search.len()
+    );
+    frame.render_widget(Paragraph::new(Span::styled(summary, label_style())), chunks[0]);
+    if let Some(err) = &app.package_search_error {
+        let text = format!(
+            "Package search failed:\n\n{err}\n\nPress u to update package lists first, s to search again, or Esc to return."
+        );
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(err_style()), chunks[1]);
+        return;
+    }
+    if app.package_search.is_empty() {
+        let text = "No available packages match this search.\n\nPress u to update package lists if they are missing, s to search again, or Esc to return to installed packages.";
+        frame.render_widget(Paragraph::new(Span::styled(text, dim_style())).wrap(Wrap { trim: true }), chunks[1]);
+        return;
+    }
+    let wide = area.width >= 92;
+    let rows: Vec<Row> = app
+        .package_search
+        .iter()
+        .map(|p| {
+            if wide {
+                Row::new(vec![Cell::from(p.name.clone()), Cell::from(p.summary.clone())])
+            } else {
+                Row::new(vec![Cell::from(p.name.clone()), Cell::from(p.summary.clone())])
+            }
+        })
+        .collect();
+    let widths = vec![Constraint::Length(26), Constraint::Min(12)];
+    let header = Row::new(vec!["Available package", "Summary"]).style(header_style());
+    let mut state = TableState::default();
+    state.select(Some(app.package_search_selected.min(app.package_search.len() - 1)));
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
@@ -511,6 +564,10 @@ fn render_network(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_services(frame: &mut Frame, app: &App, area: Rect) {
+    if app.service_view == ServiceView::Processes {
+        render_processes(frame, app, area);
+        return;
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(0)])
@@ -592,6 +649,81 @@ fn render_services(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_stateful_widget(table, chunks[1], &mut state);
 }
 
+fn render_processes(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+    let summary = format!(
+        "Processes: {}   Sorted by CPU   (p returns to systemd services)",
+        app.processes.len()
+    );
+    frame.render_widget(Paragraph::new(Span::styled(summary, label_style())), chunks[0]);
+    if let Some(err) = &app.process_error {
+        let text = format!("Could not read the process list:\n\n{err}");
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(err_style()), chunks[1]);
+        return;
+    }
+    if app.processes.is_empty() {
+        frame.render_widget(Paragraph::new(Span::styled("No processes reported by ps.", dim_style())), chunks[1]);
+        return;
+    }
+    let wide = area.width >= 92;
+    let rows: Vec<Row> = app
+        .processes
+        .iter()
+        .map(|p| {
+            let mut cells = vec![
+                Cell::from(p.pid.to_string()),
+                Cell::from(p.user.clone()),
+                Cell::from(format!("{:.1}", p.cpu)),
+                Cell::from(format!("{:.1}", p.mem)),
+            ];
+            if wide {
+                cells.push(Cell::from(format_bytes(p.rss_kb * 1024)));
+                cells.push(Cell::from(p.state.clone()));
+            }
+            cells.push(Cell::from(p.command.clone()));
+            Row::new(cells)
+        })
+        .collect();
+    let (header, widths) = if wide {
+        (
+            Row::new(vec!["PID", "User", "CPU%", "MEM%", "RSS", "State", "Command"]).style(header_style()),
+            vec![
+                Constraint::Length(7),
+                Constraint::Length(12),
+                Constraint::Length(6),
+                Constraint::Length(6),
+                Constraint::Length(8),
+                Constraint::Length(5),
+                Constraint::Min(12),
+            ],
+        )
+    } else {
+        (
+            Row::new(vec!["PID", "User", "CPU%", "MEM%", "Command"]).style(header_style()),
+            vec![
+                Constraint::Length(7),
+                Constraint::Length(10),
+                Constraint::Length(5),
+                Constraint::Length(5),
+                Constraint::Min(12),
+            ],
+        )
+    };
+    let mut state = TableState::default();
+    state.select(Some(app.process_selected.min(app.processes.len() - 1)));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, chunks[1], &mut state);
+}
+
 fn render_storage(frame: &mut Frame, app: &App, area: Rect) {
     if let Some(err) = &app.storage.error {
         let text = format!("Could not read block device information:\n\n{err}");
@@ -662,22 +794,28 @@ fn render_storage(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_settings(frame: &mut Frame, app: &App, area: Rect) {
+    if app.settings_view == SettingsView::Users {
+        render_users_view(frame, app, area);
+        return;
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(4)])
+        .constraints([Constraint::Min(0), Constraint::Length(5)])
         .split(area);
     let values = [
         app.settings.hostname.clone(),
         app.settings.timezone.clone(),
         if app.settings.ntp { "On (systemd-timesyncd)".to_string() } else { "Off".to_string() },
         if app.settings.keymap.is_empty() { "unknown".to_string() } else { app.settings.keymap.clone() },
+        if app.settings.locale.is_empty() { "unknown".to_string() } else { app.settings.locale.clone() },
+        "Manage accounts and groups".to_string(),
     ];
     let rows: Vec<Row> = views::SETTINGS_ROWS
         .iter()
         .enumerate()
         .map(|(i, label)| {
             let value = values.get(i).cloned().unwrap_or_default();
-            let action = if i == 2 { "Toggle" } else { "Edit" };
+            let action = if i == 2 { "Toggle" } else if i == 5 { "Open" } else { "Edit" };
             Row::new(vec![
                 Cell::from((*label).to_string()),
                 Cell::from(if value.is_empty() { "—".to_string() } else { value }),
@@ -700,12 +838,99 @@ fn render_settings(frame: &mut Frame, app: &App, area: Rect) {
     let mut note: Vec<Line<'static>> = vec![
         Line::from(Span::styled("Select a setting and press Enter to change it.", label_style())),
         Line::from(Span::styled("Changes apply immediately via hostnamectl, timedatectl or localectl.", dim_style())),
-        Line::from(Span::styled("Keys: h hostname · t timezone · n NTP · k keyboard layout", dim_style())),
+        Line::from(Span::styled("Keys: h hostname · t timezone · n NTP · k keymap · l locale · u users", dim_style())),
+        Line::from(Span::styled("Users and permissions manages accounts, passwords, groups and access details.", dim_style())),
     ];
     if let Some(err) = &app.settings.error {
         note.push(Line::from(Span::styled(format!("Note: {err}"), warn_style())));
     }
     frame.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), chunks[1]);
+}
+
+fn render_users_view(frame: &mut Frame, app: &App, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0), Constraint::Length(2)])
+        .split(area);
+    let summary = format!(
+        "Users and permissions   Accounts: {}   (Esc returns to settings)",
+        app.users.len()
+    );
+    frame.render_widget(Paragraph::new(Span::styled(summary, label_style())), chunks[0]);
+    if let Some(err) = &app.user_error {
+        let text = format!("Could not read user accounts:\n\n{err}");
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(err_style()), chunks[1]);
+        return;
+    }
+    if !app.users_loaded {
+        frame.render_widget(Paragraph::new(Span::styled("Reading accounts…", dim_style())), chunks[1]);
+        return;
+    }
+    if app.users.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled("No regular user accounts were found in /etc/passwd.", dim_style())),
+            chunks[1],
+        );
+        return;
+    }
+    let wide = area.width >= 92;
+    let rows: Vec<Row> = app
+        .users
+        .iter()
+        .map(|u| {
+            let admin_style = if u.admin { warn_style() } else { dim_style() };
+            let groups = if u.groups.is_empty() { "—".to_string() } else { u.groups.join(",") };
+            let mut cells = vec![
+                Cell::from(u.name.clone()),
+                Cell::from(u.uid.to_string()),
+                Cell::from(Line::from(Span::styled(if u.admin { "admin" } else { "user" }, admin_style))),
+                Cell::from(groups),
+            ];
+            if wide {
+                cells.push(Cell::from(u.home.clone()));
+                cells.push(Cell::from(u.shell.clone()));
+            }
+            Row::new(cells)
+        })
+        .collect();
+    let (header, widths) = if wide {
+        (
+            Row::new(vec!["User", "UID", "Role", "Groups", "Home", "Shell"]).style(header_style()),
+            vec![
+                Constraint::Length(12),
+                Constraint::Length(6),
+                Constraint::Length(6),
+                Constraint::Min(12),
+                Constraint::Length(16),
+                Constraint::Length(14),
+            ],
+        )
+    } else {
+        (
+            Row::new(vec!["User", "UID", "Role", "Groups"]).style(header_style()),
+            vec![
+                Constraint::Length(12),
+                Constraint::Length(6),
+                Constraint::Length(6),
+                Constraint::Min(10),
+            ],
+        )
+    };
+    let mut state = TableState::default();
+    state.select(Some(app.users_selected.min(app.users.len() - 1)));
+    let table = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+    frame.render_stateful_widget(table, chunks[1], &mut state);
+    let note = vec![
+        Line::from(Span::styled("n new user · p set password · g add to group · x delete user · v details", label_style())),
+        Line::from(Span::styled("Privileges change only through explicit group membership (sudo / astra-tui).", dim_style())),
+    ];
+    frame.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), chunks[2]);
 }
 
 fn render_maintenance(frame: &mut Frame, app: &App, area: Rect) {
@@ -762,11 +987,29 @@ fn footer_hints(app: &App) -> String {
     match app.module {
         Module::Overview => "←→ Modules · 1-9 Jump · r Refresh · i Install to disk (live) · F1 Help · q Quit".to_string(),
         Module::Hardware => "↑↓ PgUp PgDn Scroll · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
-        Module::Packages => "↑↓ Select · / Filter · c Clear · i Install · x Remove · u Update lists · U Upgrade · r Refresh · F1 Help · q Quit".to_string(),
-        Module::Network => "↑↓ Select · c Connect · d Disconnect · s Scan · w Wi-Fi on/off · r Refresh · F1 Help · q Quit".to_string(),
-        Module::Services => "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · r Refresh · F1 Help · q Quit".to_string(),
-        Module::Storage => "↑↓ Select · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
-        Module::Settings => "↑↓ Select · Enter Edit/Toggle · h Hostname · t Timezone · n NTP · k Keymap · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Packages => {
+            if app.package_view == PackageView::Search {
+                "↑↓ Select · Enter Install · s Search again · v Details · u Update lists · U Upgrade · Esc Back · F1 Help · q Quit".to_string()
+            } else {
+                "↑↓ Select · / Filter · s Search · i Install · x Remove · v Details · u Update · U Upgrade · F1 Help · q Quit".to_string()
+            }
+        }
+        Module::Network => "↑↓ Select · c Connect · d Disconnect · s Scan · w Radio · i Info/DNS · g Ping gateway · a Static IPv4 · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Services => {
+            if app.service_view == ServiceView::Processes {
+                "↑↓ Select · k Terminate · K Force kill · p Services view · r Refresh · F1 Help · q Quit".to_string()
+            } else {
+                "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · p Processes · r Refresh · F1 Help · q Quit".to_string()
+            }
+        }
+        Module::Storage => "↑↓ Select · m Mount · u Unmount · v Details · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Settings => {
+            if app.settings_view == SettingsView::Users {
+                "↑↓ Select · n New user · p Password · g Add group · x Delete · v Details · Esc Back · r Refresh · F1 Help · q Quit".to_string()
+            } else {
+                "↑↓ Select · Enter Edit · h Host · t Timezone · n NTP · k Keymap · l Locale · u Users · r Refresh · F1 Help · q Quit".to_string()
+            }
+        }
         Module::Maintenance => "↑↓ Select · Enter Run · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
         Module::Shell => "Enter Open Bash shell · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
     }
@@ -777,7 +1020,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Input(_) => Line::from(Span::styled(" Enter Confirm · Esc Cancel · ←→ Home End Edit · Ctrl+U Clear line ", label_style())),
         Mode::Confirm(_) => Line::from(Span::styled(" y Confirm · n / Enter / Esc Cancel ", warn_style())),
         Mode::Message(_) => Line::from(Span::styled(" ↑↓ PgUp PgDn Home End Scroll · Enter / Esc Close ", label_style())),
-        Mode::Help => Line::from(Span::styled(" Esc / F1 / Enter Close help ", label_style())),
+        Mode::Help => Line::from(Span::styled(" ↑↓ PgUp PgDn Scroll · Esc / F1 / Enter Close help ", label_style())),
         Mode::Job => Line::from(Span::styled(" Operation in progress — output streams live; keys are ignored until it finishes ", label_style())),
         Mode::Normal => {
             if let Some(status) = &app.status {
@@ -803,7 +1046,7 @@ fn render_modal(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Input(input) => render_input_modal(frame, input, area),
         Mode::Confirm(confirm) => render_confirm_modal(frame, confirm, area),
         Mode::Message(msg) => render_message_modal(frame, msg, area),
-        Mode::Help => render_help_modal(frame, area),
+        Mode::Help => render_help_modal(frame, area, app.help_scroll),
         Mode::Job => {
             if let Some(job) = &app.job {
                 render_job_modal(frame, job, app.frames, area);
@@ -950,7 +1193,7 @@ fn render_job_modal(frame: &mut Frame, job: &JobState, frames: u64, area: Rect) 
     );
 }
 
-fn render_help_modal(frame: &mut Frame, area: Rect) {
+fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     let popup = popup_rect(area, 96, area.height.saturating_sub(2).min(30));
     frame.render_widget(Clear, popup);
     let block = block_with_title(" Help — Keyboard reference ", Color::Cyan);
@@ -968,24 +1211,37 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
     section("Navigation", &mut lines);
     lines.push(Line::from(" 1-9, ←/→, Tab/Shift+Tab  Switch module"));
     lines.push(Line::from(" ↑/↓ PgUp PgDn Home/End  Move selection / scroll"));
-    lines.push(Line::from(" Enter Activate · r Refresh · Esc Cancel · F1/? Help · q Quit"));
+    lines.push(Line::from(" Enter Activate · r Refresh · Esc Back/Cancel · F1/? Help · q Quit"));
     section("Module actions", &mut lines);
     lines.push(Line::from(" Overview    i Install to disk (live medium)"));
-    lines.push(Line::from(" Packages    / filter · c clear · i install · x remove"));
-    lines.push(Line::from("             u update lists · U upgrade packages"));
+    lines.push(Line::from(" Packages    / filter · c clear · s search available · v details"));
+    lines.push(Line::from("             i install · x remove · u update lists · U upgrade"));
     lines.push(Line::from(" Network     c connect · d disconnect · s scan · w Wi-Fi radio"));
-    lines.push(Line::from(" Services    / filter · c clear · s start · x stop · t restart"));
-    lines.push(Line::from("             e enable · d disable"));
-    lines.push(Line::from(" Settings    Enter edit/toggle · h host · t zone · n NTP · k keymap"));
+    lines.push(Line::from("             i diagnostics/DNS · g ping gateway · a static IPv4"));
+    lines.push(Line::from(" Services    s start · x stop · t restart · e enable · d disable"));
+    lines.push(Line::from("             / filter · p switch to running processes"));
+    lines.push(Line::from(" Processes   k terminate · K force kill · p back to services"));
+    lines.push(Line::from(" Storage     m mount · u unmount (confirm) · v details"));
+    lines.push(Line::from(" Settings    Enter edit · h host · t zone · n NTP · k keymap · l locale"));
+    lines.push(Line::from("             u users: n new · p password · g groups · x delete · v info"));
     lines.push(Line::from(" Maintenance Enter run selected action"));
     lines.push(Line::from(" Shell       Enter opens Bash as a real login shell; exit returns"));
     section("Safety", &mut lines);
-    lines.push(Line::from(" Destructive actions ask y/n first. Jobs stream real command output;"));
-    lines.push(Line::from(" press Enter on the result to refresh. Every control runs a real tool:"));
-    lines.push(Line::from(" apt-get, systemctl, nmcli, hostnamectl, timedatectl, localectl,"));
-    lines.push(Line::from(" journalctl, fstrim. Esc or F1 closes this help."));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
-    frame.render_widget(Paragraph::new(Span::styled("Esc / F1 / Enter Close help", dim_style())), chunks[1]);
+    lines.push(Line::from(" Destructive actions ask y/n first. Passwords go to chpasswd via stdin."));
+    lines.push(Line::from(" Jobs stream real command output; press Enter on the result to refresh."));
+    lines.push(Line::from(" Every control runs a real tool: apt-get, dpkg, systemctl, nmcli, kill,"));
+    lines.push(Line::from(" mount/umount, useradd/adduser, usermod, userdel, chpasswd, journalctl,"));
+    lines.push(Line::from(" fstrim, localectl, timedatectl, hostnamectl. Esc or F1 closes this help."));
+    let total = lines.len();
+    let max_scroll = total.saturating_sub(chunks[0].height as usize);
+    let effective = scroll.min(max_scroll) as u16;
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((effective, 0)), chunks[0]);
+    let hint = if max_scroll > 0 {
+        format!(" ↑↓ PgUp PgDn Scroll ({}/{}) · Esc / F1 / Enter Close help ", effective as usize + 1, total)
+    } else {
+        " Esc / F1 / Enter Close help ".to_string()
+    };
+    frame.render_widget(Paragraph::new(Span::styled(hint, dim_style())), chunks[1]);
 }
 
 /// Headless self-test: render every module on an in-memory terminal. Used by
@@ -1092,5 +1348,67 @@ mod tests {
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
         let text = buffer_text(&terminal);
         assert!(text.contains("line one"));
+    }
+
+    #[test]
+    fn extended_views_render_at_minimum_size() {
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = App::new();
+
+        app.module = Module::Packages;
+        app.package_view = PackageView::Search;
+        app.package_search_term = "htop".into();
+        app.package_search = vec![PackageRow {
+            name: "htop".into(),
+            version: String::new(),
+            size_kb: 0,
+            summary: "interactive process viewer".into(),
+        }];
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Available packages"));
+        assert!(text.contains("htop"));
+
+        app.module = Module::Services;
+        app.service_view = ServiceView::Processes;
+        app.processes = vec![ProcessRow {
+            pid: 42,
+            ppid: 1,
+            user: "astra".into(),
+            cpu: 1.5,
+            mem: 0.5,
+            rss_kb: 2048,
+            state: "S".into(),
+            command: "bash".into(),
+        }];
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Processes:"));
+        assert!(text.contains("bash"));
+
+        app.module = Module::Settings;
+        app.settings_view = SettingsView::Users;
+        app.users_loaded = true;
+        app.users = vec![UserRow {
+            name: "astra".into(),
+            uid: 1000,
+            gid: 1000,
+            gecos: "Astra User".into(),
+            home: "/home/astra".into(),
+            shell: "/bin/bash".into(),
+            groups: vec!["sudo".into()],
+            admin: true,
+        }];
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Users and permissions"));
+        assert!(text.contains("astra"));
+
+        app.mode = Mode::Help;
+        app.help_scroll = 5;
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Keyboard reference"));
     }
 }

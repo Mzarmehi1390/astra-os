@@ -90,4 +90,11 @@ pub const MAINTENANCE_ACTIONS: [(&str, &str); 8] = [
     ("poweroff", "Power off the system"),
 ];
 
-pub const SETTINGS_ROWS: [&str; 4] = ["Hostname", "Timezone", "Network time (NTP)", "Console keyboard layout"];
+pub const SETTINGS_ROWS: [&str; 6] = [
+    "Hostname",
+    "Timezone",
+    "Network time (NTP)",
+    "Console keyboard layout",
+    "System locale",
+    "Users and permissions",
+];
