@@ -20,7 +20,7 @@ and from normal getty logins on `tty2` and above.
 | Init / services | `systemd`, systemd presets, lean service policy |
 | Packages | `apt`, `dpkg`, Debian repositories (`main`, `contrib`, `non-free-firmware`) |
 | Networking | `network-manager`, `wpasupplicant`, `iproute2`; Wi-Fi controls via `nmcli` |
-| Live boot | `live-boot`, `live-config`; 3-second boot menu; persistence volume support |
+| Live boot | `live-boot`, `live-config`; 5-second boot menu; persistence volume support |
 | Storage | `parted`, `gdisk`, `e2fsprogs`, `dosfstools`, `mtools`, `rsync`, `lsblk` |
 | Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64) |
 | Control Center | Rust + Ratatui + Crossterm (`astra-tui`) |

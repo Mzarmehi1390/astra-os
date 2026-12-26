@@ -31,16 +31,17 @@ branding/defaults, installer orchestration and test tooling).
    explicit modes, version substitution and optional reproducible timestamps.
 2. **Live configuration** — copies `live-build/config` into a working
    directory and customises live-build's own bootloader templates before the
-   ISO is generated: Astra menu labels, a 5-second timeout (including an
-   injected `set timeout=5` / `timeout_style=menu` in the GRUB config, which
-   upstream leaves without a timeout), GRUB `unicode.pf2` for the menu font,
-   and `.astra-build-info` via `config/includes.binary`. It then installs the
-   `.deb` files as live-build local packages (`config/packages.chroot`) and
-   the architecture package list, and invokes `lb config` with the Debian
-   Trixie mirror, `iso-hybrid`, bootloaders (`syslinux,grub-efi` on amd64,
-   `grub-efi` on arm64), unsigned EFI GRUB (`--uefi-secure-boot disable`),
-   zstd SquashFS, no recommends/indices, and the shared live kernel command
-   line.
+   ISO is generated: Astra menu labels, a minimal text-mode GRUB `config.cfg`
+   (`set default=0`, `set timeout=5`, `set timeout_style=menu`,
+   `terminal_output console`) replacing upstream's optional video/font/theme
+   probes (which stall on headless firmware, notably arm64 UEFI), GRUB
+   `unicode.pf2`, and `.astra-build-info` via `config/includes.binary`. It
+   then installs the `.deb` files as live-build local packages
+   (`config/packages.chroot`) and the architecture package list, and invokes
+   `lb config` with the Debian Trixie mirror, `iso-hybrid`, bootloaders
+   (`syslinux,grub-efi` on amd64, `grub-efi` on arm64), unsigned EFI GRUB
+   (`--uefi-secure-boot disable`), zstd SquashFS, no recommends/indices, and
+   the shared live kernel command line.
 3. **`lb build`** — Debian Live bootstraps the chroot, installs packages,
    copies local packages, runs preseed and chroot hooks, builds the SquashFS
    root and the hybrid ISO, and runs the binary branding hook.
@@ -64,6 +65,12 @@ target: packages, kernel flavour, GRUB modules and bootloader settings are
 architecture-specific; arm64 builds use Debian's foreign bootstrap with
 `qemu-user-static`/binfmt.
 
+QEMU validation runs on x86_64 hosts. amd64 tests use KVM when available and
+otherwise fall back to TCG; arm64 tests run under TCG on QEMU `virt` with
+`-cpu cortex-a57` (current AAVMF firmware hangs during CPU init with
+`-cpu max`), AAVMF non-Secure-Boot firmware, virtio-blk disks, a virtio-scsi
+CD-ROM and no default NIC.
+
 ## Live boot and persistence
 
 `lb config --bootappend-live` sets:
@@ -73,6 +80,9 @@ boot=live components quiet console=tty0 console=ttyS0,115200n8
 username=astra hostname=astra user-fullname=Astra locales=en_US.UTF-8
 keyboard-layouts=us timezone=UTC persistence astra.autotest=auto
 ```
+
+On arm64 the command line additionally appends `console=ttyAMA0,115200n8` last
+so PL011 UARTs (as on QEMU `virt`) receive `/dev/console`.
 
 - `live-boot` finds `/live/filesystem.squashfs` on the medium and builds an
   overlay root.
