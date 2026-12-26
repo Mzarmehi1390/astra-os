@@ -1,4 +1,4 @@
-name: ARM64 QEMU CPU/boot probe (existing ISO)
+name: ARM64 QEMU display probe (existing ISO)
 
 on:
   push:
@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   arm64-probe:
-    name: Probe arm64 CPU and firmware combinations
+    name: Probe cortex-a57 with ramfb / virtio-gpu on existing ISO
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Download existing arm64 ISO artifact
@@ -28,42 +28,30 @@ jobs:
         run: |
           sudo apt-get update >/dev/null
           sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso python3-pexpect >/dev/null
-      - name: Probe variants
+      - name: Probe display options
         run: |
           set -uo pipefail
           ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
           run_variant() {
-            local name="$1" cpu="$2" accel="$3" transport="$4" firmware="$5"
+            local name="$1"; shift
             local serial="/tmp/serial-${name}.log" err="/tmp/err-${name}.log"
-            rm -f "$serial" "$err"
-            local fw_args=()
-            if [ "$firmware" = "bios" ]; then
-              fw_args=(-bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd)
-            else
-              cp /usr/share/AAVMF/AAVMF_VARS.fd "/tmp/vars-${name}.fd"
-              fw_args=(-drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd -drive "if=pflash,format=raw,unit=1,file=/tmp/vars-${name}.fd")
-            fi
-            local cd_args=()
-            if [ "$transport" = "pci" ]; then
-              cd_args=(-device virtio-scsi-pci,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0)
-            else
-              cd_args=(-device virtio-scsi-device,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0)
-            fi
-            qemu-system-aarch64 -machine virt -cpu "$cpu" -accel "$accel" -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none -serial "file:$serial" "${fw_args[@]}" \
-              -drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on,format=raw" "${cd_args[@]}" >/dev/null 2>"$err" &
+            rm -f "$serial" "$err"; cp /usr/share/AAVMF/AAVMF_VARS.fd "/tmp/vars-${name}.fd"
+            qemu-system-aarch64 -machine virt -cpu cortex-a57 -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none -serial "file:$serial" \
+              -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd \
+              -drive "if=pflash,format=raw,unit=1,file=/tmp/vars-${name}.fd" \
+              "$@" \
+              -drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on,format=raw" \
+              -device virtio-scsi-pci,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0 >/dev/null 2>"$err" &
             local pid=$! t=0
             while kill -0 "$pid" 2>/dev/null && [ "$t" -lt 75 ]; do
-              if [ -f "$serial" ] && grep -aqE 'Linux version|ASTRA-|BdsDxe|Welcome to GRUB|EFI stub' "$serial"; then break; fi
+              if [ -f "$serial" ] && grep -aqE 'Linux version|ASTRA-SELFTEST|Kernel panic' "$serial"; then sleep 2; break; fi
               sleep 1; t=$((t + 1))
             done
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-            echo "=== VARIANT $name (cpu=$cpu accel=$accel transport=$transport fw=$firmware, ran ${t}s) ==="
-            head -n 3 "$err" 2>/dev/null | sed 's/^/ERR: /' || true
-            grep -aE 'Linux version|Kernel command line|ASTRA-|BdsDxe|Welcome to GRUB|EFI stub|error|Error' "$serial" 2>/dev/null | head -n 6 | tr -d '\000' | cut -c1-170 || true
-            echo "--- first 3 serial lines ---"; head -n 3 "$serial" 2>/dev/null | tr -d '\000' | cut -c1-140 || true
+            echo "=== VARIANT $name (ran ${t}s) ==="
+            head -n 2 "$err" 2>/dev/null | sed 's/^/ERR: /' || true
+            grep -aE 'Linux version|Kernel command line|ASTRA-|BdsDxe|Welcome to GRUB|no suitable video|error: file' "$serial" 2>/dev/null | head -n 8 | tr -d '\000' | cut -c1-190 || true
           }
-          run_variant "A-cortex-a57-bios-pci" cortex-a57 tcg,thread=multi pci bios
-          run_variant "B-cortex-a72-bios-pci" cortex-a72 tcg,thread=multi pci bios
-          run_variant "C-max-single-bios-pci" max tcg,thread=single pci bios
-          run_variant "D-cortex-a57-pflash-pci" cortex-a57 tcg,thread=multi pci pflash
-          run_variant "E-cortex-a57-bios-mmio" cortex-a57 tcg,thread=multi mmio bios
+          run_variant "ramfb" -device ramfb
+          run_variant "virtio-gpu-pci" -device virtio-gpu-pci
+          run_variant "no-display-device"

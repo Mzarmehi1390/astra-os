@@ -1,1 +1,1 @@
-trigger 7: probe arm64 CPU models, accel modes, transports against existing ISO
+trigger 8: cortex-a57 with ramfb/virtio-gpu on existing ISO
