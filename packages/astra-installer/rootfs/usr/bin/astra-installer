@@ -243,12 +243,25 @@ refresh_free_region() {
   [ -n "$FREE_SIZE" ]
 }
 
+# Partition numbers present in the on-disk table (parted reads the disk
+# directly, independent of whether the kernel has re-read the table yet).
+disk_partition_numbers() {
+  local disk="$1"
+  parted -m -s "$disk" print 2>/dev/null | awk -F: '$1 ~ /^[0-9]+$/ { print $1 }' | tr '\n' ' '
+}
+
 wait_for_partition() {
-  local part="$1" i parent
-  for i in $(seq 1 30); do
+  local part="$1" disk="${2:-}" i parent
+  for i in $(seq 1 40); do
     [ -b "$part" ] && return 0
-    parent="$(lsblk -no PKNAME "$part" 2>/dev/null | head -n 1 || true)"
-    [ -n "$parent" ] && partprobe "/dev/$parent" >/dev/null 2>&1 || true
+    if [ -n "$disk" ]; then
+      partprobe "$disk" >/dev/null 2>&1 || true
+      partx -u "$disk" >/dev/null 2>&1 || true
+      partx -a "$disk" >/dev/null 2>&1 || true
+    else
+      parent="$(lsblk -no PKNAME "$part" 2>/dev/null | head -n 1 || true)"
+      [ -n "$parent" ] && partprobe "/dev/$parent" >/dev/null 2>&1 || true
+    fi
     udevadm settle >/dev/null 2>&1 || true
     sleep 0.5
   done
@@ -519,15 +532,15 @@ partition_and_format() {
       ' _ "$DISK"
       ROOT_PART="$(part_path "$DISK" 1)"
     fi
-    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true' _ "$DISK"
-    wait_for_partition "$ROOT_PART" || die "root partition $ROOT_PART did not appear"
+    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+    wait_for_partition "$ROOT_PART" "$DISK" || die "root partition $ROOT_PART did not appear"
     if [ "$UEFI" -eq 1 ]; then
-      wait_for_partition "$ESP_PART" || die "EFI System Partition $ESP_PART did not appear"
+      wait_for_partition "$ESP_PART" "$DISK" || die "EFI System Partition $ESP_PART did not appear"
     fi
   else
     # Free-space mode: add exactly one partition inside the validated region.
     table="$(partition_table_type "$DISK")"
-    before_parts="$(lsblk -nrpo PARTN "$DISK" 2>/dev/null | tr -d ' ' | tr '\n' ' ')"
+    before_parts="$(disk_partition_numbers "$DISK")"
     local end_arg="${FREE_END}MiB"
     local disk_end_mib=$(( $(disk_size_bytes "$DISK") / 1048576 ))
     if awk -v e="$FREE_END" -v d="$disk_end_mib" 'BEGIN { exit !((e + 0) >= (d - 1)) }'; then
@@ -541,17 +554,17 @@ partition_and_format() {
       run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
         parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "$end_arg"
     fi
-    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true' _ "$DISK"
+    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
     new_part_num=""
-    for n in $(lsblk -nrpo PARTN "$DISK" 2>/dev/null | tr -d ' '); do
+    for n in $(disk_partition_numbers "$DISK"); do
       case " $before_parts " in
         *" $n "*) ;;
         *) new_part_num="$n"; break ;;
       esac
     done
-    [ -n "$new_part_num" ] || die "could not determine the new partition number"
+    [ -n "$new_part_num" ] || die "could not determine the new partition number (partitions before: '$before_parts', now: '$(disk_partition_numbers "$DISK")')"
     ROOT_PART="$(part_path "$DISK" "$new_part_num")"
-    wait_for_partition "$ROOT_PART" || die "new root partition $ROOT_PART did not appear"
+    wait_for_partition "$ROOT_PART" "$DISK" || die "new root partition $ROOT_PART did not appear"
     if [ "$UEFI" -eq 1 ]; then
       [ -b "$ESP_PART" ] || die "EFI System Partition $ESP_PART is missing"
     fi

@@ -73,8 +73,15 @@ add_cdrom_args "$TEST_ISO" QEMU
 log "Booting live ISO for unattended '$MODE' installation ($ARCH/$FIRMWARE)"
 "${QEMU[@]}" >"$WORK/install.out" 2>"$WORK/install.err" &
 PID=$!
+if [ "$ARCH" = "arm64" ]; then
+  DEFAULT_INSTALL_TIMEOUT=2700
+  DEFAULT_BOOT_TIMEOUT=720
+else
+  DEFAULT_INSTALL_TIMEOUT=1500
+  DEFAULT_BOOT_TIMEOUT=420
+fi
 set +e
-wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-1500}"
+wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-$DEFAULT_INSTALL_TIMEOUT}"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
@@ -112,7 +119,7 @@ log "Booting the installed system from disk ($ARCH/$FIRMWARE)"
 build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
 add_disk_args "$DISK" raw hd0 QEMU
 set +e
-LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test BOOT_TIMEOUT="${INSTALLED_BOOT_TIMEOUT:-420}" \
+LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test BOOT_TIMEOUT="${INSTALLED_BOOT_TIMEOUT:-$DEFAULT_BOOT_TIMEOUT}" \
   python3 "$SCRIPT_DIR/installed-login.py" "$WORK/installed.serial" -- "${QEMU[@]}"
 rc=$?
 set -e
