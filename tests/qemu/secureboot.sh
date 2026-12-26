@@ -95,7 +95,8 @@ run_sb_installed "installed" KERNEL_REINSTALL=1
 log "Installed system passed full validation under Secure Boot and updated the signed kernel package"
 
 # Phase 3: boot again after the kernel/GRUB update under Secure Boot.
-run_sb_installed "post-update" BOOT_CHECK_ONLY=1
+# Interactive first-boot in phase 2 renamed the host to astra-box.
+run_sb_installed "post-update" LOGIN_HOSTNAME=astra-box BOOT_CHECK_ONLY=1
 log "Post-kernel-update boot under Secure Boot passed"
 
 # Phase 4: negative test with a corrupted fallback loader and fresh NVRAM.
@@ -120,7 +121,7 @@ add_disk_args "$DISK" raw hd0 QEMU
 set +e
 timeout 75 "${QEMU[@]}" >"$WORK/negative.out" 2>"$WORK/negative.err"
 set -e
-if grep -aq 'astra-test login:' "$WORK/negative.serial"; then
+if grep -aqE 'astra(-box|-test)? login:' "$WORK/negative.serial"; then
   die "negative Secure Boot test unexpectedly booted with a corrupted fallback loader"
 fi
 log "Negative Secure Boot check passed (corrupted fallback loader did not boot to login)"

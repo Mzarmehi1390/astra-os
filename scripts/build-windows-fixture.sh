@@ -34,12 +34,12 @@ mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 truncate -s 10G "$OUT"
 parted -s "$OUT" mklabel gpt
-parted -s "$OUT" mkpart "EFI System Partition" fat32 1MiB 513MiB
+parted -s "$OUT" mkpart ESP fat32 1MiB 513MiB
 parted -s "$OUT" set 1 esp on
-parted -s "$OUT" mkpart "Microsoft reserved partition" 513MiB 529MiB
+parted -s "$OUT" mkpart MSR ext4 513MiB 529MiB
 parted -s "$OUT" set 2 msftres on
-parted -s "$OUT" mkpart "Basic data partition" ntfs 529MiB 3089MiB
-parted -s "$OUT" mkpart "BitLocker" ntfs 3089MiB 4113MiB
+parted -s "$OUT" mkpart WINDOWS ntfs 529MiB 3089MiB
+parted -s "$OUT" mkpart BitLocker ntfs 3089MiB 4113MiB
 parted -m -s "$OUT" unit MiB print > "$(dirname "$OUT")/windows-layout.txt"
 
 LOOP="$(losetup --find --show --partscan "$OUT")"

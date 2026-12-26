@@ -436,7 +436,7 @@ def main():
                     timeout=max(step_timeout, 600),
                 )
                 sh(child, "test -s /boot/grub/grub.cfg")
-                sh(child, "grep -q vmlinuz /boot/grub/grub.cfg")
+                sh(child, "sudo -n grep -q vmlinuz /boot/grub/grub.cfg")
                 print("installed-login: kernel package reinstall and GRUB update completed; reboot check follows", flush=True)
 
             cache_sudo(child)
