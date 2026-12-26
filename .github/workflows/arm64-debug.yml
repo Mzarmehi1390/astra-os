@@ -1,4 +1,4 @@
-name: ARM64 ISO El Torito report
+name: ARM64 ISO EFI stub inspect
 
 on:
   push:
@@ -10,8 +10,8 @@ permissions:
   actions: read
 
 jobs:
-  arm64-eltorito:
-    name: Report El Torito boot entries of the arm64 ISO
+  arm64-efi-stub:
+    name: Inspect arm64 efi.img GRUB stub
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -24,14 +24,21 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" -n astra-os-arm64 -D dist >/dev/null
-      - name: Install xorriso
-        run: sudo apt-get update >/dev/null && sudo apt-get install -y --no-install-recommends xorriso >/dev/null
-      - name: El Torito and system area
+      - name: Install tools
+        run: sudo apt-get update >/dev/null && sudo apt-get install -y --no-install-recommends xorriso mtools >/dev/null
+      - name: Extract and print EFI GRUB stub
         run: |
           ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
-          echo "=== El Torito ==="
-          xorriso -indev "$ISO" -report_el_torito plain 2>&1 | sed -n '1,80p' || true
-          echo "=== System area ==="
-          xorriso -indev "$ISO" -report_system_area plain 2>&1 | sed -n '1,60p' || true
-          echo "=== ISO root ==="
-          xorriso -indev "$ISO" -ls / 2>&1 | head -n 30 || true
+          xorriso -indev "$ISO" -osirrox on -extract /boot/grub/efi.img /tmp/efi.img >/dev/null 2>&1
+          echo "=== efi.img /boot/grub/grub.cfg ==="
+          mtype -i /tmp/efi.img ::/boot/grub/grub.cfg 2>&1 || true
+          echo "=== full efi.img listing ==="
+          mdir -i /tmp/efi.img -/ ::/ 2>&1 | head -n 40 || true
+          echo "=== strings of bootaa64.efi (config/prefix related) ==="
+          mcopy -o -i /tmp/efi.img ::/EFI/boot/bootaa64.efi /tmp/bootaa64.efi 2>/dev/null || true
+          strings /tmp/bootaa64.efi | grep -E 'grub.cfg|prefix|search|config|vmlinuz|live/' | head -n 25 || true
+          echo "=== ISO root /boot/grub/grub.cfg ==="
+          xorriso -indev "$ISO" -osirrox on -extract /boot/grub/grub.cfg /tmp/iso-grub.cfg >/dev/null 2>&1 || true
+          sed -n '1,30p' /tmp/iso-grub.cfg 2>/dev/null || true
+          echo "=== ISO root /live listing ==="
+          xorriso -indev "$ISO" -ls /live 2>&1 | tail -n 12 || true

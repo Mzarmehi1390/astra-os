@@ -1,1 +1,1 @@
-trigger 5: el torito report for arm64 ISO current artifact
+trigger 6: inspect arm64 efi.img GRUB stub content
