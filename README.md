@@ -4,7 +4,9 @@ A lightweight, complete, text-only Linux distribution built on Debian Stable
 (Trixie), with a professional terminal control center (including an embedded
 PTY-backed Bash terminal), APT/DPKG package management, Debian Live
 persistence, a text-mode installer for internal, portable USB and dual-boot
-disks, and reproducible QEMU validation.
+disks (including Windows-like/LVM fixture validation), bootloader recovery
+tooling, an amd64 Secure Boot signed chain for installed/portable systems, and
+reproducible QEMU validation.
 
 Astra OS has **no desktop environment, no X11 and no Wayland**. It boots to a
 fast console: `systemd` manages the system, NetworkManager manages networking,
@@ -22,14 +24,14 @@ and from normal getty logins on `tty2` and above.
 | Packages | `apt`, `dpkg`, Debian repositories (`main`, `contrib`, `non-free-firmware`) |
 | Networking | `network-manager`, `wpasupplicant`, `iproute2` (Wi-Fi controls via `nmcli`; duplicate `systemd-networkd` disabled; `astra-loopback.service` sets up loopback) |
 | Live boot | `live-boot`, `live-config`; 5-second boot menu; persistence volume support |
-| Storage | `parted`, `gdisk`, `e2fsprogs`, `dosfstools`, `mtools`, `rsync`, `lsblk` |
-| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); removable fallback loader for portable UEFI boot; existing-OS fallback preserved in free-space installs |
+| Storage | `parted`, `gdisk`, `e2fsprogs`, `dosfstools`, `mtools`, `rsync`, `lsblk`; detects and preserves existing LVM PV/LUKS/RAID partitions without activating them |
+| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); amd64 UEFI/portable installs use Debian's Microsoft-signed shim + signed GRUB chain; removable fallback loader; existing-OS fallback preserved in free-space installs; `astra-boot-repair` recovery tool |
 | Control Center | Rust + Ratatui + Crossterm (`astra-tui`), with an embedded PTY-backed Bash terminal (`portable-pty` + `vt100`) and full-screen Bash hand-off |
-| Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, dual-boot detection, portable USB installation and verification |
-| Management CLI | `astra-ctl`, `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test` |
-| First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks, diagnostic reports, package repair, persistent logs and recovery guidance |
+| Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, dual-boot detection, LVM/LUKS preservation notes, portable USB installation and verification |
+| Management CLI | `astra-ctl` (incl. `hwinfo` hardware validation reports), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench` (standardized multi-sample metrics), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
+| First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks, diagnostic reports, package/boot repair, persistent logs and recovery guidance |
 | Packaging | Native `.deb` packages: `astra-base-files`, `astra-tui`, `astra-installer` |
-| Automation | GitHub Actions: unit tests, ShellCheck, ISO builds, QEMU live/install/persistence/portable-USB/network/dual-boot/benchmark tests |
+| Automation | GitHub Actions: unit tests, security audit, ShellCheck, ISO builds, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM/Secure-Boot/recovery/benchmark tests |
 
 ## Repository layout
 
@@ -43,10 +45,13 @@ live-build/                      Debian Live configuration (packages, hooks, pre
 scripts/build-iso.sh             Reproducible ISO build entry point
 scripts/build-packages.sh        Builds all Astra .deb packages for one architecture
 scripts/build-tui.sh             Builds astra-tui natively or cross-compiled
-scripts/build-dualboot-os.sh     Builds a real existing-OS disk fixture for dual-boot tests
+scripts/build-dualboot-os.sh     Builds a real existing-Debian-OS disk fixture
+scripts/build-windows-fixture.sh Builds a Windows-like/BitLocker-style GPT fixture
+scripts/build-lvm-fixture.sh     Builds an LVM PV/VG/LV storage fixture
+scripts/verify-release-artifacts.sh  Validates ISOs, checksums and buildinfo
 scripts/make-test-iso.sh         Adds an automation trigger to a copy of an ISO
-tests/                           Syntax, config, unit, installer and QEMU test suites
-docs/                            User guide, architecture, testing, hardware and Secure Boot status
+tests/                           Syntax, security, config, unit, installer and QEMU test suites
+docs/                            User guide, architecture, testing, hardware, hardware kit, Secure Boot and release docs
 .github/workflows/ci.yml         CI build and test pipeline
 ```
 
@@ -68,9 +73,12 @@ docs/                            User guide, architecture, testing, hardware and
    network status and health check) before starting the Control Center.
 
 See [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for persistence, installation
-modes, portable USB and dual-boot use, keybindings and troubleshooting, plus
-[docs/SECURITY.md](docs/SECURITY.md), [docs/HARDWARE.md](docs/HARDWARE.md),
-[docs/SECURE-BOOT.md](docs/SECURE-BOOT.md) and
+modes, portable USB, dual-boot and recovery use, keybindings and
+troubleshooting, plus [docs/SECURITY.md](docs/SECURITY.md),
+[docs/HARDWARE.md](docs/HARDWARE.md),
+[docs/HARDWARE-TESTING.md](docs/HARDWARE-TESTING.md),
+[docs/SECURE-BOOT.md](docs/SECURE-BOOT.md),
+[docs/RELEASING.md](docs/RELEASING.md) and
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Building from source
@@ -94,6 +102,7 @@ Run the local test suites without building an ISO:
 cargo test --manifest-path astra-tui/Cargo.toml
 bash tests/check-syntax.sh
 bash tests/config-validate.sh
+bash tests/security-audit.sh
 bash tests/unit/test-installer.sh
 ```
 
@@ -104,9 +113,13 @@ functionally tested — is recorded honestly in [docs/TESTING.md](docs/TESTING.m
 and updated by CI runs. Measured resource usage and TUI/terminal responsiveness
 are recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 Hardware compatibility evidence levels are documented in
-[docs/HARDWARE.md](docs/HARDWARE.md); Secure Boot status (not implemented) in
-[docs/SECURE-BOOT.md](docs/SECURE-BOOT.md). The security model, hardening
-defaults and limitations are documented in [docs/SECURITY.md](docs/SECURITY.md).
+[docs/HARDWARE.md](docs/HARDWARE.md) and the physical test kit in
+[docs/HARDWARE-TESTING.md](docs/HARDWARE-TESTING.md); Secure Boot status
+(amd64 installed/portable chain; live ISO unsigned; arm64 not yet implemented)
+is in [docs/SECURE-BOOT.md](docs/SECURE-BOOT.md). Release procedure and
+artifact validation are in [docs/RELEASING.md](docs/RELEASING.md). The
+security model, hardening defaults, audit results and limitations are
+documented in [docs/SECURITY.md](docs/SECURITY.md).
 A component is not claimed as working unless a test or build produced evidence
 for it.
 

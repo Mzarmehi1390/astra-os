@@ -15,18 +15,24 @@ Astra OS distinguishes evidence levels:
 
 | Suite | Command | What it validates |
 |---|---|---|
-| Rust unit tests | `cargo test --manifest-path astra-tui/Cargo.toml` | Parsers (CPU/memory, dpkg, apt search, nmcli, systemd services, lsblk, ps, passwd/group, locale, IPv4/CIDR, users/password validation), job streaming/stdin, TUI state/views, render of every module/dialog/sub-view at 60×15/64×20/80×24/100×32/120×40, real PTY Bash spawn/input/output/resize/job-control integration and embedded terminal startup/round-trip benchmark |
+| Rust unit tests | `cargo test --manifest-path astra-tui/Cargo.toml` | Parsers (CPU/memory, dpkg, apt search, nmcli, systemd services, lsblk, ps, passwd/group, locale, IPv4/CIDR, users/password validation), job streaming/stdin, TUI state/views, render of every module/dialog/sub-view at 60×15/64×20/80×24/100×32/120×40, real PTY Bash spawn/input/output/resize/job-control integration, foreground-job close/reap and embedded terminal startup/round-trip benchmark |
 | Syntax | `bash tests/check-syntax.sh` | `bash -n` for scripts/hooks/Astra tools, `sh -n` for the login profile snippet |
-| Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package list policy (no X11/Wayland), boot cmdline, installer safeguards/space check/interrupt handling, persistence/benchmark/first-boot/portable/network hooks, benchmark metric markers, HTTPS/signature/sysctl hardening, hardware/Secure Boot docs |
+| Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package list policy (no X11/Wayland), boot cmdline, installer safeguards/space/LVM/Secure Boot chain checks, persistence/benchmark/first-boot/portable/network/boot-repair hooks, benchmark metric markers, HTTPS/signature/sysctl hardening, hardware/Secure Boot/release docs |
+| Security audit | `bash tests/security-audit.sh` | Command-specific NOPASSWD sudoers, root lock, HTTPS/APT signature enforcement, hardening sysctls, no SSH/graphical stack, networkd disabled, diagnostic umask/mktemp, PTY privilege drop/SUDO scrub, no world-writable rootfs files, release artifact globs |
 | Installer helpers | `bash tests/unit/test-installer.sh` | Username/hostname/password/fullname validation, partition path naming, `parted` free-region parsing, table type parsing, required-space computation |
 | ShellCheck | `shellcheck -x …` (CI) | Shell errors in scripts, tests, hooks and Astra utilities |
 | QEMU live boot | `tests/qemu/live-boot.sh` (CI) | amd64/arm64 ISOs boot through real firmware/bootloader; `astra-selftest` passes in the booted system |
 | QEMU persistence | `tests/qemu/persistence.sh` (CI) | Live system creates a persistence volume with `astra-persistence create`, writes a marker, powers off, boots again, verifies configuration with `astra-persistence verify` and reads the same marker |
 | QEMU network | `tests/qemu/network.sh` (CI) + installed checks | No active `systemd-networkd`, loopback up, DHCP address/gateway/DNS/default route, static IPv4 via `nmcli`, DHCP restore, NetworkManager restart recovery on an emulated `e1000` NIC (amd64 live); installed amd64 systems also verify DHCP/DNS/route and inactive networkd |
-| QEMU install | `tests/qemu/install.sh` (CI) | Unattended whole-disk and free-space installations (BIOS/UEFI), then installed boot, login, selftest, unattended and serial-driven interactive whiptail first-boot, end-to-end `astra-ctl`/`astra-persistence`/`astra-bench`/`astra-firstboot` tool and error/permission/invalid-input checks, benchmark, embedded PTY terminal (commands, job control, PTY size, exit, F10 cleanup) and full-screen Bash hand-off |
-| QEMU portable USB | `tests/qemu/portable.sh` (CI, amd64+arm64) | USB mass-storage install from live ISO with unrelated internal disk attached; boot with fresh NVRAM forcing removable fallback loader; stage and verify a local package, user, group, config file and token across reboot; simulate a second internal-disk layout; verify host disks' SHA-256 hashes unchanged |
-| QEMU dual-boot | `tests/qemu/dualboot.sh` (CI, amd64 UEFI) | Real existing Debian OS disk fixture built by `scripts/build-dualboot-os.sh`; free-space Astra install must leave existing partitions and every existing ESP file byte-identical and preserve the fallback loader; installed Astra's GRUB must contain the detected Debian entry and pass full validation; existing Debian OS must still boot via its preserved fallback loader with fresh NVRAM |
-| QEMU benchmark | `tests/qemu/benchmark.sh` (CI) | Boots a trigger ISO, runs `astra-bench` in the guest and requires all real metric markers including embedded terminal startup/round-trip |
+| QEMU install | `tests/qemu/install.sh` (CI) | Unattended whole-disk and free-space installations (BIOS/UEFI), then installed boot, login, selftest, unattended and serial-driven interactive whiptail first-boot, end-to-end `astra-ctl` (health/logs/report/repair/hwinfo), `astra-persistence`/`astra-bench`/`astra-firstboot` tool and error/permission/invalid-input checks, benchmark, embedded PTY terminal (commands, job control, PTY size, exit, F10 cleanup) and full-screen Bash hand-off |
+| QEMU portable USB | `tests/qemu/portable.sh` (CI, amd64+arm64; `SECUREBOOT=1` amd64) | USB mass-storage install from live ISO with unrelated internal disk attached; boot with fresh NVRAM forcing removable fallback loader; stage and verify a local package, user, group, config file and token across reboot; simulate a second internal-disk layout; verify host disks' SHA-256 hashes unchanged; Secure Boot variant enforces `SecureBoot=1` with fresh Microsoft-keyed NVRAM |
+| QEMU dual-boot (existing Debian) | `tests/qemu/dualboot.sh` (CI, amd64 UEFI) | Real existing Debian OS disk fixture built by `scripts/build-dualboot-os.sh`; free-space Astra install must leave existing partitions and every existing ESP file byte-identical and preserve the fallback loader; installed Astra's GRUB must contain the detected Debian entry and pass full validation; existing Debian OS must still boot via its preserved fallback loader with fresh NVRAM |
+| QEMU Windows-like dual-boot | `tests/qemu/windows-dualboot.sh` (CI, amd64 UEFI) | Windows-like GPT fixture (`scripts/build-windows-fixture.sh`: ESP with `EFI/Microsoft/Boot` placeholder files, MSR, simulated Windows volume, BitLocker-style raw partition); free-space install preserves all partition entries, all pre-existing ESP files, fallback loader and raw Windows/MSR/BitLocker partition bytes; installed Astra passes full validation. Placeholder EFI files; does not boot real Windows or decrypt BitLocker |
+| QEMU LVM storage | `tests/qemu/lvm.sh` (CI, amd64 UEFI) | Fixture with ESP + existing LVM PV/VG/LV (`scripts/build-lvm-fixture.sh`); installer logs LVM detection, preserves PV partition bytes, creates a separate plain ext4 root partition, installed Astra passes full validation; LVM activation/mounting and LUKS/RAID are preservation-only |
+| QEMU Secure Boot | `tests/qemu/secureboot.sh` + `SECUREBOOT=1 portable.sh` (CI, amd64 UEFI) | Signed shim/GRUB chain verification in installer log; full installed validation under OVMF Secure Boot with fresh Microsoft-keyed NVRAM (efivar `SecureBoot=1`, removable signed fallback); signed Debian kernel package reinstall + GRUB update and subsequent Secure Boot boot; negative test with corrupted fallback loader; portable USB under Secure Boot. Live ISO remains unsigned; arm64 Secure Boot not yet implemented |
+| QEMU bootloader recovery | `tests/qemu/recovery.sh` (CI, amd64 UEFI) | Deliberately breaks installed boot in 5 scenarios (missing grub.cfg, invalid root UUID, broken initramfs reference, missing EFI loaders, incomplete bootloader install); live `astra-boot-repair` restores bootloaders/GRUB config; repaired disk boots to login under fresh UEFI NVRAM and powers off cleanly |
+| Release integrity | `scripts/verify-release-artifacts.sh` (CI `release-integrity`) | Verifies both ISO artifacts, matching SHA-256 files, buildinfo fields (version/commit/arch/size/sha/UTC), and rejects unexpected/temp release artifacts before a tag-triggered release |
+| QEMU benchmark | `tests/qemu/benchmark.sh` (CI) | Boots a trigger ISO, runs `astra-bench` in the guest and requires all real metric markers including standardized idle samples, active memory, boot time, and embedded terminal startup/round-trip |
 
 ## CI pipeline (`.github/workflows/ci.yml`)
 
@@ -52,24 +58,43 @@ Astra OS distinguishes evidence levels:
    GRUB detection of the other OS, then boots the existing OS from its
    preserved fallback loader (its boot-proof service writes
    `OTHER-OS-BOOT: PASS marker=other-os-marker`).
-7. `qemu-arm64` — UEFI live boot/selftest, persistence create/write/verify,
-   whole-disk UEFI install, free-space UEFI install, installed boot/TUI/
-   terminal/shell checks and a live arm64 benchmark run.
-8. `release` — on `v*` tags, publishes ISOs, checksums and build-info after
-   all validation jobs pass (defined; not yet exercised because no tag has
-   been pushed).
+7. `secureboot-amd64` — Secure Boot signed chain install verification, full
+   installed validation under OVMF Secure Boot with fresh Microsoft-keyed
+   NVRAM (`SecureBoot=1`), signed kernel package reinstall + post-update boot,
+   corrupted-fallback negative test, and portable USB fallback boot under
+   Secure Boot.
+8. `windows-dualboot-amd64` — builds a Windows-like GPT fixture in a
+   privileged container and verifies ESP/Microsoft EFI file, partition entry,
+   fallback loader and Windows/MSR/BitLocker-style raw partition preservation,
+   plus installed Astra validation.
+9. `lvm-amd64` — builds an LVM PV/VG/LV fixture and verifies installer
+   detection/logging, PV raw byte preservation, separate plain ext4 root and
+   installed Astra validation.
+10. `recovery-amd64` — deliberately breaks installed boot in five ways and
+    verifies live `astra-boot-repair` repairs each one and the disk boots to a
+    login prompt under fresh NVRAM.
+11. `qemu-arm64` — UEFI live boot/selftest, persistence create/write/verify,
+    whole-disk UEFI install, free-space UEFI install, installed boot/TUI/
+    terminal/shell checks, a live arm64 benchmark run.
+12. `release-integrity` — downloads both architecture artifacts and runs
+    `scripts/verify-release-artifacts.sh` (checksums, buildinfo fields,
+    commit/version, unexpected artifacts).
+13. `release` — on `v*` tags, publishes ISOs, checksums and build-info after
+    all validation jobs including `release-integrity` pass (defined; not yet
+    exercised because no tag has been pushed).
 
 ## Current status
 
 _Status is updated after each verified CI run; nothing is marked passed before
-evidence exists. Results below are from the Cycle 2 CI validation run
-(product code at commit `50dc645`, with the dual-boot marker and portable
-arm64 boot-retry harness fixes in the immediately following test-only commit)._
+evidence exists. Cycle 3 results are from the CI run for commit `5db2956`
+(product code; the following change only fixed the Secure Boot negative-test
+write permission and test tooling), with the final validation run recorded in
+the repository's CI history._
 
 | Area | amd64 | arm64 |
 |---|---|---|
-| Unit tests / static validation / ShellCheck | Passed — 45 Rust tests (incl. real PTY terminal and terminal benchmark), syntax, config validation (incl. new hooks/docs), 44 installer helper tests, ShellCheck | n/a (shared Rust + scripts) |
-| Astra `.deb` packages built + ISO built | Passed — `astra-os-0.1.0-amd64.iso` (build ~5 min) | Passed — `astra-os-0.1.0-arm64.iso` (foreign build ~34 min) |
+| Unit tests / static validation / security audit / ShellCheck | Passed — 46 Rust tests (incl. foreground-job PTY close/reap), syntax, config validation, security audit, 44 installer helper tests, ShellCheck | n/a (shared Rust + scripts) |
+| Astra `.deb` packages built + ISO built | Passed — signed Secure Boot packages included (`shim-signed`, `grub-efi-amd64-signed`) | Passed — unsigned arm64 chain (unchanged) |
 | Boot-tested in QEMU (BIOS) | Passed — SeaBIOS, `ASTRA-SELFTEST: PASS (47 checks)` (~43 s) | n/a (UEFI only) |
 | Boot-tested in QEMU (UEFI) | Passed — OVMF, 47/47 (~42 s) | Passed — AAVMF non-Secure-Boot, 47/47 (~56 s) |
 | Persistence create + verify across power cycle | Passed — `astra-persistence create`, marker written, full power cycle, `VERIFY PASS` + identical token | Passed — same flow under UEFI |
@@ -81,11 +106,40 @@ arm64 boot-retry harness fixes in the immediately following test-only commit)._
 | End-to-end tools and error paths | Passed on all installed amd64/arm64 systems: `astra-ctl health/report/logs/repair`, unwritable report path, missing journalctl PATH, non-root repair/persistence permission failures, invalid commands/options exit 2, `astra-persistence` installed status/verify failure, simulated interrupted package configuration (half-configured) repaired by `astra-ctl repair` to `ASTRA-REPAIR: PASS`, follow-up health `Summary: 0 failure` | Passed — same suite on arm64 installed systems |
 | TUI interactive session | Passed — 64×20/80×24/100×32/120×40 render tests; serial TUI navigation, embedded PTY terminal (command output, job control `[1]`/`jobs`/`kill %1`, `stty size` matches pane, exit returns, F10 closes with background job cleanup), full-screen Bash hand-off (`h`) returns, quit | Passed — same serial TUI/terminal/shell checks on installed arm64 systems |
 | Embedded terminal | Passed — real `/bin/bash -l` on PTY (`portable-pty`), `vt100` parsing, 16-colour mapping, resize, signals/job control, graceful/SIGHUP/kill/wait close, unit + booted-system tests, startup/round-trip benchmark metrics | Passed — same binary/tests on arm64 |
-| Benchmark measurements | Passed — live BIOS, installed BIOS/UEFI wipe/free, portable USB UEFI; see [PERFORMANCE.md](PERFORMANCE.md) | Passed — live UEFI and installed UEFI wipe/free; see [PERFORMANCE.md](PERFORMANCE.md) |
-| Security defaults | Root password locked and verified by installer; sudoers validated; HTTPS sources and sysctl hardening in built images; no duplicate networkd; see [SECURITY.md](SECURITY.md) and [SECURE-BOOT.md](SECURE-BOOT.md) (Secure Boot not configured) | Same |
-| Physical hardware | Not tested | Not tested |
+| Benchmark measurements | Passed — live BIOS, installed BIOS/UEFI wipe/free, portable USB; standardized 5-sample idle median/min/max, active memory, boot time and terminal metrics; see [PERFORMANCE.md](PERFORMANCE.md) | Passed — live UEFI and installed UEFI wipe/free; see [PERFORMANCE.md](PERFORMANCE.md) |
+| Secure Boot (Cycle 3) | amd64 UEFI: installer signed chain verified; installed system booted under OVMF Secure Boot with fresh Microsoft-keyed NVRAM (efivar `SecureBoot=1`, removable signed fallback), passed full validation, reinstalled signed Debian kernel package + GRUB and booted again under Secure Boot; corrupted-fallback negative test and portable USB Secure Boot step in final validation run. Live ISO remains unsigned | Not implemented/verified (unsigned chain; limitation documented in [SECURE-BOOT.md](SECURE-BOOT.md)) |
+| Windows-like dual-boot | amd64 UEFI fixture: all 4 partition entries preserved, every pre-existing `EFI/Microsoft/Boot` file and fallback loader byte-identical, Windows/MSR/BitLocker-style raw partition bytes unchanged; signed Astra chain added; installed Astra passed full validation. Placeholder EFI files; no real Windows boot/BitLocker decryption claimed | Not covered |
+| LVM storage compatibility | amd64 UEFI fixture with existing PV/VG/LV: installer logged LVM PV detection, PV partition entry and raw bytes preserved, separate plain ext4 root created, installed Astra passed full validation. LVM activation/mounting not implemented | Not covered |
+| Bootloader recovery | amd64 UEFI: all 5 deliberate failure scenarios (missing grub.cfg, invalid root UUID, broken initramfs reference, missing EFI loaders, incomplete bootloader install) repaired by live `astra-boot-repair`; each repaired disk booted to login under fresh UEFI NVRAM and powered off | Not covered |
+| Release artifact integrity | Both amd64/arm64 ISOs, SHA-256 files and buildinfo validated against VERSION and source commit; no unexpected/test artifacts; CI `release-integrity` job passed | Same shared job |
+| Security defaults + audit | Root password locked/verified; sudoers validated; HTTPS/signature enforcement; hardening sysctls; `security-audit.sh` passed; no duplicate networkd; see [SECURITY.md](SECURITY.md) and [SECURE-BOOT.md](SECURE-BOOT.md) | Same |
+| Physical hardware | Not tested — kit prepared in [HARDWARE-TESTING.md](HARDWARE-TESTING.md) and `astra-ctl hwinfo` | Not tested |
 
-### Evidence highlights from the Cycle 2 CI run
+### Evidence highlights from Cycle 3
+
+- Secure Boot amd64: installer log reported `Secure Boot chain verified`;
+  installed system under OVMF Secure Boot with fresh Microsoft-keyed NVRAM
+  reported `SecureBoot=1` via efivar, completed full validation, reinstalled
+  the Debian signed kernel package (`apt-get update` + `--reinstall
+  linux-image-amd64 linux-image-$(uname -r)`), regenerated GRUB and booted
+  again under Secure Boot. Live ISO remains unsigned (documented limitation).
+- Windows-like fixture: `ASTRA-INSTALL-TEST: PASS mode=free disk=/dev/vda`
+  with 4 existing partitions preserved, byte-identical pre-existing ESP files
+  and Windows/MSR/BitLocker-style partition bytes, signed Astra chain added,
+  installed Astra passed full validation.
+- LVM fixture: installer logged `LVM physical volumes ... /dev/vda2`;
+  partition entry and PV raw bytes unchanged; new plain ext4 root partition;
+  installed Astra passed full validation.
+- Recovery: `ASTRA-BOOT-REPAIR-TEST: PASS` for all five damaged-boot
+  scenarios, followed by successful login and clean poweroff under fresh UEFI
+  NVRAM.
+- Benchmarks: standardized 5-sample idle medians 2.94% live amd64 / 2.43%
+  live arm64, 1.46–1.94% installed; active memory, installed boot time
+  (22–34 s TCG), TUI render and embedded terminal metrics collected; see
+  [PERFORMANCE.md](PERFORMANCE.md).
+- Security audit passed; release integrity job passed for both artifacts.
+
+### Evidence highlights from Cycle 2 CI run
 
 - Live selftest: `ASTRA-SELFTEST: PASS (47 checks)` on amd64 BIOS (~42.8 s),
   amd64 UEFI (~42.0 s), arm64 UEFI (~55.9 s) under QEMU TCG.

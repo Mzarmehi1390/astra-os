@@ -196,9 +196,12 @@ live ISO with an unrelated internal disk attached, then boots the USB disk
 with fresh UEFI NVRAM (forcing the removable fallback loader) on two different
 simulated internal-disk layouts, verifying that staged packages, users, groups,
 config files and tokens persist and that the host disks' SHA-256 hashes never
-change. Limits: Secure Boot must be disabled; the target computer's firmware
-must honor the UEFI removable-media boot path, and this has only been verified
-with OVMF (amd64) and AAVMF (arm64) in QEMU, not physical hardware.
+change. On amd64 the portable installed system uses the Debian signed
+shim/GRUB chain; a Secure Boot variant boots it under Secure Boot enforcement
+with fresh Microsoft-keyed NVRAM. Limits: the **live ISO is unsigned**, so the
+live install session must be booted with Secure Boot disabled; arm64 Secure
+Boot is not yet implemented/verified; physical USB/firmware behavior is not
+validated.
 
 ### Dual-boot and bootloader recovery
 
@@ -210,9 +213,55 @@ systems to the GRUB menu. This has been validated in QEMU against a real
 second Debian OS disk: existing partitions and EFI files stayed byte-identical,
 installed Astra's GRUB listed the Debian entry, both systems booted, and the
 existing OS still booted through its preserved fallback loader with fresh
-NVRAM. Only amd64 UEFI with a single Debian second OS has been tested so far;
-Windows, BitLocker, LVM/RAID and BIOS dual-boot with a real second OS are not
-validated.
+NVRAM. A separate **Windows-like GPT fixture** (ESP with `EFI/Microsoft/Boot`
+placeholder files, MSR, simulated Windows volume, BitLocker-style raw
+partition) verified that free-space install preserves every partition entry,
+every pre-existing ESP file, the existing fallback loader and the raw bytes of
+the Windows/MSR/BitLocker partitions. This fixture uses placeholder EFI files
+and does not boot real Windows or decrypt real BitLocker volumes; treat
+BitLocker coexistence as preservation-tested, not fully verified. Keep
+BitLocker recovery keys backed up before changing firmware, boot order or
+bootloaders; Windows may request a recovery key after firmware/boot changes.
+
+### Windows/BitLocker safety guidance
+
+- Prefer the firmware boot menu or the existing Windows fallback loader if you
+  want to return to Windows unchanged; Astra's free-space installer does not
+  overwrite `EFI/Microsoft` files or an existing `EFI/BOOT/BOOTX64.EFI`.
+- Suspend BitLocker protection only if your organisation's policy allows it,
+  and make sure the recovery key is available before any firmware/bootloader
+  change. Astra never decrypts or unlocks BitLocker volumes.
+- Real Windows boot entries/NVRAM and BitLocker-protected volumes were not
+  booted in QEMU; the tested fixture is a realistic partition/EFI layout only.
+
+### LVM and layered storage
+
+The installer detects LVM physical volumes (`LVM2_member`), LUKS (`crypto_LUKS`)
+and Linux RAID member partitions on the selected disk, reports them in the
+plan/log, and in free-space mode preserves them byte-for-byte. It never selects
+a logical volume as an install target (only whole disks are listed) and does
+not activate or mount LVM/LUKS/RAID volumes. `wipe` mode erases the whole disk
+including those volumes; the confirmation shows the current layout. Astra does
+not include `lvm2`/`cryptsetup` management tools by default, so activating or
+mounting such volumes requires installing them manually.
+
+### Bootloader repair (`astra-boot-repair`)
+
+From an Astra OS live session with the installed disk attached:
+
+```sh
+sudo astra-boot-repair --disk /dev/sdX        # auto-detects the Astra root
+sudo astra-boot-repair --root /dev/sdX2       # explicit root partition
+```
+
+It mounts the installed root and ESP (from the installed fstab), runs the
+installed system's own `grub-install`/`update-grub`, restores the signed
+Debian shim/GRUB chain when appropriate, recreates a missing NVRAM entry and
+removable fallback loader, preserves existing Microsoft/other-OS fallback
+files, and verifies grub.cfg/kernel/initramfs/EFI files before reporting
+`ASTRA-BOOT-REPAIR: PASS`. The live ISO includes an automated `boot-repair`
+action used by CI to recover missing grub.cfg, invalid root UUID, broken
+initramfs reference, missing EFI loaders and incomplete bootloader installs.
 
 Bootloader recovery notes:
 
@@ -232,11 +281,18 @@ Bootloader recovery notes:
 - Firmware settings and NVRAM contents are computer-specific; moving a disk
   between machines relies on the fallback loader path.
 
-The installer does not configure Secure Boot keys. On amd64, unsigned GRUB EFI
-binaries are installed; if firmware enforces Secure Boot, disable it or see
-[SECURE-BOOT.md](SECURE-BOOT.md). BIOS+UEFI dual-firmware installations on a
-single amd64 disk are not performed: boot the installer in the firmware mode
-you intend to use.
+The installer does not manage Secure Boot keys itself; it uses Debian's
+upstream signed chain. On amd64 UEFI installs where the signed packages are
+present (and no other OS's `/EFI/debian/grub.cfg` needs preserving), the
+installer installs the Microsoft-signed shim and Debian-signed GRUB under
+`EFI/astra` + `EFI/debian`, creates an NVRAM entry for the shim and installs a
+signed removable fallback loader when no other fallback exists. The signed
+installed system boots under Secure Boot enforcement (verified in QEMU with
+efivar `SecureBoot=1`). The **live ISO itself remains unsigned** and must be
+booted with Secure Boot disabled; arm64 Secure Boot is not yet implemented.
+See [SECURE-BOOT.md](SECURE-BOOT.md) for the exact status, limitations and
+recovery. BIOS+UEFI dual-firmware installations on a single amd64 disk are not
+performed: boot the installer in the firmware mode you intend to use.
 
 ### Safeguards
 
@@ -357,8 +413,9 @@ astra-ctl health               # read-only system health checks
 astra-ctl logs 200             # error-priority journal entries from this boot
 astra-ctl report               # full diagnostic report to stdout
 sudo astra-ctl report /var/log/astra-report.txt   # written with mode 0600
+sudo astra-ctl hwinfo /var/log/astra-hwinfo.txt   # hardware validation report
 sudo astra-ctl repair          # dpkg --configure -a, apt-get -f install, apt-get check
-astra-bench                    # reproducible resource and TUI measurements
+astra-bench                    # standardized resource/TUI/terminal measurements
 ```
 
 ## 7. Troubleshooting
@@ -381,7 +438,10 @@ astra-bench                    # reproducible resource and TUI measurements
   machine-readable `ASTRA-SELFTEST:` lines and a final PASS/FAIL.
 - **Security model and hardening**: see [SECURITY.md](SECURITY.md).
 - **Hardware compatibility evidence and limits**: see
-  [HARDWARE.md](HARDWARE.md). **Secure Boot status**: see
-  [SECURE-BOOT.md](SECURE-BOOT.md).
+  [HARDWARE.md](HARDWARE.md); physical test checklists and report collection
+  (`astra-ctl hwinfo`) are in [HARDWARE-TESTING.md](HARDWARE-TESTING.md).
+  **Secure Boot status**: see [SECURE-BOOT.md](SECURE-BOOT.md).
 - **Performance measurements and methodology**: see
   [PERFORMANCE.md](PERFORMANCE.md).
+- **Release artifacts and candidate procedure**: see
+  [RELEASING.md](RELEASING.md).

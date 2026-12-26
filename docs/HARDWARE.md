@@ -8,10 +8,11 @@ Nothing on physical hardware has been validated yet.
 
 | Platform / firmware | Status | Evidence |
 |---|---|---|
-| amd64, BIOS (SeaBIOS) | Verified in QEMU | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, NetworkManager checks, benchmark |
-| amd64, UEFI (OVMF, Secure Boot off) | Verified in QEMU | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, dual-boot with a real second Debian OS, network checks, benchmark |
-| arm64, UEFI (`qemu-system-aarch64 -machine virt -cpu cortex-a57`, AAVMF non-Secure-Boot) | Verified in QEMU | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, portable USB install/boot, benchmark (QEMU tests use `-nic none` for arm64; network configuration is not exercised there) |
-| amd64 physical PCs | **Not verified** | No physical-hardware test has been run or recorded |
+| amd64, BIOS (SeaBIOS) | Verified in QEMU | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, NetworkManager checks, bootloader recovery scenarios, standardized benchmarks |
+| amd64, UEFI (OVMF, Secure Boot off) | Verified in QEMU | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, real Debian OS dual-boot, Windows-like/BitLocker-style fixture preservation, LVM PV/VG/LV detection/preservation, bootloader recovery scenarios, network checks, benchmark |
+| amd64, UEFI Secure Boot (OVMF secboot + Microsoft-keyed NVRAM) | Verified in QEMU | Installed-system signed shim/GRUB/kernel chain boots with `SecureBoot=1`, full installed validation, signed kernel package reinstall/GRUB update and subsequent Secure Boot boot; portable USB fallback boot under Secure Boot; corrupted-fallback negative test. **Live ISO remains unsigned** |
+| arm64, UEFI (`qemu-system-aarch64 -machine virt -cpu cortex-a57`, AAVMF non-Secure-Boot) | Verified in QEMU | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, portable USB install/boot, benchmark (QEMU tests use `-nic none`; network not exercised; Secure Boot not implemented) |
+| amd64 physical PCs | **Not verified** | Use the physical-validation kit in [HARDWARE-TESTING.md](HARDWARE-TESTING.md); no physical results recorded yet |
 | arm64 physical boards | **Not verified** | No board-specific firmware, device tree or peripheral testing has been run |
 
 ### Expected but unverified
@@ -44,8 +45,23 @@ Nothing on physical hardware has been validated yet.
   ESP and format it.
 - **arm64**: UEFI boot only. The installer refuses to run in BIOS/legacy mode
   on arm64. Free-space installs require a GPT disk with an existing ESP.
-- **Secure Boot**: not supported or tested. All QEMU runs use firmware with
-  Secure Boot disabled; see [SECURE-BOOT.md](SECURE-BOOT.md).
+- **Secure Boot**: amd64 installed/portable systems use Debian's signed
+  shim/GRUB chain and boot under Secure Boot in QEMU. The **live ISO is
+  unsigned** and requires Secure Boot disabled. arm64 Secure Boot is not yet
+  implemented/verified. See [SECURE-BOOT.md](SECURE-BOOT.md).
+- **Windows/BitLocker**: a Windows-like GPT fixture (placeholder EFI files,
+  MSR, simulated Windows volume, BitLocker-style raw partition) verified
+  preservation only. Real Windows boot, real NTFS/BCD and real BitLocker
+  volumes were not tested; keep recovery keys backed up before firmware/boot
+  changes. See [USER-GUIDE.md](USER-GUIDE.md).
+- **LVM/LUKS/RAID**: the installer detects LVM physical volumes, LUKS and
+  Linux RAID member partitions and preserves them in free-space installs; it
+  does not activate, mount or decrypt them and does not include lvm2/
+  cryptsetup tools by default. Only an LVM PV/VG/LV fixture preservation was
+  tested in QEMU; LUKS/RAID detection is static/logged behavior, not
+  end-to-end activation.
+- **Physical hardware validation**: use [HARDWARE-TESTING.md](HARDWARE-TESTING.md)
+  and `sudo astra-ctl hwinfo`; no physical results exist yet.
 - **Portable USB**: UEFI installs write both an NVRAM boot entry and the
   removable fallback loader on the USB disk's ESP. Only the USB disk is
   modified; attached internal disks are verified unchanged by the portable

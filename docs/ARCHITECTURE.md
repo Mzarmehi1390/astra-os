@@ -14,7 +14,7 @@ branding/defaults, installer orchestration and test tooling).
 | Boot and firmware | `lb config --bootloaders`, packages, installer `grub-install` | BIOS/UEFI ISO boot; installed GRUB for `i386-pc`, `x86_64-efi` or `arm64-efi` |
 | Package configuration | `live-build/config/package-lists`, `live-build/packages/<arch>.list`, preseed | Explicit, minimal package set; no X11/Wayland; noninteractive build |
 | Astra packages | `packages/astra-*` | Real `.deb` packages built by `scripts/build-packages.sh` |
-| System utilities | `astra-base-files/rootfs/usr/bin` | `astra-ctl` (info/health/logs/report/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test` |
+| System utilities | `astra-base-files/rootfs/usr/bin` | `astra-ctl` (info/health/logs/report/hwinfo/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
 | System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, HTTPS APT sources, systemd presets, journald/sysctl/GRUB defaults, sudoers policy |
 | Control Center | `astra-tui/` (Rust) | Text UI, system data collection, background jobs with stdin support, embedded PTY terminal, full-screen shell hand-off |
 | Installer | `packages/astra-installer` | Text UI and orchestration of parted/mkfs/rsync/chroot/grub with space validation, recovery logging and verification |
@@ -206,6 +206,23 @@ filesystems, partitioning, bootloading or copying itself:
   (with `os-prober`), a UEFI fallback loader at `/EFI/BOOT/BOOTX64.EFI`
   (amd64) or `BOOTAA64.EFI` (arm64) for whole-disk installs or when no
   existing fallback exists, and the `/etc/astra/first-boot` marker.
+- Secure Boot chain (amd64): when signed packages are present and no other
+  OS's `/EFI/debian/grub.cfg` exists, the installer installs Debian's
+  Microsoft-signed `shimx64.efi` and Debian-signed `grubx64.efi` under
+  `EFI/astra` and `EFI/debian`, writes an early config at
+  `/EFI/debian/grub.cfg` (search root by UUID), installs a signed removable
+  fallback loader when no other fallback exists, and creates an NVRAM entry
+  pointing at the signed shim. Existing `/EFI/debian/grub.cfg` from another OS
+  is preserved by falling back to the unsigned `EFI/astra` chain.
+- Storage detection: reports LVM physical volumes, LUKS and Linux RAID member
+  partitions on the selected disk in interactive summaries and installer logs;
+  free-space installs preserve them byte-for-byte and never format/activate
+  logical volumes; the disk picker only lists whole disks, never LVs.
+- Boot repair: `astra-boot-repair --disk DEV` (live ISO) mounts the installed
+  Astra root and ESP, binds virtual filesystems, runs the target's
+  `grub-install`/`update-grub`, restores the signed chain when appropriate,
+  preserves existing Microsoft/other-OS fallback files, and verifies
+  grub.cfg/kernel/initramfs/EFI loaders.
 - Recovery: `EXIT`/`ERR`/`INT`/`TERM` traps unmount recursively (with lazy
   fallback), retain the installer log on the target when possible and print
   recovery guidance; failure never claims success.
@@ -231,15 +248,23 @@ Dedicated harnesses under `tests/qemu/` cover: live boot/selftest
 (`live-boot.sh`), persistence (`persistence.sh`), whole-disk/free-space
 installation with full installed-system validation (`install.sh` +
 `installed-login.py`), portable USB installation/boot with host-disk SHA-256
-guards and fresh UEFI NVRAM (`portable.sh`), NetworkManager DHCP/DNS/static/
-restart/networkd checks (`network.sh` and installed checks), real existing-OS
-dual-boot validation (`dualboot.sh` + `scripts/build-dualboot-os.sh`), and
-benchmarks (`benchmark.sh`). Installed-system validation exercises
-`astra-ctl health/logs/report/repair`, `astra-bench`, `astra-persistence`,
-`astra-firstboot` (unattended and serial-driven interactive whiptail), the
-embedded PTY terminal (commands, job control, resize, exit, F10 cleanup) and
-the full-screen Bash hand-off, including invalid-input and permission/error
-paths.
+guards and fresh UEFI NVRAM (`portable.sh`, optional `SECUREBOOT=1`),
+NetworkManager DHCP/DNS/static/restart/networkd checks (`network.sh` and
+installed checks), real existing-OS dual-boot validation (`dualboot.sh` +
+`scripts/build-dualboot-os.sh`), Windows-like/BitLocker-style partition and
+ESP preservation (`windows-dualboot.sh` + `scripts/build-windows-fixture.sh`),
+LVM PV/VG/LV detection and preservation (`lvm.sh` +
+`scripts/build-lvm-fixture.sh`), Secure Boot enforcement/fallback/kernel
+reinstall/negative boot (`secureboot.sh`), boot-failure simulation and repair
+(`recovery.sh`), and benchmarks (`benchmark.sh`). Installed-system validation
+exercises `astra-ctl health/logs/report/repair/hwinfo`, `astra-bench`,
+`astra-persistence`, `astra-firstboot` (unattended and serial-driven
+interactive whiptail), the embedded PTY terminal (commands, job control,
+resize, exit, F10 cleanup, foreground-job close/reap unit test) and the
+full-screen Bash hand-off, including invalid-input and permission/error paths.
+`tests/security-audit.sh` statically verifies security defaults, and
+`scripts/verify-release-artifacts.sh` validates release checksums/buildinfo in
+CI before any tag-triggered publication.
 
 ## System utilities, first boot and diagnostics
 
@@ -253,13 +278,19 @@ paths.
 - `astra-persistence status|verify|create` inspects persistence-labelled
   devices/mounts, verifies the live `/ union` configuration and can format an
   unmounted device as ext4 label `persistence` with `persistence.conf`.
-- `astra-ctl` provides `info`, `health`, `logs`, `report`, `repair`, `mode`,
-  `version`, `selftest` and `bench`; `astra-bench` measures real memory, idle
-  CPU, boot uptime, process/service counts, package/storage footprint, TUI
-  startup/headless render time and embedded PTY terminal startup/round-trip
-  time for reproducible performance records. `astra-network-test` verifies
-  the NetworkManager DHCP/DNS/route/static/restore/restart path and absence of
-  duplicate networkd units.
+- `astra-ctl` provides `info`, `health`, `logs`, `report`, `hwinfo`, `repair`,
+  `mode`, `version`, `selftest` and `bench`; `astra-ctl hwinfo [file]`
+  collects CPU, firmware/SecureBoot state, DMI, PCI, USB, storage, network/Wi-Fi
+  driver data, firmware messages, failed units and modules for the physical
+  hardware validation kit (`docs/HARDWARE-TESTING.md`). `astra-bench` measures
+  real memory, standardized idle CPU (1 s warm-up + 5 x 1 s samples with
+  median/min/max), boot time from `systemd-analyze` when complete, process/
+  service counts, package/storage footprint, active memory during a headless
+  TUI render, TUI startup/headless render time and embedded PTY terminal
+  startup/round-trip time. `astra-network-test` verifies the NetworkManager
+  DHCP/DNS/route/static/restore/restart path and absence of duplicate networkd
+  units. `astra-boot-repair` restores GRUB configuration/loaders using the
+  installed system's own tools.
 - Installed-system validation in `installed-login.py` drives the serial
   console through selftest, first boot (unattended and interactive whiptail),
   `astra-ctl` end-to-end commands with error/permission/invalid-input cases,

@@ -106,7 +106,7 @@ for _ in $(seq 1 40); do [ -b "${LOOP}p1" ] && break; sleep 0.5; done
 MNT="$(mktemp -d "$WORK/esp.XXXXXX")"
 $SUDO mount "${LOOP}p1" "$MNT" || die "cannot mount ESP for negative test"
 if [ -f "$MNT/EFI/BOOT/BOOTX64.EFI" ]; then
-  printf 'not a valid signed EFI application\n' > "$MNT/EFI/BOOT/BOOTX64.EFI"
+  printf 'not a valid signed EFI application\n' | $SUDO tee "$MNT/EFI/BOOT/BOOTX64.EFI" >/dev/null
 else
   die "installed ESP has no EFI/BOOT/BOOTX64.EFI fallback loader"
 fi
