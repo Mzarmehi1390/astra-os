@@ -14,10 +14,12 @@ Boot menu entries:
 - **Astra OS Live** — normal live session.
 - **Astra OS Live (failsafe)** — verbose boot with debugging output.
 
-The live boot command line enables both the VGA console (`tty0`) and a serial
-console (`ttyS0`, 115200 baud), and includes the `persistence` option.
-`live-boot` uses a persistence volume when one exists and boots normally
-without one when it does not.
+The live boot command line enables both the VGA console (`tty0`) and serial
+consoles (`ttyS0`, 115200 baud; plus `ttyAMA0` on arm64 for PL011 UARTs such
+as QEMU `virt`), and includes the `persistence` option. `live-boot` uses a
+persistence volume when one exists and boots normally without one when it
+does not. Installed systems use the same console setup through
+`/etc/default/grub`.
 
 The live session logs in automatically on `tty1` as user `astra` and starts
 the Control Center. Other virtual terminals (`Ctrl+Alt+F2` …) give a normal
