@@ -9,6 +9,7 @@ verify persistent packages/users/files with PORTABLE_SETUP/PORTABLE_VERIFY.
 
 Usage: installed-login.py <transcript-file> -- <qemu command...>
 """
+import base64
 import os
 import sys
 
@@ -128,6 +129,11 @@ def run_installed_network_checks(child):
     print("installed-login: installed NetworkManager DHCP/DNS/route and networkd-disabled checks passed", flush=True)
 
 
+def write_remote_file(child, path, content):
+    encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    sh(child, f"printf '%s' '{encoded}' | base64 -d > {path}")
+
+
 def run_tool_tests(child):
     cache_sudo(child)
     sh(child, "astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
@@ -146,8 +152,14 @@ def run_tool_tests(child):
         fail("astra-ctl logs succeeded without journalctl in PATH")
     if sh_rc(child, "astra-ctl bogus-command >/dev/null 2>&1") != 2:
         fail("astra-ctl invalid command did not return exit code 2")
+    if sh_rc(child, "astra-ctl repair > /tmp/repair-denied.txt 2>&1") != 1:
+        fail("astra-ctl repair as a non-root user did not fail with permission error")
+    sh(child, "grep -q 'must run as root' /tmp/repair-denied.txt")
     if sh_rc(child, "astra-persistence bogus-command >/dev/null 2>&1") != 2:
         fail("astra-persistence invalid command did not return exit code 2")
+    if sh_rc(child, "astra-persistence create /nonexistent --yes > /tmp/persist-denied.txt 2>&1") != 1:
+        fail("astra-persistence create as a non-root user did not fail")
+    sh(child, "grep -q 'must run as root' /tmp/persist-denied.txt")
     sh(child, "astra-persistence status | grep -q 'Mode: installed'")
     if sh_rc(child, "astra-persistence verify > /tmp/persist-verify.txt 2>&1") != 1:
         fail("astra-persistence verify should fail cleanly on an installed system")
@@ -155,12 +167,50 @@ def run_tool_tests(child):
     sh(child, "astra-bench --help | grep -q 'astra-bench'")
     if sh_rc(child, "astra-firstboot --bogus >/dev/null 2>&1") != 2:
         fail("astra-firstboot invalid option did not return exit code 2")
+
+    # Simulate a package whose configuration was interrupted: the first
+    # postinst fails, leaving dpkg in a half-configured state. astra-ctl repair
+    # must fix it via dpkg --configure -a / apt-get -f install / apt-get check.
+    sh(child, "mkdir -p /tmp/astra-repair-pkg/DEBIAN")
+    write_remote_file(
+        child,
+        "/tmp/astra-repair-pkg/DEBIAN/control",
+        "Package: astra-repair-test\n"
+        "Version: 1.0\n"
+        "Architecture: all\n"
+        "Maintainer: Astra Test <test@example.invalid>\n"
+        "Description: Repair workflow probe\n",
+    )
+    write_remote_file(
+        child,
+        "/tmp/astra-repair-pkg/DEBIAN/postinst",
+        "#!/bin/sh\n"
+        "set -e\n"
+        "if [ ! -f /tmp/astra-repair-retry-marker ]; then\n"
+        "  touch /tmp/astra-repair-retry-marker\n"
+        "  echo 'simulated interrupted package configuration' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+    )
+    sh(child, "chmod 0755 /tmp/astra-repair-pkg/DEBIAN/postinst")
+    sh(child, "dpkg-deb --build /tmp/astra-repair-pkg /tmp/astra-repair-test.deb")
+    if sh_rc(child, "sudo -n dpkg -i /tmp/astra-repair-test.deb > /tmp/repair-install.txt 2>&1") == 0:
+        fail("deliberately failing package postinst unexpectedly succeeded")
+    sh(child, "dpkg-query -W -f='${Status}' astra-repair-test | grep -q 'half-configured'")
+    sh(child, "dpkg --audit | grep -q 'astra-repair-test'")
+    print("installed-login: simulated interrupted package configuration (half-configured)", flush=True)
+
     send_line(child, "sudo -n astra-ctl repair")
     child.expect(r"ASTRA-REPAIR: PASS", timeout=max(step_timeout, 300))
     expect_prompt(child, timeout=step_timeout)
+    sh(child, "dpkg-query -W -f='${Status}' astra-repair-test | grep -q 'install ok installed'")
+    sh(child, "test -f /tmp/astra-repair-retry-marker")
+    sh(child, "sudo -n dpkg -r astra-repair-test")
     sh(child, "sudo -n sh -c 'test -d /var/lib/dpkg'")
-    sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt")
-    print("installed-login: astra-ctl health/logs/report/repair, persistence and invalid-input checks passed", flush=True)
+    sh(child, "rm -rf /tmp/astra-repair-pkg /tmp/astra-repair-test.deb /tmp/astra-repair-install.txt /tmp/astra-repair-retry-marker")
+    sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt")
+    print("installed-login: astra-ctl health/logs/report/repair, interrupted-package recovery, permissions, persistence and invalid-input checks passed", flush=True)
 
 
 def run_interactive_firstboot(child):
@@ -309,7 +359,7 @@ def main():
                 run_installed_network_checks(child)
 
             if expect_other_os_grub:
-                sh(child, "grep -qE 'Debian GNU/Linux' /boot/grub/grub.cfg")
+                sh(child, "sudo -n grep -qE 'Debian GNU/Linux' /boot/grub/grub.cfg")
                 print("installed-login: GRUB menu contains the existing Debian OS entry via os-prober", flush=True)
 
             # First-boot marker is created by the installer; validate the

@@ -108,11 +108,11 @@ cmd_health() {
     fail "low available memory: $(human_mib "$avail")"
   fi
 
-  if tmp="$(mktemp /run/astra-health.XXXXXX 2>/dev/null)"; then
+  if tmp="$(mktemp "${TMPDIR:-/tmp}/astra-health.XXXXXX" 2>/dev/null)"; then
     rm -f "$tmp"
     ok "temporary filesystem is writable"
   else
-    fail "cannot write to /run"
+    fail "cannot create temporary files"
   fi
 
   local root_pct

@@ -73,7 +73,7 @@ HOST_B="$WORK/host-b.img"
 make_host_disk "$HOST_A" single HOSTDATA
 make_host_disk "$HOST_B" dual HOSTDATA
 HOST_A_HASH="$(file_hash "$HOST_A")"
-HOST_B_HASH="$(file_hash "$HOST_B")"
+cp --sparse=always "$HOST_A" "$WORK/host-a.before"
 log "Prepared USB target (8G) and two internal host disk layouts (hashes recorded)"
 
 # Phase 1: live ISO boots with USB target + host disk A, installs to USB via
@@ -104,7 +104,16 @@ fi
 log "Guest reported: $(grep -a 'ASTRA-USB-INSTALL-TEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
 wait_or_kill "$PID" 120
 PID=""
-[ "$(file_hash "$HOST_A")" = "$HOST_A_HASH" ] || die "internal host disk A was modified during installation"
+verify_host_unchanged() {
+  local host="$1" before_snapshot="$2" expected="$3" stage="$4"
+  if [ "$(file_hash "$host")" = "$expected" ]; then
+    return 0
+  fi
+  log "Host disk $(basename "$host") changed during '$stage'; diagnosing differences"
+  cmp -l "$before_snapshot" "$host" 2>/dev/null | head -n 12 >&2 || true
+  die "host disk $(basename "$host") was modified during $stage"
+}
+verify_host_unchanged "$HOST_A" "$WORK/host-a.before" "$HOST_A_HASH" "installation"
 log "Installation did not modify the internal host disk (sha256 unchanged)"
 
 # Host-side sanity check of the USB partition layout (ESP + ext4 root).
@@ -116,13 +125,15 @@ log "USB image contains GPT ESP (fat32, esp flag) and ext4 root partition"
 # Phase 2/3: boot the installed USB disk with fresh NVRAM every time (so the
 # removable fallback loader is exercised), no CD, host disk attached.
 run_installed_round() {
-  local tag="$1" host="$2" mode="$3" vars="$WORK/vars-${1}.fd" before after
+  local tag="$1" host="$2" mode="$3" vars="$WORK/vars-${1}.fd" before after snapshot
   cp "$UEFI_VARS_TEMPLATE_SAVED" "$vars"
   UEFI_VARS_WORK="$vars"
   build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
   add_disk_args "$host" raw host0 QEMU
   add_usb_disk_args "$USB" raw usb0 QEMU
   before="$(file_hash "$host")"
+  snapshot="$WORK/$(basename "$host").before-${tag}"
+  cp --sparse=always "$host" "$snapshot"
   log "Booting installed portable USB ($tag) with fresh UEFI NVRAM and host disk $(basename "$host")"
   if [ "$mode" = "setup" ]; then
     if ! PORTABLE_SETUP=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
@@ -144,7 +155,7 @@ run_installed_round() {
     fi
   fi
   after="$(file_hash "$host")"
-  [ "$before" = "$after" ] || die "host disk $(basename "$host") was modified during portable boot '$tag'"
+  verify_host_unchanged "$host" "$snapshot" "$before" "portable boot '$tag'"
   log "Portable stage '$tag': host disk unchanged (sha256 verified)"
 }
 
