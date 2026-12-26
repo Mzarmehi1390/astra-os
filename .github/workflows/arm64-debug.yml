@@ -1,4 +1,4 @@
-name: ARM64 QEMU debug (reuse built ISO)
+name: ARM64 QEMU debug (inspect existing ISO)
 
 on:
   push:
@@ -10,10 +10,10 @@ permissions:
   actions: read
 
 jobs:
-  arm64-debug:
-    name: Reuse arm64 ISO and test UEFI boot
+  arm64-inspect:
+    name: Inspect arm64 ISO and UEFI firmware files
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Download existing arm64 ISO artifact
@@ -25,24 +25,41 @@ jobs:
           mkdir -p dist
           gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" -n astra-os-arm64 -D dist
           ls -lh dist
-      - name: Install QEMU tools
+          cat dist/*.buildinfo
+      - name: Install inspection tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso python3-pexpect
-      - name: Inspect firmware and ISO
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso mtools file
+      - name: Inspect firmware files
         run: |
-          echo "--- firmware files ---"
-          ls -l /usr/share/AAVMF /usr/share/edk2/aarch64 /usr/share/qemu-efi-aarch64 2>/dev/null || true
+          for d in /usr/share/AAVMF /usr/share/edk2/aarch64 /usr/share/qemu-efi-aarch64; do
+            if [ -d "$d" ]; then echo "=== $d ==="; ls -la "$d"; fi
+          done
+          echo "=== el torito report ==="
+          ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
+          xorriso -indev "$ISO" -report_el_torito plain 2>&1 | sed -n '1,60p' || true
+          echo "=== system area report ==="
+          xorriso -indev "$ISO" -report_system_area plain 2>&1 | sed -n '1,40p' || true
+      - name: Extract and inspect arm64 ISO boot files
+        run: |
           ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
           rm -rf /tmp/armiso && mkdir -p /tmp/armiso
           xorriso -indev "$ISO" -osirrox on -extract /boot /tmp/armiso/boot >/dev/null 2>&1 || true
-          echo "--- ISO /boot files ---"
-          find /tmp/armiso/boot -maxdepth 2 -type f | sort | head -n 40 || true
-          file /tmp/armiso/boot/grub/*.efi 2>/dev/null || true
+          xorriso -indev "$ISO" -osirrox on -extract /live /tmp/armiso/live >/tmp/xx 2>&1 || true
+          echo "=== ISO boot tree ==="
+          find /tmp/armiso/boot -maxdepth 3 -type f | sort | head -n 60 || true
+          echo "=== file types ==="
+          file /tmp/armiso/boot/grub/* 2>/dev/null | head -n 30 || true
+          echo "=== grub config.cfg ==="
+          sed -n '1,80p' /tmp/armiso/boot/grub/config.cfg 2>/dev/null || true
+          echo "=== efi.img FAT contents ==="
           if [ -f /tmp/armiso/boot/grub/efi.img ]; then
-            echo "--- efi.img identified ---"
-            file /tmp/armiso/boot/grub/efi.img
+            mdir -i /tmp/armiso/boot/grub/efi.img -/ ::/ 2>&1 | head -n 40 || true
+            mdir -i /tmp/armiso/boot/grub/efi.img -/ ::/EFI 2>&1 | head -n 20 || true
+            mdir -i /tmp/armiso/boot/grub/efi.img -/ ::/EFI/BOOT 2>&1 | head -n 20 || true
+          else
+            echo "no efi.img found under /boot/grub"
+            find /tmp/armiso -iname '*.efi' -o -iname 'efi.img' | head -n 20
           fi
-      - name: Live ISO boot + in-guest selftest (UEFI)
-        timeout-minutes: 25
-        run: bash tests/qemu/live-boot.sh arm64 uefi
+          echo "=== grub arm64 modules ==="
+          find /tmp/armiso/boot/grub -maxdepth 1 -type d | sort || true
