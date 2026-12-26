@@ -194,11 +194,11 @@ def run_tool_tests(child):
         "exit 0\n",
     )
     sh(child, "chmod 0755 /tmp/astra-repair-pkg/DEBIAN/postinst")
-    sh(child, "dpkg-deb --build /tmp/astra-repair-pkg /tmp/astra-repair-test.deb")
+    sh(child, "dpkg-deb --root-owner-group --build /tmp/astra-repair-pkg /tmp/astra-repair-test.deb")
     if sh_rc(child, "sudo -n dpkg -i /tmp/astra-repair-test.deb > /tmp/repair-install.txt 2>&1") == 0:
         fail("deliberately failing package postinst unexpectedly succeeded")
     sh(child, "dpkg-query -W -f='${Status}' astra-repair-test | grep -q 'half-configured'")
-    sh(child, "dpkg --audit | grep -q 'astra-repair-test'")
+    sh(child, "sudo -n dpkg --audit | grep -q 'astra-repair-test'")
     print("installed-login: simulated interrupted package configuration (half-configured)", flush=True)
 
     send_line(child, "sudo -n astra-ctl repair")
@@ -208,6 +208,7 @@ def run_tool_tests(child):
     sh(child, "test -f /tmp/astra-repair-retry-marker")
     sh(child, "sudo -n dpkg -r astra-repair-test")
     sh(child, "sudo -n sh -c 'test -d /var/lib/dpkg'")
+    sh(child, "astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
     sh(child, "rm -rf /tmp/astra-repair-pkg /tmp/astra-repair-test.deb /tmp/astra-repair-install.txt /tmp/astra-repair-retry-marker")
     sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt")
     print("installed-login: astra-ctl health/logs/report/repair, interrupted-package recovery, permissions, persistence and invalid-input checks passed", flush=True)

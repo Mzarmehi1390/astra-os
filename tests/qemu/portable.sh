@@ -19,18 +19,14 @@ case "$ARCH" in amd64|arm64) ;; *) die "usage: portable.sh <amd64|arm64>" ;; esa
 FIRMWARE="uefi"
 QEMU_ARCH="$ARCH"
 ISO="$(find_iso "$ARCH")"
-require_tools xorriso parted mkfs.ext4 qemu-img python3 sha256sum \
+require_tools xorriso parted python3 sha256sum \
   "qemu-system-$([ "$ARCH" = amd64 ] && echo x86_64 || echo aarch64)"
 python3 -c 'import pexpect' 2>/dev/null || die "python3-pexpect is required"
 
 WORK="$(mktemp -d)"
 PID=""
-LOOP=""
-SUDO=""
-[ "$(id -u)" -ne 0 ] && SUDO="sudo"
 cleanup() {
   [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
-  [ -n "$LOOP" ] && $SUDO losetup -d "$LOOP" 2>/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -38,30 +34,25 @@ trap cleanup EXIT
 detect_firmware "$ARCH" || die "UEFI firmware not found for $ARCH"
 UEFI_VARS_TEMPLATE_SAVED="$UEFI_VARS_TEMPLATE"
 
+# Create a simulated internal host disk with a real GPT partition layout
+# (different layouts for host A and host B) and deterministic marker data in
+# the partitions. Partitions intentionally carry no filesystem signature so
+# host-side probing (os-prober, live-boot, desktop automounters) cannot alter
+# filesystem metadata; the full-image SHA-256 must stay byte-identical.
 make_host_disk() {
-  local img="$1" layout="$2" label="$3" loop i
+  local img="$1" layout="$2" label="$3"
   truncate -s 3G "$img"
   parted -s "$img" mklabel gpt
   if [ "$layout" = "single" ]; then
     parted -s "$img" mkpart hostdata ext4 1MiB 100%
+    printf 'ASTRA-HOST-%s-PART1\n' "$label" | dd of="$img" bs=1 seek=$((1048576 + 65536)) conv=notrunc status=none
   else
     parted -s "$img" mkpart hostdata1 ext4 1MiB 1025MiB
     parted -s "$img" mkpart hostdata2 ext4 1025MiB 100%
+    printf 'ASTRA-HOST-%s-PART1\n' "$label" | dd of="$img" bs=1 seek=$((1048576 + 65536)) conv=notrunc status=none
+    printf 'ASTRA-HOST-%s-PART2\n' "$label" | dd of="$img" bs=1 seek=$((1074790400 + 65536)) conv=notrunc status=none
   fi
-  loop="$($SUDO losetup --find --show --partscan "$img")"
-  LOOP="$loop"
-  if [ "$layout" = "single" ]; then
-    for i in $(seq 1 30); do [ -b "${loop}p1" ] && break; sleep 0.5; done
-    [ -b "${loop}p1" ] || die "loop partition ${loop}p1 did not appear"
-    $SUDO mkfs.ext4 -F -q -L "$label" "${loop}p1" >/dev/null
-  else
-    for i in $(seq 1 30); do [ -b "${loop}p1" ] && [ -b "${loop}p2" ] && break; sleep 0.5; done
-    [ -b "${loop}p1" ] && [ -b "${loop}p2" ] || die "loop partitions for ${loop} did not appear"
-    $SUDO mkfs.ext4 -F -q -L "${label}1" "${loop}p1" >/dev/null
-    $SUDO mkfs.ext4 -F -q -L "${label}2" "${loop}p2" >/dev/null
-  fi
-  $SUDO losetup -d "$loop"
-  LOOP=""
+  sync "$img" 2>/dev/null || sync
 }
 
 file_hash() { sha256sum "$1" | awk '{print $1}'; }
