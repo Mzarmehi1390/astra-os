@@ -165,6 +165,8 @@ def run_tool_tests(child):
 
 def run_interactive_firstboot(child):
     cache_sudo(child)
+    # Serial consoles may report 0x0; give whiptail a deterministic 80x24.
+    sh(child, "stty rows 24 cols 80")
     sh(child, "sudo -n touch /etc/astra/first-boot")
     send_line(child, "sudo -n /usr/bin/astra-firstboot")
     child.expect("Astra OS first-boot setup", timeout=step_timeout)

@@ -16,6 +16,14 @@ if [ -z "${TERM:-}" ] || [ "$TERM" = "dumb" ]; then
   TERM=linux
   export TERM
 fi
+# Some serial consoles report a 0x0 window size; give newt a usable default
+# so dialogs are laid out correctly when launched over a serial line.
+if [ -t 0 ] && [ -t 1 ] && command -v stty >/dev/null 2>&1; then
+  read -r _fb_rows _fb_cols < <(stty size 2>/dev/null || echo "0 0")
+  if [ "${_fb_rows:-0}" -lt 10 ] || [ "${_fb_cols:-0}" -lt 40 ]; then
+    stty rows 24 cols 80 2>/dev/null || true
+  fi
+fi
 
 say() { printf '%s\n' "$*"; }
 err() { printf 'astra-firstboot: %s\n' "$*" >&2; }
