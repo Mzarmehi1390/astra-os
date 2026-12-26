@@ -100,11 +100,15 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
   diagnostic report, vacuum the journal to 32 MiB, trim mounted filesystems,
   reboot and power off. Destructive or disruptive actions ask for
   confirmation.
-- **Shell** — press `Enter` to hand the real console to a Bash login shell.
-  Job control, line editing, colour output and resizing work normally. Type
-  `exit` or press `Ctrl+D` to return to the Control Center. The Control Center
-  does not emulate a terminal; it temporarily leaves its alternate screen,
-  runs Bash with a real controlling terminal, and resumes afterwards.
+- **Shell** — press `Enter` to open the embedded Bash terminal inside the
+  Control Center. It runs a real `/bin/bash -l` on a pseudo-terminal: ANSI
+  colours and control sequences, line editing, signals, foreground/background
+  jobs, job control and terminal resizing all work. Type `exit` (or `Ctrl+D`)
+  to return to the Shell screen; `F10` closes the session and returns to the
+  Control Center; `Shift+PgUp`/`Shift+PgDn` scroll terminal scrollback. Press
+  `h` to hand the whole real console to a Bash login shell instead (useful for
+  full-screen terminal applications); type `exit` to return. The Control
+  Center restores the display and resumes afterwards.
 
 ### Privileges
 
@@ -113,10 +117,11 @@ System-changing actions require root. The Control Center uses passwordless
 members of the `astra-tui` group. The installer adds the administrator to this
 group. The Shell module
 starts Bash as the account that launched the Control Center: when the TUI was
-started as root via `sudo`, Bash drops privileges back to that account with
-`initgroups`/`setgid`/`setuid`, so normal shell work is unprivileged; use
-`sudo` for admin commands there. Bash runs in its own foreground process
-group on the real terminal, so job control and signals behave normally.
+started as root via `sudo`, both the embedded terminal and the full-screen Bash
+hand-off drop privileges back to that account (`setpriv`/`initgroups`), so
+normal shell work is unprivileged; use `sudo` for admin commands there. Bash
+runs on a real pseudo-terminal or foreground process group, so job control and
+signals behave normally.
 
 Passwords entered in the Control Center or first-boot wizard are passed to
 `chpasswd` over stdin, not on the command line. The installer locks direct
@@ -180,10 +185,58 @@ Select a USB disk for `wipe` mode to create a self-contained portable Astra OS
 on that disk (or use `free` mode to preserve existing partitions on it). The
 disk's transport (`usb`, `sata`, `nvme`, …) is shown before installation. Only
 the selected disk is modified; the host computer's disks are untouched. On
-UEFI systems the removable fallback loader and BIOS boot code make the disk
-bootable on other computers, while an NVRAM entry is added on the current
-computer. A portable USB install keeps installed packages, files, settings and
-accounts across reboots like an internal installation.
+UEFI systems the removable fallback loader (`/EFI/BOOT/BOOTX64.EFI` on amd64,
+`/EFI/BOOT/BOOTAA64.EFI` on arm64) and BIOS boot code make the disk bootable
+on other computers, while an NVRAM entry is added on the current computer. A
+portable USB install behaves like an internal installation: packages, files,
+settings, users and groups persist across reboots.
+
+The QEMU portable test installs Astra onto a USB mass-storage image from the
+live ISO with an unrelated internal disk attached, then boots the USB disk
+with fresh UEFI NVRAM (forcing the removable fallback loader) on two different
+simulated internal-disk layouts, verifying that staged packages, users, groups,
+config files and tokens persist and that the host disks' SHA-256 hashes never
+change. Limits: Secure Boot must be disabled; the target computer's firmware
+must honor the UEFI removable-media boot path, and this has only been verified
+with OVMF (amd64) and AAVMF (arm64) in QEMU, not physical hardware.
+
+### Dual-boot and bootloader recovery
+
+Free-space installs preserve every existing partition and, on UEFI systems,
+the existing EFI System Partition contents: existing EFI loaders and their
+fallback loader are left intact, while Astra adds its own loader under
+`EFI/astra` (plus a boot entry), and `update-grub` adds detected operating
+systems to the GRUB menu. This has been validated in QEMU against a real
+second Debian OS disk: existing partitions and EFI files stayed byte-identical,
+installed Astra's GRUB listed the Debian entry, both systems booted, and the
+existing OS still booted through its preserved fallback loader with fresh
+NVRAM. Only amd64 UEFI with a single Debian second OS has been tested so far;
+Windows, BitLocker, LVM/RAID and BIOS dual-boot with a real second OS are not
+validated.
+
+Bootloader recovery notes:
+
+- If the computer starts the other OS by default, use its firmware boot menu
+  (often `F12`/`Esc`/`F9`) to select **Astra OS** or the `EFI/astra` loader,
+  or select **Debian**/the other OS to return to it.
+- If the Astra NVRAM entry is missing or reordered, UEFI firmware can still
+  boot the removable fallback loader on whole-disk installs. For an existing
+  dual-boot system that keeps its own fallback loader, add an entry from a
+  live session with `efibootmgr` pointing at `\EFI\astra\grubx64.efi` on the
+  ESP, or boot the other OS and run its bootloader tool.
+- Astra's `update-grub` regenerates `/boot/grub/grub.cfg` on the Astra root;
+  the other OS's own EFI loader and boot configuration are not modified.
+- If GRUB configuration is damaged, boot the Astra live ISO, mount the Astra
+  root and ESP, chroot into it and re-run `update-grub` / `grub-install`; for
+  the other OS, use its own recovery media or firmware boot entry.
+- Firmware settings and NVRAM contents are computer-specific; moving a disk
+  between machines relies on the fallback loader path.
+
+The installer does not configure Secure Boot keys. On amd64, unsigned GRUB EFI
+binaries are installed; if firmware enforces Secure Boot, disable it or see
+[SECURE-BOOT.md](SECURE-BOOT.md). BIOS+UEFI dual-firmware installations on a
+single amd64 disk are not performed: boot the installer in the firmware mode
+you intend to use.
 
 ### Safeguards
 
@@ -206,12 +259,6 @@ accounts across reboots like an internal installation.
 - Installed systems get a fresh machine-id, a normal login prompt on `tty1`
   (no live autologin), locked root password login, a standard sudo setup, and
   the narrow `astra-tui` group rules.
-
-The installer does not configure Secure Boot keys. On amd64, GRUB EFI binaries
-are installed; if firmware enforces Secure Boot, disable it or enroll the
-installed GRUB through firmware setup. BIOS+UEFI dual-firmware installations
-on a single amd64 disk are not performed: boot the installer in the firmware
-mode you intend to use.
 
 ### Unattended installation (automation/repair)
 
@@ -261,7 +308,9 @@ persistence. Partitioning your USB drive is left to standard tools such as
 
 ## 5. Networking
 
-NetworkManager manages interfaces. Wired Ethernet uses DHCP automatically.
+NetworkManager owns networking; duplicate `systemd-networkd` service/socket
+units are disabled in the image, and `astra-loopback.service` brings up the
+loopback interface early. Wired Ethernet uses DHCP automatically.
 Wi-Fi is managed from the Network screen or with `nmcli`, for example:
 
 ```sh
@@ -276,6 +325,14 @@ optional gateway, applied through `nmcli` and brought up immediately) or with
 NetworkManager device details; `g` pings the default IPv4 gateway. VPN and
 other advanced NetworkManager features remain available through `nmcli` in the
 Shell module.
+
+The QEMU network test verifies, against an emulated `e1000` NIC on an amd64
+live system, that no `systemd-networkd` process/unit is active, loopback is up,
+DHCP supplies address `10.0.2.15/24`, gateway `10.0.2.2` and DNS `10.0.2.3`,
+a static IPv4 address can be applied through NetworkManager, DHCP can be
+restored, and NetworkManager recovers after a restart. Installed amd64 tests
+also verify the DHCP/DNS/route state and inactive networkd. Physical NICs and
+Wi-Fi are not yet hardware-validated.
 
 ## 6. Software management
 
@@ -323,5 +380,8 @@ astra-bench                    # reproducible resource and TUI measurements
 - **Self-test**: run `astra-selftest` (or `astra-ctl selftest`); it prints
   machine-readable `ASTRA-SELFTEST:` lines and a final PASS/FAIL.
 - **Security model and hardening**: see [SECURITY.md](SECURITY.md).
+- **Hardware compatibility evidence and limits**: see
+  [HARDWARE.md](HARDWARE.md). **Secure Boot status**: see
+  [SECURE-BOOT.md](SECURE-BOOT.md).
 - **Performance measurements and methodology**: see
   [PERFORMANCE.md](PERFORMANCE.md).

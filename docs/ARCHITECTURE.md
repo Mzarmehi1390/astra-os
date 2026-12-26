@@ -14,12 +14,12 @@ branding/defaults, installer orchestration and test tooling).
 | Boot and firmware | `lb config --bootloaders`, packages, installer `grub-install` | BIOS/UEFI ISO boot; installed GRUB for `i386-pc`, `x86_64-efi` or `arm64-efi` |
 | Package configuration | `live-build/config/package-lists`, `live-build/packages/<arch>.list`, preseed | Explicit, minimal package set; no X11/Wayland; noninteractive build |
 | Astra packages | `packages/astra-*` | Real `.deb` packages built by `scripts/build-packages.sh` |
-| System utilities | `astra-base-files/rootfs/usr/bin` | `astra-ctl` (info/health/logs/report/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot` |
+| System utilities | `astra-base-files/rootfs/usr/bin` | `astra-ctl` (info/health/logs/report/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test` |
 | System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, HTTPS APT sources, systemd presets, journald/sysctl/GRUB defaults, sudoers policy |
-| Control Center | `astra-tui/` (Rust) | Text UI, system data collection, background jobs with stdin support, shell hand-off |
+| Control Center | `astra-tui/` (Rust) | Text UI, system data collection, background jobs with stdin support, embedded PTY terminal, full-screen shell hand-off |
 | Installer | `packages/astra-installer` | Text UI and orchestration of parted/mkfs/rsync/chroot/grub with space validation, recovery logging and verification |
-| Build infrastructure | `scripts/`, `.github/workflows/` | Reproducible ISO/package builds, CI, QEMU verification and benchmarks |
-| Tests | `tests/` | Syntax, configuration, unit, installer helper, QEMU integration and benchmark suites |
+| Build infrastructure | `scripts/`, `.github/workflows/` | Reproducible ISO/package builds, CI, QEMU verification, dual-boot fixture builder and benchmarks |
+| Tests | `tests/` | Syntax, configuration, unit, installer helper, QEMU live/install/persistence/portable/network/dual-boot integration and benchmark suites |
 
 ## Build pipeline
 
@@ -50,7 +50,9 @@ branding/defaults, installer orchestration and test tooling).
    authoritative `/usr/lib/os-release` and `/etc/os-release` symlink, APT
    sources, locale/timezone/keyboard/hosts, GRUB defaults, service policy
    (disables periodic APT/man-db timers, NetworkManager-wait-online,
-   ModemManager, e2scrub; enables the autotest unit), cleans package
+   ModemManager, e2scrub, `systemd-networkd` service/socket/wait-online units
+   and removes their wants symlinks since NetworkManager owns networking;
+   enables `astra-loopback.service` and the autotest unit), cleans package
    lists/caches and asserts that Astra binaries and packages are present.
 5. **Binary hook (`9500-astra-branding.hook.binary`)** — secondary branding
    of the binary tree and provenance; it is safe to run from the binary tree
@@ -70,7 +72,12 @@ QEMU validation runs on x86_64 hosts. amd64 tests use KVM when available and
 otherwise fall back to TCG; arm64 tests run under TCG on QEMU `virt` with
 `-cpu cortex-a57` (current AAVMF firmware hangs during CPU init with
 `-cpu max`), AAVMF non-Secure-Boot firmware, virtio-blk disks, a virtio-scsi
-CD-ROM and no default NIC.
+CD-ROM and no default NIC (except amd64 network/installed tests, which use an
+explicit QEMU user-mode `e1000` NIC). Portable USB tests attach the target as
+USB mass storage through `qemu-xhci` + `usb-storage` and boot the installed
+disk with fresh UEFI NVRAM to force the removable fallback loader. The
+dual-boot test uses a real Debian OS disk image built inside a privileged
+`debian:trixie` container and boots both OSes with UEFI firmware.
 
 ## Live boot and persistence
 
@@ -112,16 +119,26 @@ it uses only 16 ANSI colours for Linux virtual-console compatibility.
   and reports the exit status. Privileged jobs are prefixed with `sudo -n --`
   when not already root.
 - `app.rs` — state machine: 9 modules, sub-views for package search, running
-  processes and user accounts, modal input/confirm/message/help/job modes,
-  validation, keybindings and action dispatch.
-- `ui.rs` — rendering, responsive 80×24 minimum layout, scrollable tables,
-  dialogs, loading/empty/error states, and `selftest_render()` which draws
-  every module on a Ratatui `TestBackend`.
-- `shell.rs` — suspends raw mode/alternate screen, starts `/bin/bash -l` in a
-  new process group made the terminal's foreground group (`setpgid` +
-  `tcsetpgrp`) so job control and signals work, and resumes the TUI when Bash
-  exits. If the TUI runs as root after a `sudo` launch, Bash drops privileges
-  to the invoking account with `initgroups`/`setgid`/`setuid`.
+  processes and user accounts, modal input/confirm/message/help/job/terminal
+  modes, validation, keybindings and action dispatch.
+- `ui.rs` — rendering with a responsive layout (minimum 64×20; sidebar width
+  24 at ≥100 columns, 22 at ≥80, 18 below; shared `main_content_size()` used
+  by both rendering and PTY sizing), scrollable tables, dialogs,
+  loading/empty/error states, and `selftest_render()` which draws every module
+  on a Ratatui `TestBackend`. Tests cover 60×15 too-small, 64×20 minimum,
+  80×24 and 120×40 wide layouts.
+- `terminal.rs` — embedded PTY terminal built on the mature `portable-pty`
+  0.9 crate (PTY spawn/read/write/resize/wait) and `vt100` 0.15 parser
+  (ANSI/control sequences, scrollback, alternate screen, application cursor),
+  rendered with a 16-colour mapping for Linux console compatibility; key input
+  is encoded to terminal byte sequences, resizing follows `main_content_size`,
+  and closing attempts graceful `exit`, then SIGHUP, then kill/wait. Spawned
+  as root with `SUDO_USER`, Bash drops privileges with `setpriv --init-groups`.
+- `shell.rs` — full-screen Bash hand-off: suspends raw mode/alternate screen,
+  starts `/bin/bash -l` in a new process group made the terminal's foreground
+  group (`setpgid` + `tcsetpgrp`) so job control and signals work, and resumes
+  the TUI when Bash exits. If the TUI runs as root after a `sudo` launch, Bash
+  drops privileges to the invoking account with `initgroups`/`setgid`/`setuid`.
 - `views.rs` — shared hardware text lines and maintenance/settings lists.
 
 No simulated data or placeholder controls exist: unavailable commands are
@@ -139,18 +156,27 @@ log view, health check, diagnostic report, journal vacuum, fstrim, power).
 
 ### Integrated terminal decision
 
-The Shell module hands the real controlling terminal to a real `/bin/bash -l`
-instead of embedding a terminal emulator inside the TUI. On serial consoles
-and SSH the controlling terminal is already a PTY, and on local consoles a
-virtual terminal; the shell therefore receives correct PTY/terminal resizing
-(`SIGWINCH`), signal handling, job control, line editing, colour and all
-terminal control sequences without a second emulation layer. Embedding would
-require an additional mature VT parser/emulator crate and duplicate input
-encoding/resize handling inside the TUI while still being less faithful for
-full-screen programs. The trade-off is that Bash occupies the screen until
-`exit`/Ctrl+D returns to the Control Center rather than sharing a split pane;
-this keeps the implementation small and reliable, and the user always has the
-native Linux console plus getty shells on other virtual terminals.
+The Shell module provides both an embedded PTY terminal (`Enter`) and the
+original full-screen Bash hand-off (`h`). The embedded terminal uses the
+mature `portable-pty` crate for real PTY creation/I/O/resize/signals and the
+mature `vt100` crate for terminal parsing and screen state rather than
+hand-writing a VT emulator. `vt100` 0.15.2 is pinned because 0.16 requires
+`unicode-width ^0.2.1`, conflicting with Ratatui 0.29's exact
+`unicode-width =0.2.0`; 0.15.2 uses `unicode-width ^0.1.10` so Cargo can
+resolve both.
+
+The embedded session runs real `/bin/bash -l` inside the main TUI pane with
+interactive input/output, ANSI colours mapped down to the 16-colour palette,
+scrollback (`Shift+PgUp`/`Shift+PgDn`), job control and resizing synchronized
+with the pane (`main_content_size`). `exit` ends the shell and returns to the
+Shell screen; `F10` closes the session with a graceful `exit`, then SIGHUP,
+then kill/wait and reap; dropping the session also terminates/reaps the child
+so no shell or zombie is left behind. The full-screen hand-off remains
+available for programs that need the entire console; it temporarily leaves the
+alternate screen, runs Bash on the real controlling terminal, and resumes the
+TUI on exit. This keeps both everyday embedded command work and full-screen
+console applications supported without replacing the TUI or adding a desktop
+terminal stack.
 
 ## Installer design
 
@@ -164,11 +190,14 @@ filesystems, partitioning, bootloading or copying itself:
   margin, minimum floors) checks.
 - Wipe: `wipefs`, `parted mklabel/mkpart/set`, `mkfs.vfat`, `mkfs.ext4`.
 - Free-space install: parse `parted` machine output for the largest free
-  region, add one partition, reuse an existing GPT ESP on UEFI, and run
+  region, add one partition, reuse an existing GPT ESP on UEFI, preserve all
+  existing ESP files and any existing fallback loader unchanged, and run
   `os-prober` to show detected operating systems before confirmation.
 - Copy: `rsync -aHAXx` of the running overlay root with explicit excludes for
   runtime directories, live mounts, the ephemeral live user home, machine-id
-  and the target ESP.
+  and the target ESP. In free-space mode the mounted existing ESP is left
+  untouched (no cleanup of its existing bootloader/OS files); wipe mode
+  formats the ESP and clears any live leftovers.
 - Target configuration: live user/sudo/autologin cleanup, hostname/hosts,
   fresh machine-id, fstab UUID entries, `adduser` + `chpasswd` + `usermod`,
   locked root password (`passwd -l root`), bind-mounted `/dev /proc /run` and
@@ -194,9 +223,23 @@ the live medium contains `/astra-autotest`. Production ISOs have no trigger
 file, so the script exits immediately. Test ISOs are created from production
 ISOs with `scripts/make-test-iso.sh` (xorriso adds the trigger and replays the
 boot image). Trigger actions: `selftest`, `install`, `install-free`,
-`persistence-create`, `persistence-write`, `persistence-check`, `benchmark`;
-each powers off after printing machine-readable markers. QEMU harnesses parse
-the markers.
+`usb-install`, `network-test`, `persistence-create`, `persistence-write`,
+`persistence-check`, `benchmark`; each powers off after printing
+machine-readable markers. QEMU harnesses parse the markers.
+
+Dedicated harnesses under `tests/qemu/` cover: live boot/selftest
+(`live-boot.sh`), persistence (`persistence.sh`), whole-disk/free-space
+installation with full installed-system validation (`install.sh` +
+`installed-login.py`), portable USB installation/boot with host-disk SHA-256
+guards and fresh UEFI NVRAM (`portable.sh`), NetworkManager DHCP/DNS/static/
+restart/networkd checks (`network.sh` and installed checks), real existing-OS
+dual-boot validation (`dualboot.sh` + `scripts/build-dualboot-os.sh`), and
+benchmarks (`benchmark.sh`). Installed-system validation exercises
+`astra-ctl health/logs/report/repair`, `astra-bench`, `astra-persistence`,
+`astra-firstboot` (unattended and serial-driven interactive whiptail), the
+embedded PTY terminal (commands, job control, resize, exit, F10 cleanup) and
+the full-screen Bash hand-off, including invalid-input and permission/error
+paths.
 
 ## System utilities, first boot and diagnostics
 
@@ -212,8 +255,16 @@ the markers.
   unmounted device as ext4 label `persistence` with `persistence.conf`.
 - `astra-ctl` provides `info`, `health`, `logs`, `report`, `repair`, `mode`,
   `version`, `selftest` and `bench`; `astra-bench` measures real memory, idle
-  CPU, boot uptime, process/service counts, package/storage footprint and TUI
-  startup/headless render time for reproducible performance records.
+  CPU, boot uptime, process/service counts, package/storage footprint, TUI
+  startup/headless render time and embedded PTY terminal startup/round-trip
+  time for reproducible performance records. `astra-network-test` verifies
+  the NetworkManager DHCP/DNS/route/static/restore/restart path and absence of
+  duplicate networkd units.
+- Installed-system validation in `installed-login.py` drives the serial
+  console through selftest, first boot (unattended and interactive whiptail),
+  `astra-ctl` end-to-end commands with error/permission/invalid-input cases,
+  `astra-persistence`, `astra-bench`, the embedded terminal and the Bash
+  hand-off.
 
 ## Architecture support policy
 
@@ -225,5 +276,7 @@ the markers.
   boot flows are outside the generic UEFI image. Verification is performed in
   QEMU with AAVMF/UEFI firmware.
 
-Compilation, ISO build, boot test and functional test are distinct levels of
-evidence and are tracked separately in [TESTING.md](TESTING.md).
+Compilation, ISO build, boot test, functional test and physical-hardware test
+are distinct levels of evidence and are tracked separately in
+[TESTING.md](TESTING.md), [HARDWARE.md](HARDWARE.md) and
+[SECURE-BOOT.md](SECURE-BOOT.md).

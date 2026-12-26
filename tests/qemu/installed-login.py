@@ -88,8 +88,8 @@ def portable_stage_setup(child):
     sh(child, "printf 'portable-data\\n' > /tmp/astra-portable-pkg/opt/astra-portable/marker")
     sh(child, "dpkg-deb --build /tmp/astra-portable-pkg /tmp/astra-portable-test.deb")
     sh(child, "sudo -n dpkg -i /tmp/astra-portable-test.deb", timeout=max(step_timeout, 120))
-    sh(child, "sudo -n useradd -m -s /bin/bash portableuser")
-    sh(child, "sudo -n groupadd portablegroup")
+    sh(child, "id portableuser >/dev/null 2>&1 || sudo -n useradd -m -s /bin/bash portableuser")
+    sh(child, "getent group portablegroup >/dev/null 2>&1 || sudo -n groupadd portablegroup")
     sh(child, "sudo -n usermod -aG portablegroup portableuser")
     sh(
         child,

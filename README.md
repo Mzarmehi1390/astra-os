@@ -1,9 +1,10 @@
 # Astra OS
 
 A lightweight, complete, text-only Linux distribution built on Debian Stable
-(Trixie), with a professional terminal control center, APT/DPKG package
-management, Debian Live persistence, and a text-mode installer for internal
-and removable disks.
+(Trixie), with a professional terminal control center (including an embedded
+PTY-backed Bash terminal), APT/DPKG package management, Debian Live
+persistence, a text-mode installer for internal, portable USB and dual-boot
+disks, and reproducible QEMU validation.
 
 Astra OS has **no desktop environment, no X11 and no Wayland**. It boots to a
 fast console: `systemd` manages the system, NetworkManager manages networking,
@@ -19,16 +20,16 @@ and from normal getty logins on `tty2` and above.
 | Kernel / init | Debian `linux-image` + `initramfs-tools` + `live-boot` |
 | Init / services | `systemd`, systemd presets, lean service policy |
 | Packages | `apt`, `dpkg`, Debian repositories (`main`, `contrib`, `non-free-firmware`) |
-| Networking | `network-manager`, `wpasupplicant`, `iproute2`; Wi-Fi controls via `nmcli` |
+| Networking | `network-manager`, `wpasupplicant`, `iproute2` (Wi-Fi controls via `nmcli`; duplicate `systemd-networkd` disabled; `astra-loopback.service` sets up loopback) |
 | Live boot | `live-boot`, `live-config`; 5-second boot menu; persistence volume support |
 | Storage | `parted`, `gdisk`, `e2fsprogs`, `dosfstools`, `mtools`, `rsync`, `lsblk` |
-| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64) |
-| Control Center | Rust + Ratatui + Crossterm (`astra-tui`) |
-| Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, dual-boot detection and verification |
-| Management CLI | `astra-ctl`, `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot` |
-| First boot & recovery | One-time `astra-firstboot` setup wizard; health checks, diagnostic reports, package repair, persistent logs and recovery guidance |
+| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); removable fallback loader for portable UEFI boot; existing-OS fallback preserved in free-space installs |
+| Control Center | Rust + Ratatui + Crossterm (`astra-tui`), with an embedded PTY-backed Bash terminal (`portable-pty` + `vt100`) and full-screen Bash hand-off |
+| Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, dual-boot detection, portable USB installation and verification |
+| Management CLI | `astra-ctl`, `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test` |
+| First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks, diagnostic reports, package repair, persistent logs and recovery guidance |
 | Packaging | Native `.deb` packages: `astra-base-files`, `astra-tui`, `astra-installer` |
-| Automation | GitHub Actions: unit tests, ShellCheck, ISO builds, QEMU boot/install tests |
+| Automation | GitHub Actions: unit tests, ShellCheck, ISO builds, QEMU live/install/persistence/portable-USB/network/dual-boot/benchmark tests |
 
 ## Repository layout
 
@@ -42,9 +43,10 @@ live-build/                      Debian Live configuration (packages, hooks, pre
 scripts/build-iso.sh             Reproducible ISO build entry point
 scripts/build-packages.sh        Builds all Astra .deb packages for one architecture
 scripts/build-tui.sh             Builds astra-tui natively or cross-compiled
+scripts/build-dualboot-os.sh     Builds a real existing-OS disk fixture for dual-boot tests
 scripts/make-test-iso.sh         Adds an automation trigger to a copy of an ISO
 tests/                           Syntax, config, unit, installer and QEMU test suites
-docs/                            User guide, architecture, testing and status
+docs/                            User guide, architecture, testing, hardware and Secure Boot status
 .github/workflows/ci.yml         CI build and test pipeline
 ```
 
@@ -66,8 +68,9 @@ docs/                            User guide, architecture, testing and status
    network status and health check) before starting the Control Center.
 
 See [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for persistence, installation
-modes, dual boot, keybindings and troubleshooting, plus
-[docs/SECURITY.md](docs/SECURITY.md) and
+modes, portable USB and dual-boot use, keybindings and troubleshooting, plus
+[docs/SECURITY.md](docs/SECURITY.md), [docs/HARDWARE.md](docs/HARDWARE.md),
+[docs/SECURE-BOOT.md](docs/SECURE-BOOT.md) and
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Building from source
@@ -98,11 +101,14 @@ bash tests/unit/test-installer.sh
 
 The status of each capability — compiled, built, boot-tested, installed and
 functionally tested — is recorded honestly in [docs/TESTING.md](docs/TESTING.md)
-and updated by CI runs. Measured resource usage and TUI responsiveness are
-recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
-The security model, hardening defaults and limitations are documented in
-[docs/SECURITY.md](docs/SECURITY.md). A component is not claimed as working
-unless a test or build produced evidence for it.
+and updated by CI runs. Measured resource usage and TUI/terminal responsiveness
+are recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+Hardware compatibility evidence levels are documented in
+[docs/HARDWARE.md](docs/HARDWARE.md); Secure Boot status (not implemented) in
+[docs/SECURE-BOOT.md](docs/SECURE-BOOT.md). The security model, hardening
+defaults and limitations are documented in [docs/SECURITY.md](docs/SECURITY.md).
+A component is not claimed as working unless a test or build produced evidence
+for it.
 
 ## License
 

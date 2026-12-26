@@ -161,7 +161,7 @@ build_qemu_args "$ARCH" "$FIRMWARE" "$SERIAL_OTHER" QEMU
 add_disk_args "$DISK" raw hd0 QEMU
 QEMU+=(-nic none)
 log "Phase 4: booting existing Debian OS via preserved fallback loader with fresh UEFI NVRAM"
-run_phase_qemu "$SERIAL_OTHER" 'OTHER-OS-BOOT: PASS.*marker=existing-os-marker' 'Kernel panic|OTHER-OS-BOOT: FAIL' "${OTHER_OS_TIMEOUT:-480}" "other"
+run_phase_qemu "$SERIAL_OTHER" 'OTHER-OS-BOOT: PASS.*marker=other-os-marker' 'Kernel panic|OTHER-OS-BOOT: FAIL' "${OTHER_OS_TIMEOUT:-480}" "other"
 log "Existing OS reported: $(grep -a 'OTHER-OS-BOOT:' "$SERIAL_OTHER" | tail -n 1 | tr -d '\r')"
 
 # The ESP must be unchanged by booting either OS (compare with post-install).

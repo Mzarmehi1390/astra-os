@@ -23,7 +23,8 @@ engineering audit, not an independent penetration test or certification.
   live user, live autologin and live-config sudoers drop-in.
 - **Secure Boot is not implemented.** GRUB EFI binaries are unsigned
   (`--uefi-secure-boot disable`); validation firmware boots with Secure Boot
-  off. Firmware-level boot integrity is outside the current scope.
+  off. Firmware-level boot integrity is outside the current scope; see
+  [SECURE-BOOT.md](SECURE-BOOT.md) for requirements and limitations.
 
 ## Hardening applied
 
@@ -36,10 +37,11 @@ engineering audit, not an independent penetration test or certification.
 | Privilege escalation | Passwordless sudo limited to `/usr/bin/astra-tui` and `/usr/bin/astra-firstboot` for `%astra-tui`; file owned `root:root`, mode `0440`, validated with `visudo -cf` in package postinst and target verification | `astra-base-files`, installer |
 | Password handling | TUI and first-boot validation keep passwords out of argv and logs; user creation and password changes pass credentials to `chpasswd` over stdin | `astra-tui`, `astra-installer` |
 | Installer confirmation | Whole-disk erase requires `--defaultno` whiptail confirmation plus typing the exact disk path; unattended mode requires both `--unattended` and `--yes`; live-source disk is rejected; mounted partitions block wipe mode | `astra-installer` |
-| Running services | Explicit minimal package set with no X11/Wayland; periodic APT/man-db/dpkg timers disabled, NetworkManager-wait-online/e2scrub/ModemManager masked or disabled; journald capped (64 MiB system, 32 MiB runtime) | package list, presets, hooks |
+| Running services | Explicit minimal package set with no X11/Wayland; periodic APT/man-db/dpkg timers disabled, NetworkManager-wait-online/`systemd-networkd` service,socket,wait-online/e2scrub/ModemManager masked or disabled (`astra-loopback.service` brings up loopback); journald capped (64 MiB system, 32 MiB runtime) | package list, presets, hooks |
 | Destructive actions in TUI | Package removal, service stop/disable, reboot/poweroff, package upgrade/autoremove/repair, process kill (protects PID 1 and the TUI process), user deletion (protects root and the logged-in account), and filesystem unmount (protects `/`, `/boot`, `/boot/efi` and live mounts) require confirmation; mounted/unmounted device operations use explicit tools (`mount`, `umount`) | `astra-tui` |
 | Installer recovery | SIGINT/SIGTERM/ERR traps retain the log on the target when possible, unmount recursively and print concrete recovery guidance without claiming data preservation in wipe mode | `astra-installer` |
 | First boot | One-time marker created by the installer; wizard and unattended validation use the same root-only validation path; `--check` is available to the narrow sudo rule | `astra-firstboot` |
+| Embedded terminal | Real Bash runs on a pseudo-terminal owned by `astra-tui` (`portable-pty`); when the TUI runs as root via `sudo`, the shell drops to the invoking account with `setpriv --init-groups`; terminal close attempts graceful exit, then SIGHUP, then kill/wait/reap to avoid leftover shells | `astra-tui/src/terminal.rs` |
 | Diagnostics | `astra-ctl report` writes with umask 077 when given a file and contains system state only (no passwords or shadow hashes) | `astra-ctl` |
 
 ## Verified checks
@@ -57,8 +59,20 @@ The following are exercised automatically in CI/QEMU:
   fallback loader, locked root password and administrator group membership
   before reporting success.
 - Installed-system tests verify the created administrator can log in, run
-  `astra-selftest`, execute the passwordless first-boot validator, run
-  `astra-bench`, launch the Control Center and open Bash with job control.
+  `astra-selftest`, execute the passwordless first-boot validator and the
+  serial-driven interactive first-boot wizard, run `astra-bench`, exercise
+  `astra-ctl health/logs/report/repair` (including unwritable-path, missing
+  journalctl and invalid-command failures), launch the Control Center, use the
+  embedded PTY terminal with job control and F10 cleanup, and open the
+  full-screen Bash hand-off.
+- QEMU portable USB tests boot with fresh NVRAM via the removable fallback
+  loader, verify staged package/user/group/config persistence and verify the
+  attached host disks are unmodified by SHA-256. The dual-boot test verifies
+  existing partitions and EFI files remain byte-identical and the existing OS
+  still boots through its preserved fallback loader.
+- Network tests verify no `systemd-networkd` service/socket/process runs
+  alongside NetworkManager and that DHCP/DNS/routing, static IPv4, DHCP
+  restore and NetworkManager restart recovery work.
 - `astra-ctl health` validates sudoers syntax as root, package database
   consistency, root filesystem usage, kernel/initramfs presence, GRUB files,
   APT sources and NTP status.

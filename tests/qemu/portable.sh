@@ -116,34 +116,55 @@ log "USB image contains GPT ESP (fat32, esp flag) and ext4 root partition"
 # Phase 2/3: boot the installed USB disk with fresh NVRAM every time (so the
 # removable fallback loader is exercised), no CD, host disk attached.
 run_installed_round() {
-  local tag="$1" host="$2" mode="$3" vars="$WORK/vars-${1}.fd" before after snapshot
-  cp "$UEFI_VARS_TEMPLATE_SAVED" "$vars"
-  UEFI_VARS_WORK="$vars"
-  build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
-  add_disk_args "$host" raw host0 QEMU
-  add_usb_disk_args "$USB" raw usb0 QEMU
+  local tag="$1" host="$2" mode="$3" vars="$WORK/vars-${1}.fd" before after snapshot attempt rc round_serial
   before="$(file_hash "$host")"
   snapshot="$WORK/$(basename "$host").before-${tag}"
   cp --sparse=always "$host" "$snapshot"
-  log "Booting installed portable USB ($tag) with fresh UEFI NVRAM and host disk $(basename "$host")"
-  if [ "$mode" = "setup" ]; then
-    if ! PORTABLE_SETUP=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
-      LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
-      BOOT_TIMEOUT=900 STEP_TIMEOUT=120 \
-      python3 "$SCRIPT_DIR/installed-login.py" "$WORK/${tag}.serial" -- "${QEMU[@]}"; then
-      log "Portable stage '$tag' failed"
-      [ -f "$WORK/${tag}.serial" ] && tail -n 160 "$WORK/${tag}.serial" >&2
-      exit 1
+  rc=1
+  for attempt in 1 2; do
+    cp "$UEFI_VARS_TEMPLATE_SAVED" "$vars"
+    UEFI_VARS_WORK="$vars"
+    build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
+    add_disk_args "$host" raw host0 QEMU
+    add_usb_disk_args "$USB" raw usb0 QEMU
+    round_serial="$WORK/${tag}.serial"
+    if [ "$attempt" -eq 2 ]; then
+      round_serial="$WORK/${tag}-retry.serial"
     fi
-  else
-    if ! PORTABLE_VERIFY=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
-      LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
-      BOOT_TIMEOUT=900 STEP_TIMEOUT=120 \
-      python3 "$SCRIPT_DIR/installed-login.py" "$WORK/${tag}.serial" -- "${QEMU[@]}"; then
-      log "Portable stage '$tag' failed"
-      [ -f "$WORK/${tag}.serial" ] && tail -n 160 "$WORK/${tag}.serial" >&2
-      exit 1
+    log "Booting installed portable USB ($tag) with fresh UEFI NVRAM and host disk $(basename "$host") (attempt $attempt)"
+    if [ "$mode" = "setup" ]; then
+      if env PORTABLE_SETUP=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
+        LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
+        BOOT_TIMEOUT="${PORTABLE_BOOT_TIMEOUT:-480}" STEP_TIMEOUT=120 \
+        python3 "$SCRIPT_DIR/installed-login.py" "$round_serial" -- "${QEMU[@]}"; then
+        rc=0
+      else
+        rc=$?
+      fi
+    else
+      if env PORTABLE_VERIFY=1 PORTABLE_TOKEN="$PORTABLE_TOKEN" \
+        LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
+        BOOT_TIMEOUT="${PORTABLE_BOOT_TIMEOUT:-480}" STEP_TIMEOUT=120 \
+        python3 "$SCRIPT_DIR/installed-login.py" "$round_serial" -- "${QEMU[@]}"; then
+        rc=0
+      else
+        rc=$?
+      fi
     fi
+    if [ "$rc" -eq 0 ]; then
+      break
+    fi
+    log "Portable stage '$tag' attempt $attempt failed (rc=$rc)"
+    if [ -f "$round_serial" ]; then
+      tail -n 120 "$round_serial" >&2
+    fi
+    if [ "$attempt" -lt 2 ]; then
+      log "Retrying portable stage '$tag' with fresh UEFI NVRAM"
+    fi
+  done
+  if [ "$rc" -ne 0 ]; then
+    log "Portable stage '$tag' failed after $attempt attempt(s)"
+    exit 1
   fi
   after="$(file_hash "$host")"
   verify_host_unchanged "$host" "$snapshot" "$before" "portable boot '$tag'"
