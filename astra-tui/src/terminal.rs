@@ -7,16 +7,13 @@
 
 use crate::shell::parse_passwd_entry;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use portable_pty::{
-    native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize, PtySystem, SlavePty,
-};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use std::time::Duration;
 
 const SCROLLBACK_LINES: usize = 500;
 const FULL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -48,7 +45,7 @@ impl TerminalSession {
         let rows = rows.max(1);
         let cols = cols.max(1);
         let pty_system = native_pty_system();
-        let mut pair = pty_system
+        let pair = pty_system
             .openpty(PtySize {
                 rows,
                 cols,
@@ -633,6 +630,7 @@ pub fn encode_key(key: &KeyEvent, application_cursor: bool) -> Vec<u8> {
 mod tests {
     use super::*;
     use crossterm::event::{KeyEvent, KeyModifiers};
+    use std::time::Duration;
 
     fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, mods)
