@@ -81,22 +81,21 @@ if [ -d /usr/share/live/build/bootloaders ]; then
       -e 's/^set default=.*/set default=0/' \
       "$f"
   done < <(find "$WORK/config/bootloaders" -type f \( -name '*.cfg' -o -name '*.conf' -o -name '*.txt' -o -name '*.html' \) -print0)
-  # live-build's GRUB template has no timeout at all, so GRUB waits forever at
-  # the menu. Inject an explicit 5-second countdown into that template.
+  # live-build's GRUB config.cfg probes optional video/font/theme modules that
+  # fail or hang on headless firmware (notably arm64 UEFI with AAVMF). Replace
+  # it with a minimal text-mode menu; the generated grub.cfg keeps all
+  # menuentries and kernel command lines.
   while IFS= read -r -d '' f; do
-    if grep -qE '^[[:space:]]*set timeout=' "$f"; then
-      sed -i -E 's/^[[:space:]]*set timeout=.*/set timeout=5/' "$f"
-    else
-      sed -i '1i set timeout_style=menu' "$f"
-      sed -i '1i set timeout=5' "$f"
+    if grep -qE 'feature_default_font_path|^[[:space:]]*set default=' "$f"; then
+      printf '%s\n' \
+        'set default=0' \
+        'set timeout=5' \
+        'set timeout_style=menu' \
+        'terminal_output console' > "$f"
+      echo "==> Replaced GRUB template with minimal text-mode config: ${f#"$WORK/config/bootloaders/"}"
     fi
-    if grep -qE '^[[:space:]]*set timeout_style=' "$f"; then
-      sed -i -E 's/^[[:space:]]*set timeout_style=.*/set timeout_style=menu/' "$f"
-    fi
-    echo "==> GRUB timeout injected into ${f#"$WORK/config/bootloaders/"}"
-  done < <(grep -rlZ -E 'feature_default_font_path|^[[:space:]]*set default=' "$WORK/config/bootloaders" 2>/dev/null || true)
+  done < <(find "$WORK/config/bootloaders" -type f -name 'config.cfg' -print0)
   echo "==> Customised live-build bootloader templates (5s timeout, Astra branding)"
-  grep -RhsE 'loadfont|set theme|background_image|^set timeout' "$WORK/config/bootloaders" | sort -u | head -n 12 | sed 's/^/==> GRUB template: /' || true
 else
   echo "warning: /usr/share/live/build/bootloaders not found; boot menus keep upstream defaults" >&2
 fi

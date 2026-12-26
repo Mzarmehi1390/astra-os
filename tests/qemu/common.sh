@@ -68,9 +68,11 @@ build_qemu_args() {
     fi
     _args=(qemu-system-x86_64 "${accel[@]}" -m 2048 -smp 2 -boot order=d -no-reboot -display none -monitor none)
   elif [ "$arch" = "arm64" ]; then
+    # cortex-a57 is a stable generic ARMv8 model for TCG; current AAVMF builds
+    # hang during CPU init with -cpu max under emulation.
     # -nic none avoids QEMU instantiating a default virtio-net device and
     # loading "efi-virtio.rom", which Ubuntu's qemu-system-arm may not ship.
-    _args=(qemu-system-aarch64 -machine virt -cpu max -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none)
+    _args=(qemu-system-aarch64 -machine virt -cpu cortex-a57 -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none)
   else
     die "unsupported QEMU arch: $arch"
   fi
