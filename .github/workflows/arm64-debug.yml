@@ -1,4 +1,4 @@
-name: ARM64 QEMU debug (inspect existing ISO)
+name: ARM64 QEMU debug (firmware and EFI stub)
 
 on:
   push:
@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   arm64-inspect:
-    name: Inspect arm64 ISO and UEFI firmware files
+    name: Inspect arm64 firmware and ISO EFI boot stub
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - name: Download existing arm64 ISO artifact
@@ -23,43 +23,24 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" -n astra-os-arm64 -D dist
-          ls -lh dist
-          cat dist/*.buildinfo
-      - name: Install inspection tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso mtools file
-      - name: Inspect firmware files
-        run: |
-          for d in /usr/share/AAVMF /usr/share/edk2/aarch64 /usr/share/qemu-efi-aarch64; do
-            if [ -d "$d" ]; then echo "=== $d ==="; ls -la "$d"; fi
-          done
-          echo "=== el torito report ==="
-          ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
-          xorriso -indev "$ISO" -report_el_torito plain 2>&1 | sed -n '1,60p' || true
-          echo "=== system area report ==="
-          xorriso -indev "$ISO" -report_system_area plain 2>&1 | sed -n '1,40p' || true
-      - name: Extract and inspect arm64 ISO boot files
-        run: |
+          gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" -n astra-os-arm64 -D dist >/dev/null
           ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
           rm -rf /tmp/armiso && mkdir -p /tmp/armiso
-          xorriso -indev "$ISO" -osirrox on -extract /boot /tmp/armiso/boot >/dev/null 2>&1 || true
-          xorriso -indev "$ISO" -osirrox on -extract /live /tmp/armiso/live >/tmp/xx 2>&1 || true
-          echo "=== ISO boot tree ==="
-          find /tmp/armiso/boot -maxdepth 3 -type f | sort | head -n 60 || true
-          echo "=== file types ==="
-          file /tmp/armiso/boot/grub/* 2>/dev/null | head -n 30 || true
-          echo "=== grub config.cfg ==="
-          sed -n '1,80p' /tmp/armiso/boot/grub/config.cfg 2>/dev/null || true
-          echo "=== efi.img FAT contents ==="
-          if [ -f /tmp/armiso/boot/grub/efi.img ]; then
-            mdir -i /tmp/armiso/boot/grub/efi.img -/ ::/ 2>&1 | head -n 40 || true
-            mdir -i /tmp/armiso/boot/grub/efi.img -/ ::/EFI 2>&1 | head -n 20 || true
-            mdir -i /tmp/armiso/boot/grub/efi.img -/ ::/EFI/BOOT 2>&1 | head -n 20 || true
-          else
-            echo "no efi.img found under /boot/grub"
-            find /tmp/armiso -iname '*.efi' -o -iname 'efi.img' | head -n 20
-          fi
-          echo "=== grub arm64 modules ==="
-          find /tmp/armiso/boot/grub -maxdepth 1 -type d | sort || true
+          xorriso -indev "$ISO" -osirrox on -extract /boot/grub /tmp/armiso/grub >/dev/null 2>&1 || true
+      - name: Install inspection tools
+        run: |
+          sudo apt-get update >/dev/null
+          sudo apt-get install -y --no-install-recommends qemu-efi-aarch64 qemu-utils xorriso mtools file >/dev/null
+      - name: Firmware and EFI boot stub report
+        run: |
+          set -uo pipefail
+          for d in /usr/share/AAVMF /usr/share/edk2/aarch64 /usr/share/qemu-efi-aarch64; do
+            if [ -d "$d" ]; then echo "=== ls -la $d ==="; ls -la "$d"; fi
+          done
+          echo "=== ISO efi.img /boot/grub/grub.cfg ==="
+          mtype -i /tmp/armiso/grub/efi.img ::/boot/grub/grub.cfg 2>&1 || true
+          echo "=== efi.img bootaa64 file type ==="
+          mcopy -i /tmp/armiso/grub/efi.img ::/EFI/boot/bootaa64.efi /tmp/bootaa64.efi 2>/dev/null || true
+          file /tmp/bootaa64.efi 2>/dev/null || true
+          echo "=== firmware package files (dpkg -L) ==="
+          dpkg -L qemu-efi-aarch64 2>/dev/null | grep -E 'AAVMF|fd$|efi' | head -n 40 || true

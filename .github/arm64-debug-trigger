@@ -1,1 +1,1 @@
-trigger 2: inspect arm64 firmware files and ISO EFI boot layout
+trigger 3: firmware files and efi.img grub stub
