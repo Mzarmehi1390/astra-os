@@ -142,8 +142,27 @@ impl TerminalSession {
         self.rx.try_recv()
     }
 
-    /// Terminate and reap the shell, then close the PTY handles.
+    /// Close the terminal session safely: ask Bash to exit normally so it can
+    /// hang up its jobs, then terminate/reap it if it does not stop promptly.
     pub fn close(&mut self) {
+        if !self.exited {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                self.exited = true;
+            }
+        }
+        if !self.exited {
+            if let Some(writer) = self.writer.as_mut() {
+                let _ = writer.write_all(b"exit\r");
+                let _ = writer.flush();
+            }
+            for _ in 0..20 {
+                if let Ok(Some(_)) = self.child.try_wait() {
+                    self.exited = true;
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
         if !self.exited {
             if let Some(pid) = self.child.process_id() {
                 let pid = pid as libc::pid_t;
@@ -387,6 +406,50 @@ impl EmbeddedTerminal {
         }
         lines
     }
+}
+
+/// Poll the terminal screen until `needle` appears or the timeout expires.
+fn wait_for_screen_text(term: &mut EmbeddedTerminal, needle: &str, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        term.drain();
+        if term.screen_text().contains(needle) {
+            return true;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    term.drain();
+    term.screen_text().contains(needle)
+}
+
+/// Measure real embedded-terminal startup and command round-trip latency by
+/// spawning Bash on a PTY and exchanging real output. Used by astra-bench.
+pub fn benchmark_terminal() -> Result<(u128, u128), String> {
+    if !Path::new("/bin/bash").exists() {
+        return Err("/bin/bash is missing".to_string());
+    }
+    let mut cmd = CommandBuilder::new("/bin/bash");
+    cmd.args(["--noprofile", "--norc", "-i"]);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("PATH", FULL_PATH);
+    let start = std::time::Instant::now();
+    let mut term = EmbeddedTerminal::spawn_command(cmd, 24, 80)?;
+    // Use a printf format so the echoed input line does not itself contain the
+    // marker; only real shell output matches.
+    term.write_bytes(b"printf 'ASTRA-TERM-%s\\n' READY\r")?;
+    if !wait_for_screen_text(&mut term, "ASTRA-TERM-READY", std::time::Duration::from_secs(15)) {
+        return Err("terminal shell did not become ready within 15s".to_string());
+    }
+    let spawn_ready_ms = start.elapsed().as_millis();
+    let roundtrip_start = std::time::Instant::now();
+    term.write_bytes(b"printf 'ASTRA-TERM-OK-%s\\n' 42\r")?;
+    if !wait_for_screen_text(&mut term, "ASTRA-TERM-OK-42", std::time::Duration::from_secs(15)) {
+        return Err("terminal command round-trip timed out".to_string());
+    }
+    let roundtrip_ms = roundtrip_start.elapsed().as_millis();
+    let _ = term.write_bytes(b"exit\r");
+    term.close();
+    Ok((spawn_ready_ms, roundtrip_ms))
 }
 
 fn cell_style(cell: &vt100::Cell) -> Style {
@@ -664,16 +727,17 @@ mod tests {
     }
 
     fn wait_for_text(term: &mut EmbeddedTerminal, needle: &str, timeout: Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
-        while std::time::Instant::now() < deadline {
-            term.drain();
-            if term.screen_text().contains(needle) {
-                return true;
-            }
-            thread::sleep(Duration::from_millis(20));
+        super::wait_for_screen_text(term, needle, timeout)
+    }
+
+    #[test]
+    fn terminal_benchmark_measures_real_pty_roundtrip() {
+        if !Path::new("/bin/bash").exists() {
+            return;
         }
-        term.drain();
-        term.screen_text().contains(needle)
+        let (spawn_ms, roundtrip_ms) = benchmark_terminal().expect("terminal benchmark");
+        assert!(spawn_ms < 15_000, "terminal startup too slow: {spawn_ms} ms");
+        assert!(roundtrip_ms < 15_000, "terminal round-trip too slow: {roundtrip_ms} ms");
     }
 
     #[test]

@@ -54,7 +54,8 @@ astra-bench — reproducible Astra OS performance and resource measurements
 
 Measures real values from /proc, systemd, dpkg, df, ps and astra-tui:
   memory, idle CPU sample, boot time, running services/processes, storage
-  footprint, package footprint and TUI startup/headless render time.
+  footprint, package footprint, TUI startup/headless render time and embedded
+  PTY terminal startup/command round-trip time.
 Prints machine-readable "ASTRA-BENCH: metric name=... value=..." lines and
 ends with "ASTRA-BENCH: DONE". Exit status is non-zero if a required
 measurement cannot be taken.
@@ -137,6 +138,15 @@ if ! /usr/bin/astra-tui --selftest-ui >/dev/null 2>&1; then
 fi
 END_NS="$(date +%s%N)"
 metric tui_selftest_ms "$(( (END_NS - START_NS) / 1000000 ))"
+
+# Embedded PTY terminal startup and interactive command round-trip.
+TERM_BENCH="$(/usr/bin/astra-tui --benchmark-terminal 2>&1)" || fail "astra-tui --benchmark-terminal failed: $TERM_BENCH"
+TERM_SPAWN="$(printf '%s\n' "$TERM_BENCH" | awk '/ASTRA-TERM-BENCH:/ { for (i = 1; i <= NF; i++) if ($i ~ /^spawn_ready_ms=/) { sub(/^spawn_ready_ms=/, "", $i); print $i; exit } }')"
+TERM_RT="$(printf '%s\n' "$TERM_BENCH" | awk '/ASTRA-TERM-BENCH:/ { for (i = 1; i <= NF; i++) if ($i ~ /^roundtrip_ms=/) { sub(/^roundtrip_ms=/, "", $i); print $i; exit } }')"
+case "$TERM_SPAWN" in ''|*[!0-9]*) fail "cannot parse terminal spawn_ready_ms from: $TERM_BENCH" ;; esac
+case "$TERM_RT" in ''|*[!0-9]*) fail "cannot parse terminal roundtrip_ms from: $TERM_BENCH" ;; esac
+metric terminal_spawn_ready_ms "$TERM_SPAWN"
+metric terminal_roundtrip_ms "$TERM_RT"
 
 # Top memory consumers
 while read -r RSS COMM; do

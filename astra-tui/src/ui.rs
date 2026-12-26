@@ -1089,7 +1089,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Confirm(_) => Line::from(Span::styled(hint(" y Confirm · n / Enter / Esc Cancel "), warn_style())),
         Mode::Message(_) => Line::from(Span::styled(hint(" ↑↓ PgUp PgDn Home End Scroll · Enter / Esc Close "), label_style())),
         Mode::Help => Line::from(Span::styled(hint(" ↑↓ PgUp PgDn Scroll · Esc / F1 / Enter Close help "), label_style())),
-        Mode::Terminal => Line::from(Span::styled(hint(" Embedded Bash terminal · F10 close · Shift+PgUp/PgDn scroll · type exit to return "), title_style())),
+        Mode::Terminal => Line::from(Span::styled(hint(" Integrated terminal · F10 close · Shift+PgUp/PgDn scroll · type exit to return "), title_style())),
         Mode::Job => Line::from(Span::styled(hint(" Operation in progress — output streams live; keys are ignored until it finishes "), label_style())),
         Mode::Normal => {
             if let Some(status) = &app.status {
@@ -1363,6 +1363,28 @@ mod tests {
             assert!(text.contains("ASTRA OS"), "missing header for {:?}", module);
             assert!(text.contains(module.title()), "missing module title for {:?}", module);
         }
+    }
+
+    #[test]
+    fn responsive_minimum_and_wide_terminals_render() {
+        for (width, height) in [(64u16, 20u16), (120, 40)] {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let mut app = App::new();
+            for module in Module::ALL {
+                app.switch_to(module);
+                terminal.draw(|frame| render(frame, &mut app)).unwrap();
+                let text = buffer_text(&terminal);
+                assert!(!text.contains("Terminal too small"), "layout broke at {width}x{height} for {:?}", module);
+                assert!(text.contains("ASTRA OS"), "missing header at {width}x{height} for {:?}", module);
+                assert!(text.contains(module.title()), "missing title at {width}x{height} for {:?}", module);
+            }
+        }
+        assert_eq!(sidebar_width(64), 18);
+        assert_eq!(sidebar_width(80), 22);
+        assert_eq!(sidebar_width(120), 24);
+        assert_eq!(main_content_size(80, 24), (56, 19));
+        assert_eq!(main_content_size(120, 40), (94, 35));
     }
 
     #[test]

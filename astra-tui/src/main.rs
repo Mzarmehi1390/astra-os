@@ -35,6 +35,8 @@ Options:
   -V, --version      Print the version and exit
       --check        Verify the binary runs and exit
       --selftest-ui  Render every module on an in-memory terminal and exit
+      --benchmark-terminal
+                     Measure embedded PTY terminal startup/interaction and exit
   -h, --help         Show this help
 
 Inside the Control Center press F1 for the keyboard reference.
@@ -57,6 +59,16 @@ fn main() {
             Ok(()) => return,
             Err(e) => {
                 eprintln!("TUI-SELFTEST: FAIL {e}");
+                std::process::exit(1);
+            }
+        },
+        Some("--benchmark-terminal") => match terminal::benchmark_terminal() {
+            Ok((spawn_ready_ms, roundtrip_ms)) => {
+                println!("ASTRA-TERM-BENCH: spawn_ready_ms={spawn_ready_ms} roundtrip_ms={roundtrip_ms}");
+                return;
+            }
+            Err(e) => {
+                eprintln!("ASTRA-TERM-BENCH: FAIL {e}");
                 std::process::exit(1);
             }
         },
