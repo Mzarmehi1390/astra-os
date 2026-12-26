@@ -1,4 +1,4 @@
-name: ARM64 QEMU probe (existing ISO)
+name: ARM64 ISO El Torito report
 
 on:
   push:
@@ -10,10 +10,10 @@ permissions:
   actions: read
 
 jobs:
-  arm64-probe:
-    name: Probe arm64 UEFI boot variants with existing ISO
+  arm64-eltorito:
+    name: Report El Torito boot entries of the arm64 ISO
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Download existing arm64 ISO artifact
@@ -24,47 +24,14 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" -n astra-os-arm64 -D dist >/dev/null
-      - name: Install QEMU tools
+      - name: Install xorriso
+        run: sudo apt-get update >/dev/null && sudo apt-get install -y --no-install-recommends xorriso >/dev/null
+      - name: El Torito and system area
         run: |
-          sudo apt-get update >/dev/null
-          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso python3-pexpect >/dev/null
-      - name: Probe variants
-        run: |
-          set -uo pipefail
           ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
-          run_variant() {
-            local name="$1"; shift
-            local serial="/tmp/serial-${name// /_}.log" err="/tmp/err-${name// /_}.log"
-            rm -f "$serial" "$err"
-            qemu-system-aarch64 -machine virt -cpu max -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none -serial "file:$serial" "$@" >/dev/null 2>"$err" &
-            local pid=$! t=0
-            while kill -0 "$pid" 2>/dev/null && [ "$t" -lt 80 ]; do
-              if [ -f "$serial" ] && grep -aqE 'Linux version|ASTRA-|BdsDxe|GRUB|Welcome' "$serial"; then break; fi
-              sleep 1; t=$((t + 1))
-            done
-            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-            echo "=== VARIANT: $name (ran ${t}s) ==="
-            echo "--- qemu stderr ---"; head -n 4 "$err" 2>/dev/null || true
-            echo "--- serial (first 20 lines) ---"; head -n 20 "$serial" 2>/dev/null | tr -d '\000' | cut -c1-160 || true
-            echo "--- kernel/astra markers ---"; grep -aE 'Linux version|Kernel command line|ASTRA-|systemd|GRUB|BdsDxe' "$serial" 2>/dev/null | head -n 8 | cut -c1-180 || true
-            echo "=== END VARIANT ==="
-          }
-          cp /usr/share/AAVMF/AAVMF_VARS.fd /tmp/vars.fd
-          run_variant "A-bios-scsi-pci" \
-            -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
-            -drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on,format=raw" \
-            -device virtio-scsi-pci,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0
-          run_variant "B-pflash-scsi-mmio" \
-            -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd \
-            -drive if=pflash,format=raw,unit=1,file=/tmp/vars.fd \
-            -drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on,format=raw" \
-            -device virtio-scsi-device,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0
-          run_variant "C-bios-scsi-mmio" \
-            -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
-            -drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on,format=raw" \
-            -device virtio-scsi-device,id=scsi0 -device scsi-cd,drive=cd0,bus=scsi0.0
-          echo "=== SUMMARY OF ALL VARIANTS ==="
-          for f in /tmp/serial-*.log; do
-            echo "--- $f ($(wc -l < "$f" 2>/dev/null || echo 0) lines) ---"
-            grep -aE 'Linux version|Kernel command line|ASTRA-|BdsDxe|GRUB|Welcome|error' "$f" 2>/dev/null | head -n 5 | tr -d '\000' | cut -c1-180 || true
-          done
+          echo "=== El Torito ==="
+          xorriso -indev "$ISO" -report_el_torito plain 2>&1 | sed -n '1,80p' || true
+          echo "=== System area ==="
+          xorriso -indev "$ISO" -report_system_area plain 2>&1 | sed -n '1,60p' || true
+          echo "=== ISO root ==="
+          xorriso -indev "$ISO" -ls / 2>&1 | head -n 30 || true

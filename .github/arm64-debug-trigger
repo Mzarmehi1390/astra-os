@@ -1,1 +1,1 @@
-trigger 4: probe arm64 UEFI boot variants (bios vs pflash, scsi pci vs mmio)
+trigger 5: el torito report for arm64 ISO current artifact
