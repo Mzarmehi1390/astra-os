@@ -23,10 +23,15 @@ case "$ARCH" in
   amd64)
     BOOTLOADERS="syslinux,grub-efi"
     BINARY_IMAGE="iso-hybrid"
+    LIVE_CONSOLE="console=tty0 console=ttyS0,115200n8"
     ;;
   arm64)
     BOOTLOADERS="grub-efi"
     BINARY_IMAGE="iso-hybrid"
+    # QEMU virt and many arm64 boards expose the PL011 UART as ttyAMA0; keep
+    # ttyS0 too for 8250-based systems. ttyAMA0 is listed last so /dev/console
+    # follows it when present.
+    LIVE_CONSOLE="console=tty0 console=ttyS0,115200n8 console=ttyAMA0,115200n8"
     ;;
   *) echo "usage: $0 <amd64|arm64>" >&2; exit 2 ;;
 esac
@@ -46,8 +51,8 @@ fi
 # Common live kernel command line for every boot entry we generate.
 # 'persistence' is included: live-boot uses it when a persistence volume exists
 # and silently continues without one when it does not.
-COMMON_LIVE="boot=live components quiet console=tty0 console=ttyS0,115200n8 username=astra hostname=astra user-fullname=Astra locales=en_US.UTF-8 keyboard-layouts=us timezone=UTC persistence astra.autotest=auto"
-FAILSAFE_LIVE="boot=live components debug console=tty0 console=ttyS0,115200n8 username=astra hostname=astra user-fullname=Astra locales=en_US.UTF-8 keyboard-layouts=us timezone=UTC persistence astra.autotest=auto"
+COMMON_LIVE="boot=live components quiet $LIVE_CONSOLE username=astra hostname=astra user-fullname=Astra locales=en_US.UTF-8 keyboard-layouts=us timezone=UTC persistence astra.autotest=auto"
+FAILSAFE_LIVE="boot=live components debug $LIVE_CONSOLE username=astra hostname=astra user-fullname=Astra locales=en_US.UTF-8 keyboard-layouts=us timezone=UTC persistence astra.autotest=auto"
 
 if [ "${ASTRA_KEEP_WORK:-0}" != "1" ] || [ ! -d "$WORK/config" ]; then
   rm -rf "$WORK"

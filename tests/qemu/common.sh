@@ -65,9 +65,11 @@ build_qemu_args() {
     else
       accel=(-accel tcg,thread=multi -cpu max)
     fi
-    _args=(qemu-system-x86_64 "${accel[@]}" -m 2048 -smp 2 -no-reboot -display none -monitor none)
+    _args=(qemu-system-x86_64 "${accel[@]}" -m 2048 -smp 2 -boot order=d -no-reboot -display none -monitor none)
   elif [ "$arch" = "arm64" ]; then
-    _args=(qemu-system-aarch64 -machine virt -cpu max -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none)
+    # -nic none avoids QEMU instantiating a default virtio-net device and
+    # loading "efi-virtio.rom", which Ubuntu's qemu-system-arm may not ship.
+    _args=(qemu-system-aarch64 -machine virt -cpu max -accel tcg,thread=multi -m 2048 -smp 2 -no-reboot -display none -monitor none -nic none)
   else
     die "unsupported QEMU arch: $arch"
   fi

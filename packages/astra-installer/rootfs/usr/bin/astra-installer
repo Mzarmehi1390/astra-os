@@ -528,12 +528,18 @@ partition_and_format() {
     # Free-space mode: add exactly one partition inside the validated region.
     table="$(partition_table_type "$DISK")"
     before_parts="$(lsblk -nrpo PARTN "$DISK" 2>/dev/null | tr -d ' ' | tr '\n' ' ')"
+    local end_arg="${FREE_END}MiB"
+    local disk_end_mib=$(( $(disk_size_bytes "$DISK") / 1048576 ))
+    if awk -v e="$FREE_END" -v d="$disk_end_mib" 'BEGIN { exit !((e + 0) >= (d - 1)) }'; then
+      # Region reaches the end of the disk: let parted use the exact end.
+      end_arg="100%"
+    fi
     if [ "$table" = "gpt" ]; then
       run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
-        parted -s "$DISK" mkpart astra-root ext4 "${FREE_START}MiB" "${FREE_END}MiB"
+        parted -s "$DISK" mkpart astra-root ext4 "${FREE_START}MiB" "$end_arg"
     else
       run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
-        parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "${FREE_END}MiB"
+        parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "$end_arg"
     fi
     run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true' _ "$DISK"
     new_part_num=""

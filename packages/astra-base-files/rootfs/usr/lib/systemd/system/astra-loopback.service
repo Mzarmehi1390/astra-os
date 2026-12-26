@@ -1,0 +1,14 @@
+[Unit]
+Description=Astra OS loopback interface setup
+Documentation=man:systemd.service(5)
+After=systemd-sysctl.service local-fs.target
+Before=network-pre.target astra-autotest.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/ip link set lo up
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

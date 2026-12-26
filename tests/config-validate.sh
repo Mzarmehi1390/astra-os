@@ -49,11 +49,12 @@ grep -q '^grub-pc-bin$' live-build/packages/amd64.list || err "amd64 list lacks 
 grep -q '^grub-efi-amd64$' live-build/packages/amd64.list || err "amd64 list lacks grub-efi-amd64"
 grep -q '^grub-efi-arm64$' live-build/packages/arm64.list || err "arm64 list lacks grub-efi-arm64"
 
-CMDLINE="$(grep -o 'COMMON_LIVE="[^"]*"' scripts/build-iso.sh || true)"
-for token in 'boot=live' 'console=tty0' 'console=ttyS0,115200n8' 'username=astra' 'persistence' 'astra.autotest=auto'; do
-  printf '%s' "$CMDLINE" | grep -q "$token" || err "live kernel command line missing '$token'"
+# Boot console coverage: VGA plus the serial UARTs for both architectures.
+for token in 'boot=live' 'console=tty0' 'console=ttyS0,115200n8' 'console=ttyAMA0,115200n8' 'username=astra' 'astra.autotest=auto'; do
+  grep -q "$token" scripts/build-iso.sh || err "kernel command line sources missing '$token'"
 done
-ok "live command line contains required boot, console, user and persistence options"
+grep -q '^COMMON_LIVE=.*persistence' scripts/build-iso.sh || err "live command line missing persistence"
+ok "kernel command lines contain boot, VGA/serial consoles, user, persistence and autotest options"
 grep -q 'lb build' scripts/build-iso.sh || err "build-iso.sh does not invoke lb build"
 grep -q 'dpkg-deb --root-owner-group --build' scripts/build-packages.sh || err "build-packages.sh does not build .deb packages"
 

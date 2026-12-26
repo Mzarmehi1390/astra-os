@@ -23,6 +23,9 @@ ln -sfn /usr/share/zoneinfo/UTC /etc/localtime
 printf 'UTC\n' > /etc/timezone
 install -m 0644 /usr/share/astra/keyboard /etc/default/keyboard
 install -m 0644 /usr/share/astra/grub /etc/default/grub
+if [ "$(dpkg --print-architecture)" = "arm64" ]; then
+  sed -i 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="quiet console=tty0 console=ttyS0,115200n8 console=ttyAMA0,115200n8"|' /etc/default/grub
+fi
 printf 'astra\n' > /etc/hostname
 cat > /etc/hosts <<'EOF'
 127.0.0.1 localhost
@@ -52,6 +55,9 @@ systemctl enable astra-autotest.service >/dev/null 2>&1 || true
 mkdir -p /etc/systemd/system/multi-user.target.wants
 ln -sf /usr/lib/systemd/system/astra-autotest.service \
   /etc/systemd/system/multi-user.target.wants/astra-autotest.service
+mkdir -p /etc/systemd/system/sysinit.target.wants
+ln -sf /usr/lib/systemd/system/astra-loopback.service \
+  /etc/systemd/system/sysinit.target.wants/astra-loopback.service
 
 # Ensure first-boot live-config autologin is enabled for tty1 unless the
 # live-config systemd component creates it itself.
