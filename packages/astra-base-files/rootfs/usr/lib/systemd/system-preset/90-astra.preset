@@ -9,5 +9,8 @@ disable NetworkManager-wait-online.service
 disable e2scrub_all.timer
 disable e2scrub_reap.service
 disable ModemManager.service
+disable systemd-networkd.service
+disable systemd-networkd.socket
+disable systemd-networkd-wait-online.service
 enable astra-loopback.service
 enable astra-autotest.service

@@ -10,6 +10,13 @@ VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
 MARKER="/etc/astra/first-boot"
 COMPLETE="/etc/astra/firstboot-complete"
 
+# whiptail needs a usable terminfo entry; serial getty logins may have no TERM
+# or a dumb one when the wizard is launched manually.
+if [ -z "${TERM:-}" ] || [ "$TERM" = "dumb" ]; then
+  TERM=linux
+  export TERM
+fi
+
 say() { printf '%s\n' "$*"; }
 err() { printf 'astra-firstboot: %s\n' "$*" >&2; }
 

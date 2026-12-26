@@ -43,10 +43,17 @@ for unit in \
   apt-daily.service apt-daily-upgrade.service \
   man-db.timer dpkg-db-backup.timer \
   NetworkManager-wait-online.service \
+  systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service \
   e2scrub_all.timer e2scrub_reap.service; do
   systemctl disable "$unit" >/dev/null 2>&1 || true
 done
 systemctl mask ModemManager.service >/dev/null 2>&1 || true
+# NetworkManager owns networking in Astra OS (loopback is handled by
+# astra-loopback.service), so keep systemd-networkd from starting a second
+# network manager at boot.
+rm -f /etc/systemd/system/multi-user.target.wants/systemd-networkd.service \
+      /etc/systemd/system/sockets.target.wants/systemd-networkd.socket \
+      /etc/systemd/system/multi-user.target.wants/systemd-networkd-wait-online.service
 systemctl enable astra-autotest.service >/dev/null 2>&1 || true
 
 # Guarantee the automation unit is enabled even if systemctl could not talk to

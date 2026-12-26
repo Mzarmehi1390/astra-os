@@ -138,6 +138,9 @@ jobs:
       - name: Benchmark live system (BIOS)
         timeout-minutes: 15
         run: bash tests/qemu/benchmark.sh amd64 bios
+      - name: NetworkManager verification (live, amd64 BIOS)
+        timeout-minutes: 15
+        run: bash tests/qemu/network.sh amd64 bios
 
   qemu-install-amd64:
     name: QEMU installation tests (amd64)
@@ -167,6 +170,76 @@ jobs:
       - name: Free-space dual-boot install (UEFI)
         timeout-minutes: 50
         run: bash tests/qemu/install.sh amd64 uefi free
+
+  portable-amd64:
+    name: Portable USB installation and boot (amd64)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Portable USB install, fallback boot, persistence across reboot and host-disk safety
+        timeout-minutes: 140
+        run: bash tests/qemu/portable.sh amd64
+
+  portable-arm64:
+    name: Portable USB installation and boot (arm64)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Portable USB install, fallback boot, persistence across reboot and host-disk safety
+        timeout-minutes: 140
+        run: bash tests/qemu/portable.sh arm64
+
+  dualboot-amd64:
+    name: Dual-boot with existing OS (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Build existing Debian OS disk fixture
+        timeout-minutes: 50
+        run: |
+          set -euo pipefail
+          mkdir -p build/dualboot
+          docker run --privileged --rm \
+            -v "$PWD:/work" -v /dev:/dev -w /work \
+            debian:trixie bash /work/scripts/build-dualboot-os.sh /work/build/dualboot/disk.img
+          sudo chown -R "$(id -u):$(id -g)" build/dualboot
+          ls -lh build/dualboot
+      - name: Free-space install alongside existing OS, both OS boot, EFI preserved
+        timeout-minutes: 120
+        run: bash tests/qemu/dualboot.sh amd64 build/dualboot/disk.img
 
   qemu-arm64:
     name: QEMU validation (arm64)
@@ -203,7 +276,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64]
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64]
     runs-on: ubuntu-latest
     permissions:
       contents: write

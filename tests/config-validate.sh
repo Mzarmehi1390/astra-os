@@ -25,8 +25,13 @@ for f in \
   packages/astra-base-files/rootfs/usr/bin/astra-persistence \
   packages/astra-base-files/rootfs/usr/bin/astra-bench \
   packages/astra-base-files/rootfs/usr/bin/astra-firstboot \
+  packages/astra-base-files/rootfs/usr/bin/astra-network-test \
   packages/astra-installer/rootfs/usr/bin/astra-installer \
-  packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh; do
+  packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh \
+  scripts/build-dualboot-os.sh \
+  tests/qemu/dualboot.sh \
+  tests/qemu/portable.sh \
+  tests/qemu/network.sh; do
   [ -s "$f" ] || err "missing required file: $f"
 done
 
@@ -80,6 +85,11 @@ grep -q 'SIGINT' packages/astra-installer/rootfs/usr/bin/astra-installer || err 
 grep -q 'astra-persistence verify' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "persistence-check autotest does not run astra-persistence verify"
 grep -q 'persistence-create' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks persistence-create action"
 grep -q 'astra-bench' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks benchmark action"
+grep -q 'usb-install' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks usb-install action"
+grep -q 'network-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks network-test action"
+grep -q 'astra-network-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest network-test does not run astra-network-test"
+grep -q 'terminal_spawn_ready_ms' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks embedded terminal startup metric"
+grep -q 'terminal_roundtrip_ms' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks embedded terminal round-trip metric"
 grep -q 'astra-firstboot' packages/astra-base-files/rootfs/etc/sudoers.d/astra-tui || err "sudoers rule for astra-firstboot missing"
 
 # Security defaults: signed HTTPS repositories and conservative kernel settings.
@@ -88,7 +98,7 @@ grep -q 'AllowInsecureRepositories "false"' packages/astra-base-files/rootfs/etc
 grep -q 'kernel.dmesg_restrict = 1' packages/astra-base-files/rootfs/etc/sysctl.d/90-astra.conf || err "dmesg restriction missing"
 
 # Docs that define done-ness.
-for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md; do
+for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/SECURE-BOOT.md; do
   [ -s "$doc" ] || err "missing documentation file: $doc"
 done
 

@@ -54,6 +54,23 @@ case "$action" in
     fi
     poweroff_now
     ;;
+  usb-install)
+    disk="$(lsblk -dn -o NAME,TRAN 2>/dev/null | awk '$2 == "usb" { print "/dev/" $1; exit }')"
+    if [ -z "$disk" ]; then
+      echo "ASTRA-USB-INSTALL-TEST: FAIL no USB disk with transport usb found"
+      poweroff_now
+      exit 0
+    fi
+    /usr/bin/astra-installer --unattended --yes --mode wipe --disk "$disk" \
+      --hostname astra-test --fullname "Astra Test" --username astra --password astra-test
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "ASTRA-USB-INSTALL-TEST: PASS device=$disk transport=usb"
+    else
+      echo "ASTRA-USB-INSTALL-TEST: FAIL device=$disk rc=$rc"
+    fi
+    poweroff_now
+    ;;
   persistence-create)
     disk="${arg:-/dev/vda}"
     if /usr/bin/astra-persistence create --yes "$disk"; then
@@ -90,6 +107,14 @@ case "$action" in
       log "benchmark exit=0"
     else
       log "benchmark exit=$?"
+    fi
+    poweroff_now
+    ;;
+  network-test)
+    if /usr/bin/astra-network-test; then
+      log "network-test exit=0"
+    else
+      log "network-test exit=$?"
     fi
     poweroff_now
     ;;

@@ -102,6 +102,18 @@ add_disk_args() {
   )
 }
 
+# Append a removable USB disk (USB mass storage via xHCI, visible as /dev/sdX
+# with transport "usb" in the guest). Used by portable-install tests.
+add_usb_disk_args() {
+  local disk="$1" fmt="$2" id="$3"
+  local -n _args="$4"
+  _args+=(
+    -drive "if=none,id=$id,file=$disk,format=$fmt,cache=writeback"
+    -device "qemu-xhci,id=xhci-$id"
+    -device "usb-storage,drive=$id,bus=xhci-$id.0"
+  )
+}
+
 # Append a read-only ISO as CD-ROM (/dev/sr0 in the guest).
 add_cdrom_args() {
   local iso="$1"

@@ -2,14 +2,15 @@
 """Drive an installed Astra OS boot over a QEMU serial console.
 
 Logs in with the credentials created by the unattended installer, runs
-astra-selftest, opens the Control Center, checks that its Shell module hands
-the real console to Bash (and gets it back on exit), then shuts down.
+selftest, first-boot validation (unattended and interactive), end-to-end
+management tool checks, astra-bench, and the Control Center's embedded PTY
+terminal and full-screen Bash hand-off. Portable USB stages can stage and
+verify persistent packages/users/files with PORTABLE_SETUP/PORTABLE_VERIFY.
 
 Usage: installed-login.py <transcript-file> -- <qemu command...>
 """
 import os
 import sys
-import time
 
 import pexpect
 
@@ -18,16 +19,236 @@ password = os.environ.get("LOGIN_PASSWORD", "astra-test")
 hostname = os.environ.get("LOGIN_HOSTNAME", "astra-test")
 boot_timeout = float(os.environ.get("BOOT_TIMEOUT", "900"))
 step_timeout = float(os.environ.get("STEP_TIMEOUT", "90"))
+portable_setup = os.environ.get("PORTABLE_SETUP") == "1"
+portable_verify = os.environ.get("PORTABLE_VERIFY") == "1"
+expect_network = os.environ.get("EXPECT_NETWORK") == "1"
+expect_other_os_grub = os.environ.get("EXPECT_OTHER_OS_GRUB") == "1"
+portable_token = os.environ.get("PORTABLE_TOKEN", "portable-token-42")
 log_path = sys.argv[1]
 assert sys.argv[2] == "--"
 qemu_cmd = sys.argv[3:]
 if not qemu_cmd:
     sys.exit("no QEMU command supplied")
 
+PROMPT = r"[$#] "
+
 
 def fail(message):
     print(f"installed-login: FAIL: {message}", flush=True)
     sys.exit(1)
+
+
+def expect_prompt(child, timeout=step_timeout):
+    child.expect(PROMPT, timeout=timeout)
+
+
+def send_line(child, text):
+    # Send CR (the actual Enter key) so both cooked shells and the TUI's raw
+    # input mode receive Enter consistently.
+    child.send(text + "\r")
+
+
+def sh(child, command, timeout=step_timeout, expect_output=None):
+    """Run a shell command, require rc=0 and return to a shell prompt."""
+    send_line(child, command + "; echo ASTRA-RC=$?")
+    if expect_output:
+        child.expect(expect_output, timeout=timeout)
+    child.expect(r"ASTRA-RC=(\d+)", timeout=timeout)
+    rc = int(child.match.group(1))
+    if rc != 0:
+        tail = child.before[-1200:] if child.before else ""
+        fail(f"command failed (rc={rc}): {command}\n{tail}")
+    expect_prompt(child, timeout=timeout)
+
+
+def sh_rc(child, command, timeout=step_timeout):
+    """Run a shell command and return its exit code."""
+    send_line(child, command + "; echo ASTRA-RC=$?")
+    child.expect(r"ASTRA-RC=(\d+)", timeout=timeout)
+    rc = int(child.match.group(1))
+    expect_prompt(child, timeout=timeout)
+    return rc
+
+
+def cache_sudo(child):
+    send_line(child, f"echo {password} | sudo -S -v")
+    expect_prompt(child, timeout=step_timeout)
+
+
+def portable_stage_setup(child):
+    sh(child, "mkdir -p /tmp/astra-portable-pkg/DEBIAN /tmp/astra-portable-pkg/opt/astra-portable")
+    sh(child, f"printf 'PORTABLE-TOKEN={portable_token}\\n' > /home/astra/portable-token")
+    sh(
+        child,
+        "printf 'Package: astra-portable-test\\nVersion: 1.0\\nArchitecture: all\\n"
+        "Maintainer: Test <test@example.invalid>\\nDescription: Portable persistence probe\\n' "
+        "> /tmp/astra-portable-pkg/DEBIAN/control",
+    )
+    sh(child, "printf 'portable-data\\n' > /tmp/astra-portable-pkg/opt/astra-portable/marker")
+    sh(child, "dpkg-deb --build /tmp/astra-portable-pkg /tmp/astra-portable-test.deb")
+    sh(child, "sudo -n dpkg -i /tmp/astra-portable-test.deb", timeout=max(step_timeout, 120))
+    sh(child, "sudo -n useradd -m -s /bin/bash portableuser")
+    sh(child, "sudo -n groupadd portablegroup")
+    sh(child, "sudo -n usermod -aG portablegroup portableuser")
+    sh(
+        child,
+        "sudo -n sh -c 'printf \"portable=yes\\n\" > /etc/astra/portable-test.conf'",
+    )
+    sh(child, "dpkg-query -W -f='${Status}' astra-portable-test | grep -q 'install ok installed'")
+    sh(child, "grep -q 'portable-data' /opt/astra-portable/marker")
+    sh(child, "id -nG portableuser | grep -qw portablegroup")
+    print("portable-login: staged local package, user, group and config", flush=True)
+
+
+def portable_stage_verify(child):
+    sh(child, "dpkg-query -W -f='${Status}' astra-portable-test | grep -q 'install ok installed'")
+    sh(child, "grep -q 'portable-data' /opt/astra-portable/marker")
+    sh(child, f"grep -q 'PORTABLE-TOKEN={portable_token}' /home/astra/portable-token")
+    sh(child, "grep -q 'portable=yes' /etc/astra/portable-test.conf")
+    sh(child, "id portableuser >/dev/null")
+    sh(child, "id -nG portableuser | grep -qw portablegroup")
+    sh(child, "test -d /home/portableuser")
+    print("portable-login: persistent package, user, group, files and config verified after reboot", flush=True)
+
+
+def run_installed_network_checks(child):
+    sh(
+        child,
+        "for i in $(seq 1 40); do ip -4 -o addr show scope global | grep -q '10\\.0\\.2\\.15/' && break; sleep 1; done; "
+        "ip -4 -o addr show scope global | grep -q '10\\.0\\.2\\.15/'",
+        timeout=max(step_timeout, 120),
+    )
+    sh(child, "ip route show default | grep -q 'default via 10\\.0\\.2\\.2'")
+    sh(child, "grep -qE '^[[:space:]]*nameserver[[:space:]]+10\\.0\\.2\\.3' /etc/resolv.conf")
+    sh(child, "nmcli -t -f DEVICE,STATE device status | grep -E ':connected$' | grep -v '^lo:'")
+    if sh_rc(child, "systemctl is-active --quiet systemd-networkd.service") == 0:
+        fail("systemd-networkd is active alongside NetworkManager on the installed system")
+    if sh_rc(child, "pgrep -f '/systemd-networkd' >/dev/null 2>&1") == 0:
+        fail("a systemd-networkd process is running on the installed system")
+    print("installed-login: installed NetworkManager DHCP/DNS/route and networkd-disabled checks passed", flush=True)
+
+
+def run_tool_tests(child):
+    cache_sudo(child)
+    sh(child, "astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
+    sh(child, "astra-ctl report /tmp/astra-report.txt", timeout=max(step_timeout, 180))
+    sh(child, "test \"$(stat -c '%a' /tmp/astra-report.txt)\" = 600")
+    sh(child, "grep -q 'Astra OS diagnostic report' /tmp/astra-report.txt")
+    sh(child, "grep -q 'End of Astra OS diagnostic report' /tmp/astra-report.txt")
+    sh(child, "grep -q 'Health checks' /tmp/astra-report.txt")
+    sh(child, "astra-ctl report | grep -q 'End of Astra OS diagnostic report'", timeout=max(step_timeout, 180))
+    if sh_rc(child, "astra-ctl report /nonexistent/dir/report.txt >/dev/null 2>&1") == 0:
+        fail("astra-ctl report accepted an unwritable path")
+    if sh_rc(child, "sudo -n astra-ctl logs 50 > /tmp/astra-logs.txt 2>&1") != 0:
+        fail("astra-ctl logs failed as root")
+    sh(child, "test -s /tmp/astra-logs.txt")
+    if sh_rc(child, "PATH=/nonexistent /usr/bin/astra-ctl logs 10 >/dev/null 2>&1") == 0:
+        fail("astra-ctl logs succeeded without journalctl in PATH")
+    if sh_rc(child, "astra-ctl bogus-command >/dev/null 2>&1") != 2:
+        fail("astra-ctl invalid command did not return exit code 2")
+    if sh_rc(child, "astra-persistence bogus-command >/dev/null 2>&1") != 2:
+        fail("astra-persistence invalid command did not return exit code 2")
+    sh(child, "astra-persistence status | grep -q 'Mode: installed'")
+    if sh_rc(child, "astra-persistence verify > /tmp/persist-verify.txt 2>&1") != 1:
+        fail("astra-persistence verify should fail cleanly on an installed system")
+    sh(child, "grep -q 'VERIFY FAIL' /tmp/persist-verify.txt")
+    sh(child, "astra-bench --help | grep -q 'astra-bench'")
+    if sh_rc(child, "astra-firstboot --bogus >/dev/null 2>&1") != 2:
+        fail("astra-firstboot invalid option did not return exit code 2")
+    send_line(child, "sudo -n astra-ctl repair")
+    child.expect(r"ASTRA-REPAIR: PASS", timeout=max(step_timeout, 300))
+    expect_prompt(child, timeout=step_timeout)
+    sh(child, "sudo -n sh -c 'test -d /var/lib/dpkg'")
+    sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt")
+    print("installed-login: astra-ctl health/logs/report/repair, persistence and invalid-input checks passed", flush=True)
+
+
+def run_interactive_firstboot(child):
+    cache_sudo(child)
+    sh(child, "sudo -n touch /etc/astra/first-boot")
+    send_line(child, "sudo -n /usr/bin/astra-firstboot")
+    child.expect("Astra OS first-boot setup", timeout=step_timeout)
+    child.send("\r")
+    child.expect("Enter the system hostname", timeout=step_timeout)
+    send_line(child, "bad_name")
+    child.expect("Invalid hostname", timeout=step_timeout)
+    child.send("\r")
+    child.expect("Enter the system hostname", timeout=step_timeout)
+    # Clear the default hostname and enter a valid new one.
+    child.send("\x7f" * len(hostname))
+    send_line(child, "astra-box")
+    child.expect("Enter the IANA timezone", timeout=step_timeout)
+    child.send("\r")
+    child.expect("Enter the system locale", timeout=step_timeout)
+    child.send("\r")
+    child.expect("Enter the console keyboard layout", timeout=step_timeout)
+    child.send("\r")
+    child.expect("Network interface status", timeout=step_timeout)
+    child.send("\r")
+    child.expect("System health check", timeout=step_timeout)
+    child.send("\r")
+    child.expect("Finish setup", timeout=step_timeout)
+    child.send("\r")
+    child.expect("First-boot setup completed.", timeout=step_timeout)
+    expect_prompt(child, timeout=step_timeout)
+    sh(child, "test ! -f /etc/astra/first-boot")
+    sh(child, "test \"$(hostname)\" = astra-box")
+    print("installed-login: interactive first-boot wizard validation, configuration and completion passed", flush=True)
+
+
+def run_tui_terminal_tests(child):
+    send_line(child, "astra-tui")
+    child.expect("CONTROL CENTER", timeout=step_timeout)
+    child.send("9")  # Shell module
+    child.expect("Embedded Bash terminal", timeout=step_timeout)
+    child.send("\r")
+    child.expect("F10 close", timeout=step_timeout)
+
+    # Interactive command input/output in the embedded PTY shell.
+    send_line(child, "printf 'TERM-READY-42\\n'")
+    child.expect("TERM-READY-42", timeout=max(step_timeout, 120))
+
+    # Job control and real PTY size.
+    send_line(child, "sleep 20 &")
+    child.expect(r"\[1\] \d+", timeout=step_timeout)
+    send_line(child, "jobs")
+    child.expect("sleep 20", timeout=step_timeout)
+    send_line(child, "kill %1")
+    send_line(child, "stty size | awk '{print \"TSIZE\",$1,$2}'")
+    child.expect(r"TSIZE (\d+) (\d+)", timeout=step_timeout)
+    term_rows = int(child.match.group(1))
+    term_cols = int(child.match.group(2))
+    if term_rows < 10 or term_cols < 20:
+        fail(f"unexpected embedded terminal size {term_rows}x{term_cols}")
+    send_line(child, "echo $((6*7))")
+    child.expect(r"\b42\b", timeout=step_timeout)
+
+    # Exit returns cleanly to the Control Center Shell screen.
+    send_line(child, "exit")
+    child.expect("Embedded Bash terminal", timeout=step_timeout)
+
+    # F10 closes an active embedded session and restores the TUI.
+    child.send("\r")
+    child.expect("F10 close", timeout=step_timeout)
+    send_line(child, "sleep 30 &")
+    child.expect(r"\[1\] \d+", timeout=step_timeout)
+    child.send("\x1b[21~")  # xterm F10
+    child.expect("Embedded Bash terminal", timeout=step_timeout)
+
+    # Full-screen hand-off remains available on h.
+    child.send("h")
+    child.expect("interactive Bash", timeout=step_timeout)
+    child.expect(PROMPT, timeout=step_timeout)
+    send_line(child, "echo HANDOFF-$((6*7))")
+    child.expect("HANDOFF-42", timeout=step_timeout)
+    send_line(child, "exit")
+    child.expect("Embedded Bash terminal", timeout=step_timeout)
+    child.send("q")
+    expect_prompt(child, timeout=step_timeout)
+    print(
+        "installed-login: TUI embedded PTY terminal, resize, F10 cleanup, Bash hand-off and job control passed",
+        flush=True,
+    )
 
 
 def main():
@@ -44,15 +265,32 @@ def main():
         child.logfile_read = log
         try:
             child.expect(rf"{hostname} login:", timeout=boot_timeout)
-            child.sendline(user)
+            send_line(child, user)
             child.expect(r"Password:", timeout=step_timeout)
-            child.sendline(password)
-            child.expect(r"[$#] ", timeout=step_timeout)
+            send_line(child, password)
+            expect_prompt(child, timeout=step_timeout)
+            cache_sudo(child)
 
-            child.sendline("astra-ctl version")
+            if portable_setup:
+                cache_sudo(child)
+                portable_stage_setup(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("portable setup guest did not power off")
+                print("portable-login: setup PASS", flush=True)
+                return
+
+            if portable_verify:
+                portable_stage_verify(child)
+
+            send_line(child, "astra-ctl version")
             child.expect(r"Astra OS \d+\.\d+\.\d+", timeout=step_timeout)
+            expect_prompt(child)
 
-            child.sendline("astra-selftest")
+            send_line(child, "astra-selftest")
             child.expect(r"ASTRA-SELFTEST: (PASS|FAIL)", timeout=max(step_timeout, 300))
             if child.match.group(1) == "FAIL":
                 tail = child.before[-3000:] if child.before else ""
@@ -63,18 +301,20 @@ def main():
                 child.close(force=True)
                 fail("in-guest astra-selftest reported FAIL")
             print("installed-login: in-guest astra-selftest passed", flush=True)
-            child.expect(r"[$#] ", timeout=step_timeout)
+            expect_prompt(child)
 
-            # First-boot marker is created by the installer; the unattended
-            # validation path uses the same validators/health checks as the
-            # interactive wizard and clears the marker on success.
-            child.sendline("test -f /etc/astra/first-boot && echo ASTRA-FIRSTBOOT-MARKER")
-            child.expect("ASTRA-FIRSTBOOT-MARKER", timeout=step_timeout)
-            child.expect(r"[$#] ", timeout=step_timeout)
-            child.sendline("sudo -n /usr/bin/astra-firstboot --check")
-            child.expect(r"astra-firstboot .* ok", timeout=step_timeout)
-            child.expect(r"[$#] ", timeout=step_timeout)
-            child.sendline("sudo -n /usr/bin/astra-firstboot --unattended")
+            if expect_network:
+                run_installed_network_checks(child)
+
+            if expect_other_os_grub:
+                sh(child, "grep -qE 'Debian GNU/Linux' /boot/grub/grub.cfg")
+                print("installed-login: GRUB menu contains the existing Debian OS entry via os-prober", flush=True)
+
+            # First-boot marker is created by the installer; validate the
+            # unattended path first, then the interactive whiptail path.
+            sh(child, "test -f /etc/astra/first-boot")
+            sh(child, "sudo -n /usr/bin/astra-firstboot --check", expect_output=r"astra-firstboot .* ok")
+            send_line(child, "sudo -n /usr/bin/astra-firstboot --unattended")
             child.expect(r"ASTRA-FIRSTBOOT: (PASS|FAIL)", timeout=max(step_timeout, 240))
             if child.match.group(1) == "FAIL":
                 tail = child.before[-2000:] if child.before else ""
@@ -83,53 +323,26 @@ def main():
                 print(tail[-1500:], flush=True)
                 child.close(force=True)
                 fail("in-guest astra-firstboot --unattended reported FAIL")
-            print("installed-login: first-boot validation passed and marker cleared", flush=True)
-            child.expect(r"[$#] ", timeout=step_timeout)
-            child.sendline("test ! -f /etc/astra/first-boot && echo ASTRA-FIRSTBOOT-CLEARED")
-            child.expect("ASTRA-FIRSTBOOT-CLEARED", timeout=step_timeout)
-            child.expect(r"[$#] ", timeout=step_timeout)
+            expect_prompt(child)
+            sh(child, "test ! -f /etc/astra/first-boot")
+            print("installed-login: unattended first-boot validation passed and marker cleared", flush=True)
+
+            run_tool_tests(child)
+            run_interactive_firstboot(child)
 
             # Real installed-system measurements through astra-bench.
-            child.sendline("astra-bench")
+            send_line(child, "astra-bench")
             child.expect("ASTRA-BENCH: DONE", timeout=max(step_timeout, 180))
             for line in (child.before or "").splitlines():
                 marker = "ASTRA-BENCH: metric "
                 if marker in line:
                     print("installed-bench: " + line[line.index(marker) + len("ASTRA-BENCH: "):].strip(), flush=True)
-            child.expect(r"[$#] ", timeout=step_timeout)
+            expect_prompt(child, timeout=step_timeout)
 
-            # Interactive Control Center over the serial tty.
-            child.sendline("astra-tui")
-            child.expect("CONTROL CENTER", timeout=step_timeout)
-            child.send("9")  # Shell module
-            # The incremental terminal diff may split the title across cursor
-            # movements, so wait for a substring that is always contiguous.
-            child.expect("Bash shell", timeout=step_timeout)
-            child.send("\r")
-            child.expect("interactive Bash", timeout=step_timeout)
-            child.expect(r"[$#] ", timeout=step_timeout)
+            run_tui_terminal_tests(child)
 
-            # Verify the shell is a real interactive Bash with job control:
-            # start a background job with its own job-table entry, list it,
-            # terminate it via its job spec, then run a command.
-            child.sendline("sleep 20 &")
-            child.expect(r"\[\d+\] \d+", timeout=step_timeout)
-            child.expect(r"[$#] ", timeout=step_timeout)
-            child.sendline("jobs")
-            child.expect("sleep 20", timeout=step_timeout)
-            child.sendline("kill %1")
-            child.expect(r"[$#] ", timeout=step_timeout)
-
-            child.sendline("echo $((6*7))")
-            child.expect(r"\b42\b", timeout=step_timeout)
-            child.sendline("exit")
-            child.expect("CONTROL CENTER", timeout=step_timeout)
-            child.send("q")
-            child.expect(r"[$#] ", timeout=step_timeout)
-            print("installed-login: TUI navigation, Bash shell hand-off and job control passed", flush=True)
-
-            child.sendline(f"echo {password} | sudo -S poweroff")
-            # The sudo prompt is printed to the same serial console.
+            cache_sudo(child)
+            send_line(child, "sudo -n poweroff")
             try:
                 child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
             except pexpect.TIMEOUT:

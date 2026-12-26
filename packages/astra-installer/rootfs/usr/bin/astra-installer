@@ -688,8 +688,10 @@ copy_system() {
   install -d -m 0755 "$MNT/home" "$MNT/boot/efi" "$MNT/lib/live/mount" "$MNT/var/log/journal"
   install -d -m 1777 "$MNT/tmp"
   install -d -m 0700 "$MNT/root"
-  # The target ESP is mounted over this directory; do not leave live files there.
-  if [ "$UEFI" -eq 1 ]; then
+  # The target ESP is mounted over this directory; in wipe mode it was just
+  # formatted so this also clears any live files. Free-space installs reuse
+  # the existing ESP, so its existing bootloader/OS files must be preserved.
+  if [ "$UEFI" -eq 1 ] && [ "$MODE" = "wipe" ]; then
     find "$MNT/boot/efi" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
   fi
 }

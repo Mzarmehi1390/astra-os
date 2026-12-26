@@ -117,9 +117,20 @@ fi
 log "Booting the installed system from disk ($ARCH/$FIRMWARE)"
 build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
 add_disk_args "$DISK" raw hd0 QEMU
+login_env=(
+  "LOGIN_HOSTNAME=astra-test"
+  "LOGIN_USER=astra"
+  "LOGIN_PASSWORD=astra-test"
+  "BOOT_TIMEOUT=${INSTALLED_BOOT_TIMEOUT:-$DEFAULT_BOOT_TIMEOUT}"
+)
+if [ "$ARCH" = "amd64" ]; then
+  # QEMU x86 has a default user-mode NIC; make it explicit so the installed
+  # system's NetworkManager DHCP/DNS/routing path is verified too.
+  QEMU+=(-nic "user,model=e1000")
+  login_env+=("EXPECT_NETWORK=1")
+fi
 set +e
-LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test BOOT_TIMEOUT="${INSTALLED_BOOT_TIMEOUT:-$DEFAULT_BOOT_TIMEOUT}" \
-  python3 "$SCRIPT_DIR/installed-login.py" "$WORK/installed.serial" -- "${QEMU[@]}"
+env "${login_env[@]}" python3 "$SCRIPT_DIR/installed-login.py" "$WORK/installed.serial" -- "${QEMU[@]}"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
