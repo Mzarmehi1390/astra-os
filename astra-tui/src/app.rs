@@ -4,6 +4,7 @@
 use crate::jobs::{spawn_job, JobEvent, JobSpec};
 use crate::model::*;
 use crate::system::*;
+use crate::terminal::EmbeddedTerminal;
 use crate::views;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::VecDeque;
@@ -241,6 +242,7 @@ pub enum Mode {
     Message(MessageState),
     Help,
     Job,
+    Terminal,
 }
 
 pub struct App {
@@ -284,6 +286,7 @@ pub struct App {
     pub users_loaded: bool,
     pub maintenance_selected: usize,
     pub job: Option<JobState>,
+    pub terminal: Option<EmbeddedTerminal>,
     pub frames: u64,
     pub help_scroll: usize,
     last_dynamic_refresh: Instant,
@@ -373,6 +376,7 @@ impl App {
             users_loaded: false,
             maintenance_selected: 0,
             job: None,
+            terminal: None,
             frames: 0,
             help_scroll: 0,
             last_dynamic_refresh: Instant::now(),
@@ -1040,6 +1044,10 @@ impl App {
     // --------------------------------------------------------------- keys
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        if matches!(self.mode, Mode::Terminal) {
+            self.handle_terminal_key(key);
+            return;
+        }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             match self.mode {
                 Mode::Normal => self.should_quit = true,
@@ -1088,6 +1096,9 @@ impl App {
             }
             Mode::Job => {
                 self.mode = Mode::Job;
+            }
+            Mode::Terminal => {
+                self.mode = Mode::Terminal;
             }
             Mode::Message(mut msg) => {
                 let mut close = false;
@@ -1272,11 +1283,102 @@ impl App {
             Module::Services => self.handle_services_key(key),
             Module::Settings => self.handle_settings_key(key),
             Module::Maintenance => self.handle_maintenance_key(key),
-            Module::Shell => {
-                if matches!(key.code, KeyCode::Enter) {
-                    self.needs_shell = true;
-                }
+            Module::Shell => match key.code {
+                KeyCode::Enter => self.open_terminal(),
+                KeyCode::Char('h') => self.needs_shell = true,
+                _ => {}
+            },
+        }
+    }
+
+    pub fn open_terminal(&mut self) {
+        if self.terminal.is_some() {
+            self.mode = Mode::Terminal;
+            return;
+        }
+        let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
+        let (cols, rows) = ui::main_content_size(width, height);
+        if cols < 20 || rows < 5 {
+            self.set_status("Terminal area is too small; enlarge the window or use the full-screen Bash hand-off (h).", StatusKind::Error);
+            return;
+        }
+        match EmbeddedTerminal::new(rows, cols, self.shell_target_user.as_deref()) {
+            Ok(term) => {
+                self.terminal = Some(term);
+                self.mode = Mode::Terminal;
+                self.clear_status();
             }
+            Err(e) => {
+                self.mode = Mode::Message(MessageState {
+                    title: "Could not open embedded terminal".to_string(),
+                    lines: vec![e, String::new(), "Press h on the Shell module for the full-screen Bash hand-off.".to_string()],
+                    scroll: 0,
+                    refresh: false,
+                    ok: false,
+                });
+            }
+        }
+    }
+
+    fn handle_terminal_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if key.code == KeyCode::F(10) {
+            self.close_terminal("Terminal session closed (F10).", StatusKind::Info);
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::SHIFT) {
+            if key.code == KeyCode::PageUp {
+                if let Some(term) = self.terminal.as_mut() {
+                    term.scroll(12);
+                }
+                return;
+            }
+            if key.code == KeyCode::PageDown {
+                if let Some(term) = self.terminal.as_mut() {
+                    term.scroll(-12);
+                }
+                return;
+            }
+        }
+        let result = match self.terminal.as_mut() {
+            Some(term) => term.send_key(&key),
+            None => Ok(()),
+        };
+        if let Err(e) = result {
+            self.close_terminal(&format!("Terminal closed: {e}"), StatusKind::Error);
+        }
+    }
+
+    pub fn close_terminal(&mut self, message: &str, kind: StatusKind) {
+        if let Some(mut term) = self.terminal.take() {
+            term.close();
+        }
+        if matches!(self.mode, Mode::Terminal) {
+            self.mode = Mode::Normal;
+        }
+        self.set_status(message, kind);
+    }
+
+    fn terminal_tick(&mut self) {
+        let closed = match self.terminal.as_mut() {
+            Some(term) => term.drain(),
+            None => false,
+        };
+        if closed {
+            self.close_terminal("Terminal session ended.", StatusKind::Info);
+        }
+    }
+
+    pub fn handle_resize(&mut self, width: u16, height: u16) {
+        let (cols, rows) = ui::main_content_size(width, height);
+        let result = match self.terminal.as_mut() {
+            Some(term) if cols >= 1 && rows >= 1 => term.resize(rows, cols),
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
+            self.close_terminal(&format!("Terminal closed: {e}"), StatusKind::Error);
         }
     }
 
@@ -2090,6 +2192,7 @@ impl App {
     // --------------------------------------------------------------- tick
 
     pub fn tick(&mut self) {
+        self.terminal_tick();
         let status_expired = self
             .status
             .as_ref()

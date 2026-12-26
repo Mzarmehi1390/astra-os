@@ -14,8 +14,26 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
-const MIN_WIDTH: u16 = 80;
-const MIN_HEIGHT: u16 = 24;
+const MIN_WIDTH: u16 = 64;
+const MIN_HEIGHT: u16 = 20;
+
+pub fn sidebar_width(total_width: u16) -> u16 {
+    if total_width >= 100 {
+        24
+    } else if total_width >= 80 {
+        22
+    } else {
+        18
+    }
+}
+
+/// Inner size of the main content panel for a full terminal size. Shared by
+/// rendering and PTY sizing so the embedded terminal always matches its pane.
+pub fn main_content_size(width: u16, height: u16) -> (u16, u16) {
+    let body_height = height.saturating_sub(3);
+    let main_width = width.saturating_sub(sidebar_width(width));
+    (main_width.saturating_sub(2).max(1), body_height.saturating_sub(2).max(1))
+}
 
 fn title_style() -> Style {
     Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
@@ -89,7 +107,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     render_header(frame, app, chunks[0]);
     let body = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(23), Constraint::Min(40)])
+        .constraints([Constraint::Length(sidebar_width(area.width)), Constraint::Min(40)])
         .split(chunks[1]);
     render_sidebar(frame, app, body[0]);
     render_main(frame, app, body[1]);
@@ -177,6 +195,21 @@ fn render_sidebar(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_main(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(term) = &app.terminal {
+        let title = if term.scroll_offset() > 0 {
+            format!(
+                " Shell — embedded Bash · scrollback +{} (Shift+PgDn to bottom) · F10 close ",
+                term.scroll_offset()
+            )
+        } else {
+            format!(" Shell — embedded Bash · {}×{} · F10 close ", term.cols(), term.rows())
+        };
+        let block = block_with_title(title, Color::Cyan);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        frame.render_widget(Paragraph::new(term.render_lines()), inner);
+        return;
+    }
     let title = format!(" {} — {} ", app.module.title(), app.module.tagline());
     let block = block_with_title(title, Color::Cyan);
     let inner = block.inner(area);
@@ -734,6 +767,7 @@ fn render_storage(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(Paragraph::new(Span::styled("No block devices were reported by lsblk.", dim_style())), area);
         return;
     }
+    let compact = area.width < 56;
     let wide = area.width >= 92;
     let rows: Vec<Row> = app
         .storage
@@ -742,6 +776,14 @@ fn render_storage(frame: &mut Frame, app: &App, area: Rect) {
         .map(|r| {
             let mount = if r.mountpoints.is_empty() { "—".to_string() } else { r.mountpoints.clone() };
             let fstype = if r.fstype.is_empty() { "—".to_string() } else { r.fstype.clone() };
+            if compact {
+                return Row::new(vec![
+                    Cell::from(r.name.clone()),
+                    Cell::from(format_bytes(r.size)),
+                    Cell::from(r.kind.clone()),
+                    Cell::from(mount),
+                ]);
+            }
             let mut cells = vec![
                 Cell::from(r.name.clone()),
                 Cell::from(format_bytes(r.size)),
@@ -756,7 +798,17 @@ fn render_storage(frame: &mut Frame, app: &App, area: Rect) {
             Row::new(cells)
         })
         .collect();
-    let (header, widths) = if wide {
+    let (header, widths) = if compact {
+        (
+            Row::new(vec!["Name", "Size", "Type", "Mountpoints"]).style(header_style()),
+            vec![
+                Constraint::Length(12),
+                Constraint::Length(8),
+                Constraint::Length(5),
+                Constraint::Min(10),
+            ],
+        )
+    } else if wide {
         (
             Row::new(vec!["Name", "Size", "Type", "FSType", "Mountpoints", "Label", "Model"]).style(header_style()),
             vec![
@@ -826,7 +878,12 @@ fn render_settings(frame: &mut Frame, app: &App, area: Rect) {
     let header = Row::new(vec!["Setting", "Current value", "Action"]).style(header_style());
     let mut state = TableState::default();
     state.select(Some(app.settings_selected.min(values.len() - 1)));
-    let table = Table::new(rows, [Constraint::Length(24), Constraint::Min(14), Constraint::Length(8)])
+    let setting_widths = if area.width < 56 {
+        [Constraint::Length(21), Constraint::Min(9), Constraint::Length(6)]
+    } else {
+        [Constraint::Length(24), Constraint::Min(14), Constraint::Length(8)]
+    };
+    let table = Table::new(rows, setting_widths)
         .header(header)
         .column_spacing(1)
         .highlight_symbol("› ")
@@ -959,26 +1016,35 @@ fn render_maintenance(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_shell(frame: &mut Frame, app: &App, area: Rect) {
     let user_line = match &app.shell_target_user {
-        Some(user) => format!("Bash will run as '{user}' (the account that launched the Control Center)."),
-        None => "Bash will run as the account running the Control Center (root, if it was started via sudo from a login).".to_string(),
+        Some(user) => format!("The shell runs as '{user}' (the account that launched the Control Center)."),
+        None => "The shell runs as the account running the Control Center.".to_string(),
     };
     let lines = vec![
-        Line::from(Span::styled("Interactive Bash shell", title_style())),
+        Line::from(Span::styled("Embedded Bash terminal", title_style())),
         Line::from(""),
-        Line::from("The Control Center does not emulate a terminal. It hands the real console to Bash: job control (Ctrl+Z, fg, bg), Ctrl+C, line editing, colours, UTF-8 and terminal resizing all work exactly as in a normal Linux login shell."),
+        Line::from("Press Enter to open a real Bash shell inside the Control Center. It runs on a pseudo-terminal with interactive input/output, ANSI colours, signals, resizing, foreground/background jobs and job control."),
+        Line::from(""),
+        Line::from(Span::styled("Interactive terminal controls", label_style())),
+        Line::from("  Enter    open the embedded Bash terminal"),
+        Line::from("  F10      close the terminal session and return to the Control Center"),
+        Line::from("  exit     end the shell and return (Ctrl+D also ends Bash)"),
+        Line::from("  Shift+PgUp / Shift+PgDn  scroll terminal scrollback"),
+        Line::from("  Ctrl+C   interrupt the running command (not the Control Center)"),
+        Line::from(""),
+        Line::from(Span::styled("Full-screen Bash hand-off", label_style())),
+        Line::from("  Press h to hand the entire real console to a Bash login shell until exit."),
+        Line::from("  Useful for full-screen terminal applications; the Control Center resumes on exit."),
         Line::from(""),
         Line::from(Span::styled(user_line, value_style())),
         Line::from(""),
-        Line::from("Type exit (or press Ctrl+D) in the shell to return to the Control Center."),
-        Line::from(""),
         Line::from(Span::styled("Things to try", label_style())),
-        Line::from("  astra-ctl info                     system summary"),
+        Line::from("  astra-ctl info                         system summary"),
         Line::from("  sudo apt update && sudo apt upgrade    keep Astra OS updated"),
-        Line::from("  nmcli device wifi list            wireless networks"),
-        Line::from("  systemctl status NetworkManager   service health"),
-        Line::from("  astra-installer                   install Astra OS to disk"),
+        Line::from("  nmcli device wifi list                wireless networks"),
+        Line::from("  systemctl status NetworkManager       service health"),
+        Line::from("  astra-installer                       install Astra OS to disk"),
         Line::from(""),
-        Line::from(Span::styled("Press Enter to open Bash.", title_style())),
+        Line::from(Span::styled("Press Enter for the embedded Bash terminal · h for full-screen Bash.", title_style())),
     ];
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
@@ -1011,17 +1077,20 @@ fn footer_hints(app: &App) -> String {
             }
         }
         Module::Maintenance => "↑↓ Select · Enter Run · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
-        Module::Shell => "Enter Open Bash shell · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Shell => "Enter Embedded terminal · h Full-screen Bash · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
     }
 }
 
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let width = area.width as usize;
+    let hint = |text: &str| truncate_chars(text, width);
     let line = match &app.mode {
-        Mode::Input(_) => Line::from(Span::styled(" Enter Confirm · Esc Cancel · ←→ Home End Edit · Ctrl+U Clear line ", label_style())),
-        Mode::Confirm(_) => Line::from(Span::styled(" y Confirm · n / Enter / Esc Cancel ", warn_style())),
-        Mode::Message(_) => Line::from(Span::styled(" ↑↓ PgUp PgDn Home End Scroll · Enter / Esc Close ", label_style())),
-        Mode::Help => Line::from(Span::styled(" ↑↓ PgUp PgDn Scroll · Esc / F1 / Enter Close help ", label_style())),
-        Mode::Job => Line::from(Span::styled(" Operation in progress — output streams live; keys are ignored until it finishes ", label_style())),
+        Mode::Input(_) => Line::from(Span::styled(hint(" Enter Confirm · Esc Cancel · ←→ Home End Edit · Ctrl+U Clear line "), label_style())),
+        Mode::Confirm(_) => Line::from(Span::styled(hint(" y Confirm · n / Enter / Esc Cancel "), warn_style())),
+        Mode::Message(_) => Line::from(Span::styled(hint(" ↑↓ PgUp PgDn Home End Scroll · Enter / Esc Close "), label_style())),
+        Mode::Help => Line::from(Span::styled(hint(" ↑↓ PgUp PgDn Scroll · Esc / F1 / Enter Close help "), label_style())),
+        Mode::Terminal => Line::from(Span::styled(hint(" Embedded Bash terminal · F10 close · Shift+PgUp/PgDn scroll · type exit to return "), title_style())),
+        Mode::Job => Line::from(Span::styled(hint(" Operation in progress — output streams live; keys are ignored until it finishes "), label_style())),
         Mode::Normal => {
             if let Some(status) = &app.status {
                 let (prefix, style) = match status.kind {
@@ -1033,7 +1102,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
                 let limit = area.width.saturating_sub(2) as usize;
                 Line::from(Span::styled(truncate_chars(&text, limit), style))
             } else {
-                Line::from(Span::styled(format!(" {}", footer_hints(app)), dim_style()))
+                Line::from(Span::styled(truncate_chars(&format!(" {}", footer_hints(app)), width), dim_style()))
             }
         }
     };
@@ -1042,7 +1111,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_modal(frame: &mut Frame, app: &App, area: Rect) {
     match &app.mode {
-        Mode::Normal => {}
+        Mode::Normal | Mode::Terminal => {}
         Mode::Input(input) => render_input_modal(frame, input, area),
         Mode::Confirm(confirm) => render_confirm_modal(frame, confirm, area),
         Mode::Message(msg) => render_message_modal(frame, msg, area),
@@ -1225,7 +1294,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from(" Settings    Enter edit · h host · t zone · n NTP · k keymap · l locale"));
     lines.push(Line::from("             u users: n new · p password · g groups · x delete · v info"));
     lines.push(Line::from(" Maintenance Enter run selected action"));
-    lines.push(Line::from(" Shell       Enter opens Bash as a real login shell; exit returns"));
+    lines.push(Line::from(" Shell       Enter opens embedded PTY Bash; F10 closes; exit returns"));
+    lines.push(Line::from("             h hands the real console to a full-screen Bash shell"));
     section("Safety", &mut lines);
     lines.push(Line::from(" Destructive actions ask y/n first. Passwords go to chpasswd via stdin."));
     lines.push(Line::from(" Jobs stream real command output; press Enter on the result to refresh."));

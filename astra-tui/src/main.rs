@@ -5,6 +5,7 @@ mod jobs;
 mod model;
 mod shell;
 mod system;
+mod terminal;
 mod ui;
 mod views;
 
@@ -161,7 +162,9 @@ fn event_loop(
             continue;
         }
 
-        let timeout = if app.job.is_some() {
+        let timeout = if app.terminal.is_some() {
+            Duration::from_millis(25)
+        } else if app.job.is_some() {
             Duration::from_millis(100)
         } else if app.module == Module::Overview {
             Duration::from_millis(500)
@@ -171,7 +174,10 @@ fn event_loop(
 
         if event::poll(timeout)? {
             match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
+                Event::Key(key) if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat => {
+                    app.handle_key(key)
+                }
+                Event::Resize(width, height) => app.handle_resize(width, height),
                 _ => {}
             }
         }
