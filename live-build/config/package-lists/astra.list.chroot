@@ -6,7 +6,9 @@ dpkg
 bash
 bash-completion
 ca-certificates
+console-data
 console-setup
+console-setup-linux
 coreutils
 curl
 dbus
