@@ -24,8 +24,9 @@ and from normal getty logins on `tty2` and above.
 | Storage | `parted`, `gdisk`, `e2fsprogs`, `dosfstools`, `mtools`, `rsync`, `lsblk` |
 | Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64) |
 | Control Center | Rust + Ratatui + Crossterm (`astra-tui`) |
-| Installer | Text-mode `astra-installer` (whiptail + mature system tools) |
-| Management CLI | `astra-ctl`, `astra-selftest`, `astra-autotest` |
+| Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, dual-boot detection and verification |
+| Management CLI | `astra-ctl`, `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot` |
+| First boot & recovery | One-time `astra-firstboot` setup wizard; health checks, diagnostic reports, package repair, persistent logs and recovery guidance |
 | Packaging | Native `.deb` packages: `astra-base-files`, `astra-tui`, `astra-installer` |
 | Automation | GitHub Actions: unit tests, ShellCheck, ISO builds, QEMU boot/install tests |
 
@@ -60,9 +61,14 @@ docs/                            User guide, architecture, testing and status
 5. Live boot logs in automatically on `tty1` as `astra` and starts the Control
    Center. Press **i** on Overview (or run `astra-installer` in Bash) to install
    to a disk.
+6. After an installation, the first `tty1` login runs the one-time
+   `astra-firstboot` setup wizard (hostname, timezone/NTP, locale, keyboard,
+   network status and health check) before starting the Control Center.
 
 See [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for persistence, installation
-modes, dual boot, keybindings and troubleshooting.
+modes, dual boot, keybindings and troubleshooting, plus
+[docs/SECURITY.md](docs/SECURITY.md) and
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Building from source
 
@@ -92,8 +98,11 @@ bash tests/unit/test-installer.sh
 
 The status of each capability — compiled, built, boot-tested, installed and
 functionally tested — is recorded honestly in [docs/TESTING.md](docs/TESTING.md)
-and updated by CI runs. A component is not claimed as working unless a test or
-build produced evidence for it.
+and updated by CI runs. Measured resource usage and TUI responsiveness are
+recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+The security model, hardening defaults and limitations are documented in
+[docs/SECURITY.md](docs/SECURITY.md). A component is not claimed as working
+unless a test or build produced evidence for it.
 
 ## License
 
