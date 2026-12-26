@@ -1,0 +1,48 @@
+name: ARM64 QEMU debug (reuse built ISO)
+
+on:
+  push:
+    paths:
+      - '.github/arm64-debug-trigger'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  arm64-debug:
+    name: Reuse arm64 ISO and test UEFI boot
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download existing arm64 ISO artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN_ID: '51874303782'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" -n astra-os-arm64 -D dist
+          ls -lh dist
+      - name: Install QEMU tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso python3-pexpect
+      - name: Inspect firmware and ISO
+        run: |
+          echo "--- firmware files ---"
+          ls -l /usr/share/AAVMF /usr/share/edk2/aarch64 /usr/share/qemu-efi-aarch64 2>/dev/null || true
+          ISO="$(ls dist/astra-os-*-arm64.iso | head -n 1)"
+          rm -rf /tmp/armiso && mkdir -p /tmp/armiso
+          xorriso -indev "$ISO" -osirrox on -extract /boot /tmp/armiso/boot >/dev/null 2>&1 || true
+          echo "--- ISO /boot files ---"
+          find /tmp/armiso/boot -maxdepth 2 -type f | sort | head -n 40 || true
+          file /tmp/armiso/boot/grub/*.efi 2>/dev/null || true
+          if [ -f /tmp/armiso/boot/grub/efi.img ]; then
+            echo "--- efi.img identified ---"
+            file /tmp/armiso/boot/grub/efi.img
+          fi
+      - name: Live ISO boot + in-guest selftest (UEFI)
+        timeout-minutes: 25
+        run: bash tests/qemu/live-boot.sh arm64 uefi

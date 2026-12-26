@@ -41,9 +41,10 @@ detect_firmware() {
     done
   elif [ "$arch" = "arm64" ]; then
     for base in /usr/share/AAVMF /usr/share/qemu-efi-aarch64 /usr/share/edk2/aarch64; do
-      for code in AAVMF_CODE.fd AAVMF_CODE.no-secboot.fd AAVMF_CODE.ms.fd QEMU_EFI.fd; do
+      # Prefer the non-Secure-Boot firmware: Astra's ISO uses unsigned GRUB.
+      for code in AAVMF_CODE.no-secboot.fd AAVMF_CODE.fd AAVMF_CODE.ms.fd QEMU_EFI.fd; do
         [ -r "$base/$code" ] || continue
-        for vars in AAVMF_VARS.fd AAVMF_VARS.ms.fd; do
+        for vars in AAVMF_VARS.fd AAVMF_VARS.no-secboot.fd AAVMF_VARS.ms.fd; do
           if [ -r "$base/$vars" ]; then UEFI_CODE="$base/$code"; UEFI_VARS_TEMPLATE="$base/$vars"; return 0; fi
         done
       done
@@ -81,6 +82,7 @@ build_qemu_args() {
   if [ "$firmware" = "uefi" ]; then
     detect_firmware "$arch" || die "UEFI firmware not found for $arch"
     [ -n "${UEFI_VARS_WORK:-}" ] || die "UEFI_VARS_WORK not set"
+    echo "[qemu-test] UEFI firmware: $UEFI_CODE (vars: $UEFI_VARS_WORK)" >&2
     _args+=(
       -drive "if=pflash,format=raw,unit=0,readonly=on,file=$UEFI_CODE"
       -drive "if=pflash,format=raw,unit=1,file=$UEFI_VARS_WORK"
