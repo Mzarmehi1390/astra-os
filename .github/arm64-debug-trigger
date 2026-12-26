@@ -1,1 +1,1 @@
-trigger 6: inspect arm64 efi.img GRUB stub content
+trigger 7: probe arm64 CPU models, accel modes, transports against existing ISO
