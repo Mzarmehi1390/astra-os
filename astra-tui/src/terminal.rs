@@ -301,11 +301,11 @@ impl EmbeddedTerminal {
             return Ok(());
         }
         self.session.resize(rows, cols)?;
-        self.parser.screen_mut().set_size(rows, cols);
+        self.parser.set_size(rows, cols);
         self.rows = rows;
         self.cols = cols;
         self.scroll_offset = 0;
-        self.parser.screen_mut().set_scrollback(0);
+        self.parser.set_scrollback(0);
         Ok(())
     }
 
@@ -317,7 +317,7 @@ impl EmbeddedTerminal {
         let bytes = encode_key(key, application_cursor);
         if !bytes.is_empty() {
             self.scroll_offset = 0;
-            self.parser.screen_mut().set_scrollback(0);
+            self.parser.set_scrollback(0);
             self.session.write(&bytes)?;
         }
         Ok(())
@@ -330,7 +330,7 @@ impl EmbeddedTerminal {
     pub fn scroll(&mut self, delta: isize) {
         let new_offset = (self.scroll_offset as isize + delta).clamp(0, SCROLLBACK_LINES as isize) as usize;
         self.scroll_offset = new_offset;
-        self.parser.screen_mut().set_scrollback(self.scroll_offset);
+        self.parser.set_scrollback(self.scroll_offset);
     }
 
     pub fn scroll_offset(&self) -> usize {
@@ -362,7 +362,7 @@ impl EmbeddedTerminal {
                     if cell.is_wide_continuation() {
                         symbol.clear();
                     } else if cell.has_contents() {
-                        symbol = cell.contents().to_string();
+                        symbol = cell.contents();
                     }
                     style = cell_style(cell);
                 }
@@ -398,9 +398,6 @@ fn cell_style(cell: &vt100::Cell) -> Style {
         .bg(map_color(cell.bgcolor()));
     if cell.bold() {
         style = style.add_modifier(Modifier::BOLD);
-    }
-    if cell.dim() {
-        style = style.add_modifier(Modifier::DIM);
     }
     if cell.italic() {
         style = style.add_modifier(Modifier::ITALIC);
