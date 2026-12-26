@@ -54,7 +54,7 @@ if [ "$MODE" = "free" ]; then
     LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
     for _ in $(seq 1 20); do [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] && break; sleep 0.5; done
     [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] || die "loop partitions did not appear for $LOOP"
-    $SUDO mkfs.vfat -F 32 -n EXISTING_ESP "${LOOP}p1" >/dev/null
+    $SUDO mkfs.vfat -F 32 -n EXISTINGESP "${LOOP}p1" >/dev/null
     $SUDO mkfs.ext4 -F -q -L EXISTING_ROOT "${LOOP}p2" >/dev/null
     $SUDO losetup -d "$LOOP"
     LOOP=""
