@@ -78,6 +78,12 @@ check_ok size_at_least 4096.5 3072
 check_fail size_at_least 2048 3072
 check_fail size_at_least "" 3072
 
+# required_space_mib: source + margin, respecting the minimum floor
+assert_eq "$(required_space_mib 1000 512 3072)" "3072" "required space uses minimum floor"
+assert_eq "$(required_space_mib 4096 512 3072)" "4608" "required space adds margin to source"
+assert_eq "$(required_space_mib "" 0 4096)" "4096" "required space handles empty source"
+assert_eq "$(required_space_mib 2048.4 512.2 1024)" "2561" "required space rounds MiB"
+
 # partition_table_type using a mocked parted.
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/parted" <<'EOF'

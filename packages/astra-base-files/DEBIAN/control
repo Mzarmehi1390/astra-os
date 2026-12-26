@@ -4,7 +4,7 @@ Section: admin
 Priority: required
 Architecture: all
 Maintainer: Astra OS Contributors <astra@users.noreply.github.com>
-Depends: bash, coreutils, systemd, sudo, adduser
+Depends: bash, coreutils, systemd, sudo, adduser, whiptail
 Description: Astra OS identity, defaults and system utilities
  Provides the Astra OS release identity, APT/systemd defaults, console
  integration for the Astra Control Center, self-test tooling and the

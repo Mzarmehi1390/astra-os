@@ -410,7 +410,12 @@ impl SettingsData {
             .unwrap_or_default();
         if data.locales.is_empty() {
             data.locales = run_capture("locale", &["-a"])
-                .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+                .map(|s| {
+                    s.lines()
+                        .map(|l| l.trim().replace(".utf8", ".UTF-8"))
+                        .filter(|l| !l.is_empty())
+                        .collect()
+                })
                 .unwrap_or_default();
         }
         data

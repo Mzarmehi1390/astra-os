@@ -115,6 +115,18 @@ cmd_health() {
     fail "cannot write to /run"
   fi
 
+  local root_pct
+  root_pct="$(df -P / 2>/dev/null | awk 'NR == 2 { gsub(/%/, "", $5); print $5 }')"
+  if [ -n "$root_pct" ] && [ "$root_pct" -ge 95 ]; then
+    fail "root filesystem is ${root_pct}% full"
+  elif [ -n "$root_pct" ] && [ "$root_pct" -ge 85 ]; then
+    warn "root filesystem is ${root_pct}% full"
+  elif [ -n "$root_pct" ]; then
+    ok "root filesystem usage: ${root_pct}%"
+  else
+    warn "could not read root filesystem usage"
+  fi
+
   status="$(systemctl is-active NetworkManager.service 2>/dev/null || true)"
   if [ "$status" = "active" ]; then ok "NetworkManager active"; else warn "NetworkManager is ${status:-unknown}"; fi
 
@@ -122,36 +134,249 @@ cmd_health() {
   failed_units="$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $2}' | tr '\n' ' ')"
   if [ -z "$failed_units" ]; then ok "no failed systemd units"; else warn "failed units: $failed_units"; fi
 
-  if [ "${#failed_units}" -gt 0 ] && [ "$failures" -eq 0 ]; then :; fi
+  if compgen -G "/boot/vmlinuz-*" >/dev/null 2>&1; then ok "kernel image present in /boot"; else fail "kernel image missing in /boot"; fi
+  if compgen -G "/boot/initrd.img-*" >/dev/null 2>&1; then ok "initramfs image present in /boot"; else fail "initramfs image missing in /boot"; fi
+  if [ -s /boot/grub/grub.cfg ]; then
+    ok "GRUB configuration present (/boot/grub/grub.cfg)"
+  elif [ "$(astra_mode)" = "live" ]; then
+    warn "installed GRUB menu not present on the live medium (expected)"
+  else
+    fail "GRUB configuration missing (/boot/grub/grub.cfg)"
+  fi
+  if [ -d /sys/firmware/efi ]; then
+    if compgen -G "/boot/efi/EFI/astra/grub*.efi" >/dev/null 2>&1 || compgen -G "/boot/efi/EFI/BOOT/BOOT*.EFI" >/dev/null 2>&1; then
+      ok "UEFI GRUB/fallback loader files present"
+    elif [ "$(astra_mode)" = "live" ]; then
+      warn "UEFI files are on the live medium, not in /boot/efi"
+    else
+      warn "no GRUB EFI files found under /boot/efi/EFI/{astra,BOOT}"
+    fi
+  fi
+
+  if [ "$(id -u)" -eq 0 ] && command -v visudo >/dev/null 2>&1; then
+    if visudo -c >/dev/null 2>&1; then ok "sudoers syntax valid"; else fail "sudoers syntax invalid"; fi
+  elif command -v visudo >/dev/null 2>&1; then
+    warn "sudoers syntax validation skipped (run health as root)"
+  fi
+
+  local apt_sources=0 f
+  for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+    [ -f "$f" ] || continue
+    if grep -qE '^[[:space:]]*deb(-src)?[[:space:]]' "$f" 2>/dev/null; then apt_sources=$((apt_sources + 1)); fi
+  done
+  if [ "$apt_sources" -gt 0 ]; then ok "APT sources configured"; else fail "no APT sources configured"; fi
+
+  if command -v timedatectl >/dev/null 2>&1; then
+    local synced
+    synced="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
+    if [ "$synced" = "yes" ]; then ok "system clock is NTP-synchronized"; else warn "system clock not yet NTP-synchronized"; fi
+  fi
+
   echo "Summary: $failures failure(s), $warnings warning(s)"
   [ "$failures" -eq 0 ]
+}
+
+cmd_logs() {
+  local lines="${1:-200}" out rc
+  case "$lines" in
+    ''|*[!0-9]*) lines=200 ;;
+  esac
+  if ! command -v journalctl >/dev/null 2>&1; then
+    echo "astra-ctl logs: journalctl is not available" >&2
+    return 1
+  fi
+  out="$(journalctl -b -p 3 --no-pager -n "$lines" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out"
+    return "$rc"
+  fi
+  if [ -z "$out" ]; then
+    echo "No error-priority journal entries in this boot."
+    return 0
+  fi
+  printf '%s\n' "$out"
+}
+
+generate_report() {
+  local f
+  echo "Astra OS diagnostic report"
+  echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "Astra version: $VERSION"
+  echo "Mode: $(astra_mode)"
+  echo ""
+  echo "===== System ====="
+  uname -a 2>&1 || true
+  if [ -r /etc/os-release ]; then
+    sed 's/^/  /' /etc/os-release
+  fi
+  echo "Hostname: $(hostname 2>/dev/null || echo unknown)"
+  echo ""
+  echo "===== Hardware ====="
+  echo "CPU: $(cpu_model)"
+  echo "Logical CPUs: $(nproc 2>/dev/null || echo unknown)"
+  awk '/^MemTotal:|^MemAvailable:/ { print "  " $0 }' /proc/meminfo 2>/dev/null || true
+  for f in /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/bios_version; do
+    if [ -r "$f" ]; then echo "$(basename "$f"): $(cat "$f")"; fi
+  done
+  echo ""
+  echo "===== Kernel command line and load ====="
+  cat /proc/cmdline 2>/dev/null || true
+  cat /proc/loadavg 2>/dev/null || true
+  awk '{ print "uptime_seconds=" $1 }' /proc/uptime 2>/dev/null || true
+  echo ""
+  echo "===== systemd ====="
+  systemctl is-system-running 2>&1 || true
+  systemctl --failed --no-pager --plain 2>&1 || true
+  echo ""
+  echo "===== Boot artifacts ====="
+  ls -l /boot 2>&1 | head -n 30 || true
+  if [ -r /etc/default/grub ]; then
+    echo "--- /etc/default/grub ---"
+    grep -vE '^[[:space:]]*(#|$)' /etc/default/grub 2>/dev/null | head -n 30 || true
+  fi
+  if [ -d /sys/firmware/efi ]; then
+    echo "Firmware: UEFI"
+    efibootmgr -v 2>&1 | head -n 30 || true
+  else
+    echo "Firmware: BIOS/legacy"
+  fi
+  if [ -s /boot/grub/grub.cfg ]; then
+    echo "GRUB menu entries:"
+    grep -E '^[[:space:]]*(menuentry|submenu)[[:space:]]' /boot/grub/grub.cfg 2>/dev/null | head -n 20 || true
+  fi
+  echo ""
+  echo "===== Storage ====="
+  lsblk -o NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS 2>&1 | head -n 60 || true
+  echo "--- df -hT ---"
+  df -hT 2>&1 | head -n 30 || true
+  echo ""
+  echo "===== Network ====="
+  ip -brief addr show 2>&1 || true
+  ip route show 2>&1 || true
+  if command -v nmcli >/dev/null 2>&1; then
+    nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>&1 || true
+  fi
+  if [ -r /etc/resolv.conf ]; then
+    echo "--- /etc/resolv.conf ---"
+    sed 's/^/  /' /etc/resolv.conf | head -n 20
+  fi
+  echo ""
+  echo "===== Packages and repositories ====="
+  echo "Installed packages: $(dpkg-query -W -f='${Package}\n' 2>/dev/null | wc -l | tr -d ' ')"
+  echo "dpkg audit:"
+  dpkg --audit 2>&1 || true
+  echo "APT sources:"
+  for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+    [ -f "$f" ] || continue
+    echo "--- $f ---"
+    grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null | sed 's/^/  /' || true
+  done
+  echo ""
+  echo "===== Access and security ====="
+  for grp in sudo astra-tui; do
+    if getent group "$grp" >/dev/null 2>&1; then
+      echo "Group $grp: $(getent group "$grp" | cut -d: -f4)"
+    else
+      echo "Group $grp: not present"
+    fi
+  done
+  for f in /etc/sudoers /etc/sudoers.d/astra-tui; do
+    if [ -e "$f" ]; then
+      stat -c '%A %U:%G %n' "$f" 2>&1 || true
+      if [ "$f" = "/etc/sudoers.d/astra-tui" ] && [ -r "$f" ]; then
+        sed 's/^/  /' "$f"
+      fi
+    fi
+  done
+  echo ""
+  echo "===== Health checks ====="
+  cmd_health 2>&1 || true
+  echo ""
+  echo "===== Recent journal errors (this boot) ====="
+  journalctl -b -p 3 --no-pager -n 60 2>&1 || true
+  echo ""
+  echo "End of Astra OS diagnostic report"
+}
+
+cmd_report() {
+  local output="${1:-}"
+  if [ -n "$output" ]; then
+    if ! ( umask 077; generate_report > "$output" ); then
+      echo "astra-ctl report: cannot write $output" >&2
+      return 1
+    fi
+    echo "Diagnostic report written to $output"
+  else
+    generate_report
+  fi
+}
+
+cmd_repair() {
+  local rc=0
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "astra-ctl repair must run as root" >&2
+    return 1
+  fi
+  echo "==> Reconfiguring partially installed packages (dpkg --configure -a)"
+  if ! dpkg --configure -a; then
+    rc=1
+  fi
+  if [ "$rc" -eq 0 ]; then
+    echo "==> Fixing broken dependencies (apt-get -f install -y)"
+    if ! DEBIAN_FRONTEND=noninteractive apt-get -f install -y \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold; then
+      rc=1
+    fi
+  fi
+  if [ "$rc" -eq 0 ]; then
+    echo "==> Checking package database (apt-get check)"
+    if ! apt-get check; then
+      rc=1
+    fi
+  fi
+  if [ "$rc" -eq 0 ]; then
+    echo "ASTRA-REPAIR: PASS"
+  else
+    echo "ASTRA-REPAIR: FAIL"
+  fi
+  return "$rc"
 }
 
 cmd_help() {
   cat <<'EOF'
 astra-ctl — Astra OS information and health helper
 
-Usage: astra-ctl <command>
+Usage: astra-ctl <command> [arguments]
 
 Commands:
-  info      Show release, hardware, network, storage and service summary
-  health    Run read-only health checks (exit 1 on failures)
-  mode      Print 'live' or 'installed'
-  version   Print the Astra OS version
-  selftest  Run the full Astra OS self-test
-  help      Show this help
+  info                Show release, hardware, network, storage and service summary
+  health              Run read-only health checks (exit 1 on failures)
+  logs [lines]        Show error-priority journal entries from this boot
+  report [file]       Generate a comprehensive diagnostic report (or write to file)
+  repair              Repair package state (dpkg --configure -a, apt-get -f install)
+  mode                Print 'live' or 'installed'
+  version             Print the Astra OS version
+  selftest            Run the full Astra OS self-test
+  bench               Run reproducible performance measurements (astra-bench)
+  help                Show this help
 
 The interactive Control Center is started with: astra-tui
 System installation from the live medium: astra-installer
+Live persistence management: astra-persistence
 EOF
 }
 
 case "$CMD" in
   info) cmd_info ;;
   health) cmd_health ;;
+  logs) cmd_logs "${2:-}" ;;
+  report) cmd_report "${2:-}" ;;
+  repair) cmd_repair ;;
   mode) cmd_mode ;;
   version) cmd_version ;;
   selftest) exec /usr/bin/astra-selftest ;;
+  bench) exec /usr/bin/astra-bench ;;
   help|-h|--help) cmd_help ;;
   *) echo "astra-ctl: unknown command '$CMD'" >&2; cmd_help >&2; exit 2 ;;
 esac

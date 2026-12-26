@@ -22,6 +22,8 @@ MNT="${ASTRA_INSTALL_MNT:-/mnt/astra-install}"
 LOG="${ASTRA_INSTALLER_LOG:-/var/log/astra-installer.log}"
 MIN_DISK_MIB=4096
 MIN_FREE_MIB=3072
+SOURCE_MARGIN_MIB=512
+ESP_MIB=512
 SOURCE_FS="$(findmnt -n -o FSTYPE / 2>/dev/null || echo unknown)"
 UEFI=0
 [ -d /sys/firmware/efi ] && UEFI=1
@@ -44,6 +46,8 @@ ESP_PART=""
 ROOT_PART=""
 ROOT_UUID=""
 ESP_UUID=""
+EFI_FALLBACK_PATH=""
+REQUIRED_ROOT_MIB=""
 CLEANED=0
 
 usage() {
@@ -92,6 +96,11 @@ cleanup() {
   trap - ERR
   set +e
   if mountpoint -q "$MNT" 2>/dev/null; then
+    # Retain the installer log on the target even after a failed attempt so
+    # the installed system carries the recovery evidence.
+    if [ -d "$MNT/var/log" ] && [ -f "$LOG" ]; then
+      cp "$LOG" "$MNT/var/log/astra-installer.log" 2>/dev/null || true
+    fi
     sync
     umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R "$MNT" 2>/dev/null || true; }
     if mountpoint -q "$MNT" 2>/dev/null; then
@@ -108,10 +117,13 @@ on_err() {
   if [ -f "$LOG" ]; then
     tail -n 25 "$LOG" 2>/dev/null | sed 's/^/  | /' >&2 || true
   fi
+  log "Recovery: the running live system is unchanged; the target ${DISK:-disk} may be partially written. Full log: $LOG. Inspect the layout with lsblk/parted, then re-run astra-installer (wipe mode erases the target again; free mode needs unallocated space)."
   exit "$rc"
 }
 trap on_err ERR
 trap cleanup EXIT
+trap 'log "Interrupted by SIGINT."; exit 130' INT
+trap 'log "Terminated by SIGTERM."; exit 143' TERM
 
 run_step() {
   local desc="$1"; shift
@@ -178,6 +190,48 @@ disk_tran() {
 
 disk_size_bytes() {
   blockdev --getsize64 "$1" 2>/dev/null || echo 0
+}
+
+source_used_mib() {
+  du -smx / 2>/dev/null | awk '{ print $1 + 0; exit }'
+}
+
+# Measure the live root once; require room for the copied system plus a margin.
+ensure_required_space() {
+  [ -n "$REQUIRED_ROOT_MIB" ] && return 0
+  local src
+  src="$(source_used_mib || echo 0)"
+  REQUIRED_ROOT_MIB="$(required_space_mib "${src:-0}" "$SOURCE_MARGIN_MIB" "$MIN_FREE_MIB")"
+}
+
+required_disk_mib() {
+  local extra=0
+  [ "$UEFI" -eq 1 ] && extra="$ESP_MIB"
+  required_space_mib "$REQUIRED_ROOT_MIB" "$extra" "$MIN_DISK_MIB"
+}
+
+existing_os_lines() {
+  local disk="$1" dev os kind rest
+  while IFS=: read -r dev os kind rest; do
+    [ -n "$dev" ] || continue
+    case "$dev" in
+      "$disk"*) printf '  %s: %s (%s)\n' "$dev" "$os" "$kind" ;;
+    esac
+  done < <(timeout 10 os-prober 2>/dev/null || true)
+}
+
+portable_note() {
+  local disk="$1"
+  if [ "$(disk_tran "$disk")" = "usb" ]; then
+    cat <<EOF
+
+Portable USB target ($disk):
+  Only this disk is modified; the host computer's disks are not touched.
+  On UEFI systems the removable fallback loader is installed (and an NVRAM
+  entry is added on this computer) so the USB disk also boots on other
+  computers with UEFI firmware. BIOS boot code is written to this disk's MBR.
+EOF
+  fi
 }
 
 disk_is_live_source() {
@@ -296,9 +350,9 @@ select_disk_interactive() {
         whiptail_msg "No free space" "$DISK has no unallocated space.\n\nShrink or move an existing partition first, or choose 'Erase disk' mode."
         continue
       fi
-      if ! size_at_least "$FREE_SIZE" "$MIN_FREE_MIB"; then
+      if ! size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB"; then
         whiptail_msg "Not enough free space" \
-          "The largest unallocated region on $DISK is $(format_mib "$FREE_SIZE").\n\nAt least $(format_mib "$MIN_FREE_MIB") of free space is required."
+          "The largest unallocated region on $DISK is $(format_mib "$FREE_SIZE").\n\nThe live root needs at least $(format_mib "$REQUIRED_ROOT_MIB") of free space (including a safety margin)."
         continue
       fi
       if [ "$UEFI" -eq 1 ]; then
@@ -380,6 +434,7 @@ parse_args() {
 
 interactive_plan() {
   local choice summary confirm_text
+  ensure_required_space
   wt --backtitle "$BACKTITLE" --title "Welcome" --msgbox \
     "Astra OS $VERSION installer\n\nThis installer copies the running Astra OS live system onto a disk and makes it bootable.\n\nFirmware mode detected: $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\nArchitecture: $DEB_ARCH\n\nYou will choose a target disk, review its current layout, and confirm before anything is written." \
     20 78 || true
@@ -396,11 +451,14 @@ interactive_plan() {
 
   select_disk_interactive "$MODE" || { log "Cancelled by user."; exit 0; }
 
-  local bytes
+  local bytes need_mib os_lines portable
   bytes="$(disk_size_bytes "$DISK")"
+  need_mib="$(required_disk_mib)"
+  os_lines=""
+  portable="$(portable_note "$DISK" || true)"
   if [ "$MODE" = "wipe" ]; then
-    if ! size_at_least "$((bytes / 1048576))" "$MIN_DISK_MIB"; then
-      whiptail_msg "Disk too small" "$DISK is $(disk_size "$DISK"); at least $(format_mib "$MIN_DISK_MIB") is required."
+    if ! size_at_least "$((bytes / 1048576))" "$need_mib"; then
+      whiptail_msg "Disk too small" "$DISK is $(disk_size "$DISK"); at least $(format_mib "$need_mib") is required."
       exit 1
     fi
     if disk_has_mounted_partitions "$DISK"; then
@@ -412,7 +470,8 @@ interactive_plan() {
 
 Plan (UEFI / GPT):
   Partition 1: 512 MiB FAT32 EFI System Partition (/boot/efi), formatted
-  Partition 2: remaining space ext4 root (/), formatted"
+  Partition 2: remaining space ext4 root (/), formatted
+  Required disk space: $(format_mib "$need_mib") (live system + margin + ESP)$portable"
     else
       if [ "$DEB_ARCH" = "arm64" ]; then
         whiptail_msg "UEFI required" "Astra OS on arm64 installs only when the installer is booted in UEFI mode."
@@ -422,7 +481,8 @@ Plan (UEFI / GPT):
 
 Plan (BIOS / msdos):
   Partition 1: whole disk ext4 root (/), formatted
-  GRUB boot code: installed to the disk boot sector"
+  GRUB boot code: installed to the disk boot sector
+  Required disk space: $(format_mib "$need_mib") (live system + margin)$portable"
     fi
     confirm_text="WARNING: ALL DATA ON $DISK WILL BE PERMANENTLY ERASED.\n\n$summary\n\nContinue?"
     if ! wt --backtitle "$BACKTITLE" --title "Confirm disk erase" --defaultno --yesno "$confirm_text" 26 86; then
@@ -440,18 +500,29 @@ Plan (BIOS / msdos):
   else
     # Refresh the validated free region for the chosen disk.
     refresh_free_region "$DISK" || { whiptail_msg "No free space" "No usable free space found on $DISK."; exit 1; }
-    if ! size_at_least "$FREE_SIZE" "$MIN_FREE_MIB"; then
-      whiptail_msg "Not enough free space" "At least $(format_mib "$MIN_FREE_MIB") of contiguous free space is required; found $(format_mib "$FREE_SIZE")."
+    if ! size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB"; then
+      whiptail_msg "Not enough free space" "At least $(format_mib "$REQUIRED_ROOT_MIB") of contiguous free space is required (live system + margin); found $(format_mib "$FREE_SIZE")."
       exit 1
     fi
     local esp_line=""
     if [ "$UEFI" -eq 1 ]; then esp_line="  Existing EFI System Partition reused (not formatted): $ESP_PART"; fi
+    os_lines="$(existing_os_lines "$DISK" || true)"
     summary="$(disk_details "$DISK")
 
 Plan (free space — existing partitions are NOT modified):
   New root partition: $(format_mib "$FREE_SIZE") from ${FREE_START} MiB to ${FREE_END} MiB, ext4, formatted
 $esp_line
-  GRUB: installed for $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) and added to the boot configuration"
+  GRUB: installed for $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) and added to the boot configuration$portable"
+    if [ -n "$os_lines" ]; then
+      summary="$summary
+
+Existing operating system(s) detected by os-prober (preserved):
+$os_lines"
+    else
+      summary="$summary
+
+Existing partitions are preserved and GRUB will probe them for other operating systems."
+    fi
     confirm_text="Review the plan carefully.\n\n$summary\n\nExisting partitions will be preserved. Continue?"
     if ! wt --backtitle "$BACKTITLE" --title "Confirm free-space install" --defaultno --yesno "$confirm_text" 26 86; then
       log "Cancelled by user at confirmation."
@@ -483,11 +554,12 @@ finalize_plan_unattended() {
   FULLNAME_VAL="${FULLNAME_VAL//,/ }"
   validate_fullname "$FULLNAME_VAL" || die "invalid full name"
   validate_password "$PASSWORD_VAL" || die "invalid password (minimum 6 characters, no tabs or line breaks)"
+  ensure_required_space
 
   case "$MODE" in
     wipe)
-      if ! size_at_least "$(( $(disk_size_bytes "$DISK") / 1048576 ))" "$MIN_DISK_MIB"; then
-        die "disk too small: $DISK ($(disk_size "$DISK")); need at least $(format_mib "$MIN_DISK_MIB")"
+      if ! size_at_least "$(( $(disk_size_bytes "$DISK") / 1048576 ))" "$(required_disk_mib)"; then
+        die "disk too small: $DISK ($(disk_size "$DISK")); need at least $(format_mib "$(required_disk_mib)")"
       fi
       if disk_is_live_source "$DISK"; then die "$DISK contains the running live medium"; fi
       if disk_has_mounted_partitions "$DISK"; then die "partitions on $DISK are mounted"; fi
@@ -496,7 +568,7 @@ finalize_plan_unattended() {
       local table
       table="$(partition_table_type "$DISK" || true)"
       if ! refresh_free_region "$DISK"; then die "no unallocated space on $DISK"; fi
-      size_at_least "$FREE_SIZE" "$MIN_FREE_MIB" || die "largest free region is $(format_mib "$FREE_SIZE"); need $(format_mib "$MIN_FREE_MIB")"
+      size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB" || die "largest free region is $(format_mib "$FREE_SIZE"); need $(format_mib "$REQUIRED_ROOT_MIB")"
       if [ "$UEFI" -eq 1 ]; then
         [ "$table" = "gpt" ] || die "UEFI free-space install requires a GPT disk (found: ${table:-unknown})"
         ESP_PART="$(find_esp "$DISK")" || die "no existing EFI System Partition on $DISK"
@@ -746,14 +818,23 @@ EOF
     if [ "$MODE" = "wipe" ] || [ ! -e "$efi_boot_dir/$efi_fallback" ]; then
       install -d -m 0755 "$efi_boot_dir"
       cp "$efi_src" "$efi_boot_dir/$efi_fallback"
+      EFI_FALLBACK_PATH="$efi_boot_dir/$efi_fallback"
       log "==> Installed UEFI fallback loader /EFI/BOOT/$efi_fallback (alongside NVRAM entry EFI/astra)"
     else
+      EFI_FALLBACK_PATH="$efi_boot_dir/$efi_fallback"
       log "==> Keeping existing UEFI fallback loader /EFI/BOOT/$efi_fallback (dual-boot)"
     fi
   fi
 
   # The autotest unit is only used by validation media; disable it on installed systems.
   rm -f "$MNT/etc/systemd/system/multi-user.target.wants/astra-autotest.service"
+
+  # First-boot setup marker: astra-firstboot runs once from the tty1 login
+  # profile to validate/configure hostname, timezone, locale, keyboard and
+  # basic system health.
+  install -d -m 0755 "$target_etc/astra"
+  printf 'first_boot=required\ncreated_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$target_etc/astra/first-boot"
+  chmod 0644 "$target_etc/astra/first-boot"
 
   # Mark the installation and retain the installer log on the target.
   printf 'installed_at=%s\nsource_disk=%s\nmode=%s\nfirmware=%s\n' \
@@ -781,23 +862,53 @@ verify_installation() {
   if ! grep -q "^$USERNAME_VAL:" "$MNT/etc/shadow" 2>/dev/null || ! grep -q "^$USERNAME_VAL:.*:.*:.*:.*:.*:" "$MNT/etc/shadow" 2>/dev/null; then
     ok=0; log "VERIFY FAIL: administrator shadow entry missing"
   fi
-  if ! ls "$MNT"/boot/vmlinuz-* >/dev/null 2>&1; then
+  if [ -z "$(find "$MNT/boot" -maxdepth 1 -type f -name 'vmlinuz-*' -size +0c -print -quit)" ]; then
     ok=0; log "VERIFY FAIL: no kernel image in /boot"
   fi
-  if ! ls "$MNT"/boot/initrd.img-* >/dev/null 2>&1; then
+  if [ -z "$(find "$MNT/boot" -maxdepth 1 -type f -name 'initrd.img-*' -size +0c -print -quit)" ]; then
     ok=0; log "VERIFY FAIL: no initramfs image in /boot"
   fi
   if [ ! -s "$MNT/boot/grub/grub.cfg" ]; then
     ok=0; log "VERIFY FAIL: /boot/grub/grub.cfg missing"
+  else
+    if ! grep -q "$ROOT_UUID" "$MNT/boot/grub/grub.cfg"; then
+      ok=0; log "VERIFY FAIL: GRUB menu does not reference the root filesystem UUID"
+    fi
+    if ! grep -q 'vmlinuz' "$MNT/boot/grub/grub.cfg"; then
+      ok=0; log "VERIFY FAIL: GRUB menu does not reference a Linux kernel"
+    fi
   fi
   if [ "$UEFI" -eq 1 ]; then
-    if ! find "$MNT/boot/efi/EFI/astra" -maxdepth 1 -type f \( -name 'grubx64.efi' -o -name 'grubaa64.efi' -o -name 'grub.efi' \) 2>/dev/null | grep -q .; then
+    if [ -z "$(find "$MNT/boot/efi/EFI/astra" -maxdepth 1 -type f \( -name 'grubx64.efi' -o -name 'grubaa64.efi' -o -name 'grub.efi' \) -print -quit 2>/dev/null)" ]; then
       ok=0; log "VERIFY FAIL: GRUB EFI binary missing under /boot/efi/EFI/astra"
+    fi
+    if [ -z "$EFI_FALLBACK_PATH" ] || [ ! -s "$EFI_FALLBACK_PATH" ]; then
+      ok=0; log "VERIFY FAIL: UEFI fallback loader missing under /boot/efi/EFI/BOOT"
+    fi
+    local efi_entries
+    efi_entries="$(chroot "$MNT" efibootmgr 2>/dev/null || true)"
+    if grep -qi 'astra' <<< "$efi_entries"; then
+      log "Boot config verified: NVRAM boot entry for Astra present"
+    else
+      log "VERIFY NOTE: no NVRAM entry named astra observed; removable fallback loader will be used"
     fi
   else
     if [ ! -s "$MNT/boot/grub/i386-pc/core.img" ]; then
       ok=0; log "VERIFY FAIL: GRUB BIOS core image missing"
     fi
+  fi
+  local admin_groups
+  admin_groups="$(chroot "$MNT" id -nG "$USERNAME_VAL" 2>/dev/null || true)"
+  case " $admin_groups " in
+    *" sudo "*) ;;
+    *) ok=0; log "VERIFY FAIL: administrator $USERNAME_VAL is not in the sudo group" ;;
+  esac
+  case " $admin_groups " in
+    *" astra-tui "*) ;;
+    *) ok=0; log "VERIFY FAIL: administrator $USERNAME_VAL is not in the astra-tui group" ;;
+  esac
+  if [ ! -f "$MNT/etc/astra/first-boot" ]; then
+    ok=0; log "VERIFY FAIL: first-boot setup marker missing"
   fi
   if [ ! -x "$MNT/usr/bin/astra-tui" ] || [ ! -x "$MNT/usr/bin/astra-installer" ]; then
     ok=0; log "VERIFY FAIL: Astra userland missing in target"
@@ -841,7 +952,7 @@ main() {
     interactive_plan
   fi
 
-  log "Plan: mode=$MODE disk=$DISK hostname=$HOSTNAME_VAL user=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)"
+  log "Plan: mode=$MODE disk=$DISK hostname=$HOSTNAME_VAL user=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) transport=$(disk_tran "$DISK") required_root_mib=${REQUIRED_ROOT_MIB:-unknown}"
   if [ "$MODE" = "free" ]; then
     log "Free-space plan: region=${FREE_START}-${FREE_END}MiB size=${FREE_SIZE}MiB esp=${ESP_PART:-none}"
   fi

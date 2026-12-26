@@ -1,0 +1,307 @@
+#!/bin/bash
+# astra-firstboot — one-time post-install setup and validation wizard.
+# Launched from the tty1 login profile while /etc/astra/first-boot exists.
+set -u
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
+MARKER="/etc/astra/first-boot"
+COMPLETE="/etc/astra/firstboot-complete"
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'astra-firstboot: %s\n' "$*" >&2; }
+
+usage() {
+  cat <<EOF
+astra-firstboot $VERSION — Astra OS first-boot setup
+
+Usage:
+  astra-firstboot                Run the one-time setup wizard (requires root)
+  astra-firstboot --unattended   Validate current settings/health without prompts
+  astra-firstboot --check        Verify the tool is available and exit
+  astra-firstboot --help         Show this help
+EOF
+}
+
+trim() {
+  local s="${1:-}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+wt() {
+  local args=() arg
+  for arg in "$@"; do
+    args+=("${arg//\\n/$'\n'}")
+  done
+  whiptail "${args[@]}"
+}
+
+validate_hostname() {
+  local value="$1"
+  [ -n "$value" ] && [ "${#value}" -le 63 ] || return 1
+  case "$value" in localhost|localhost.localdomain) return 1 ;; esac
+  [[ "$value" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
+}
+
+valid_timezone() {
+  timedatectl list-timezones 2>/dev/null | grep -Fxq "$1"
+}
+
+valid_keymap() {
+  localectl list-keymaps 2>/dev/null | grep -Fxq "$1"
+}
+
+valid_locale() {
+  case "$1" in
+    C|POSIX|C.UTF-8|C.utf8) return 0 ;;
+  esac
+  local list
+  list="$(localectl list-locales 2>/dev/null || true)"
+  if [ -n "$list" ] && printf '%s\n' "$list" | grep -Fxq "$1"; then
+    return 0
+  fi
+  list="$(locale -a 2>/dev/null | sed 's/\.utf8$/.UTF-8/' || true)"
+  printf '%s\n' "$list" | grep -Fxq "$1"
+}
+
+current_hostname() {
+  hostnamectl --static 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo astra
+}
+
+current_timezone() {
+  local tz
+  tz="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+  printf '%s' "${tz:-UTC}"
+}
+
+current_keymap() {
+  local km
+  km="$(localectl status 2>/dev/null | awk -F: '/VC Keymap/ { gsub(/^[ \t]+/, "", $2); print $2; exit }' || true)"
+  if [ -z "$km" ] && [ -r /etc/default/keyboard ]; then
+    km="$(awk -F= '/^XKBLAYOUT=/ { gsub(/"/, "", $2); print $2; exit }' /etc/default/keyboard 2>/dev/null || true)"
+  fi
+  printf '%s' "${km:-us}"
+}
+
+current_locale() {
+  local loc=""
+  loc="$(localectl status 2>/dev/null | awk -F: '/System Locale/ { print $2; exit }' | tr ' ' '\n' | sed -n 's/^LANG=//p' | head -n 1 || true)"
+  if [ -z "$loc" ]; then
+    for f in /etc/locale.conf /etc/default/locale; do
+      if [ -r "$f" ]; then
+        loc="$(awk -F= '/^LANG=/ { gsub(/"/, "", $2); print $2; exit }' "$f" 2>/dev/null || true)"
+        [ -n "$loc" ] && break
+      fi
+    done
+  fi
+  if [ -z "$loc" ]; then
+    loc="$(locale 2>/dev/null | awk -F= '/^LANG=/ { print $2; exit }' || true)"
+  fi
+  printf '%s' "${loc:-C.UTF-8}"
+}
+
+apply_hostname() {
+  local value="$1"
+  hostnamectl set-hostname "$value" || return 1
+  if [ -f /etc/hosts ]; then
+    if grep -qE '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
+      sed -i -E "s|^127\.0\.1\.1[[:space:]]+.*|127.0.1.1 $value|" /etc/hosts
+    else
+      printf '127.0.1.1 %s\n' "$value" >> /etc/hosts
+    fi
+  fi
+}
+
+mark_complete() {
+  install -d -m 0755 /etc/astra
+  printf 'completed_utc=%s\nversion=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$VERSION" > "$COMPLETE"
+  chmod 0644 "$COMPLETE"
+  rm -f "$MARKER"
+}
+
+show_network_status() {
+  local status=""
+  if command -v nmcli >/dev/null 2>&1; then
+    status="$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>&1 || true)"
+  fi
+  local addrs=""
+  if command -v ip >/dev/null 2>&1; then
+    addrs="$(ip -brief addr show scope global 2>&1 || true)"
+  fi
+  {
+    echo "Network interface status:"
+    echo ""
+    if [ -n "$status" ]; then printf '%s\n' "$status" | sed 's/^/  /'; else echo "  NetworkManager status unavailable"; fi
+    echo ""
+    if [ -n "$addrs" ]; then printf '%s\n' "$addrs" | sed 's/^/  /'; else echo "  No global IP addresses configured"; fi
+    echo ""
+    echo "You can connect Wi-Fi or configure a static IPv4 address later in the"
+    echo "Control Center's Network module (key 4), or with nmcli in the Shell."
+  }
+}
+
+run_health() {
+  local output rc
+  output="$(/usr/bin/astra-ctl health 2>&1)"
+  rc=$?
+  printf '%s\n' "$output"
+  return "$rc"
+}
+
+unattended() {
+  if [ "$(id -u)" -ne 0 ]; then
+    err "--unattended must run as root"
+    return 1
+  fi
+  local host tz km loc failures=0
+  host="$(current_hostname)"
+  tz="$(current_timezone)"
+  km="$(current_keymap)"
+  loc="$(current_locale)"
+  validate_hostname "$host" || { err "invalid hostname: $host"; failures=$((failures + 1)); }
+  valid_timezone "$tz" || { err "invalid timezone: $tz"; failures=$((failures + 1)); }
+  valid_keymap "$km" || { err "invalid keyboard layout: $km"; failures=$((failures + 1)); }
+  valid_locale "$loc" || { err "invalid locale: $loc"; failures=$((failures + 1)); }
+  if ! run_health >/dev/null 2>&1; then
+    err "system health checks reported a failure (run astra-ctl health for details)"
+    failures=$((failures + 1))
+  fi
+  if [ "$failures" -ne 0 ]; then
+    echo "ASTRA-FIRSTBOOT: FAIL failures=$failures"
+    return 1
+  fi
+  mark_complete
+  echo "ASTRA-FIRSTBOOT: PASS hostname=$host timezone=$tz keymap=$km locale=$loc"
+  return 0
+}
+
+interactive() {
+  if [ "$(id -u)" -ne 0 ]; then
+    err "interactive setup must run as root"
+    return 1
+  fi
+  if ! command -v whiptail >/dev/null 2>&1; then
+    err "whiptail is not installed; run astra-firstboot --unattended or configure with astra-tui"
+    return 1
+  fi
+  if ! wt --title "Astra OS first-boot setup" --msgbox \
+      "Welcome to Astra OS $VERSION.\n\nThis one-time setup verifies and configures your system:\n  - hostname\n  - timezone and network time\n  - system locale\n  - console keyboard layout\n  - network status and system health\n\nYou can change any of these later in the Control Center. Cancel leaves setup pending for the next login." \
+      20 78; then
+    return 0
+  fi
+
+  local value current
+  current="$(current_hostname)"
+  while true; do
+    if ! value="$(wt --title "Hostname" --inputbox "Enter the system hostname (letters, digits and hyphens):" 10 72 "$current" 3>&1 1>&2 2>&3)"; then
+      say "First-boot setup cancelled; it will be offered again on the next login."
+      return 0
+    fi
+    value="$(trim "$value")"
+    if validate_hostname "$value"; then
+      if ! apply_hostname "$value"; then
+        wt --title "Hostname" --msgbox "hostnamectl could not set the hostname to '$value'." 10 72
+        continue
+      fi
+      break
+    fi
+    wt --title "Hostname" --msgbox "Invalid hostname '$value'.\n\nUse 1-63 letters, digits or hyphens, starting and ending with a letter or digit." 10 72
+  done
+
+  current="$(current_timezone)"
+  while true; do
+    if ! value="$(wt --title "Timezone" --inputbox "Enter the IANA timezone (for example UTC or Europe/Berlin):" 10 72 "$current" 3>&1 1>&2 2>&3)"; then
+      say "First-boot setup cancelled; it will be offered again on the next login."
+      return 0
+    fi
+    value="$(trim "$value")"
+    if valid_timezone "$value"; then
+      if ! timedatectl set-timezone "$value"; then
+        wt --title "Timezone" --msgbox "timedatectl could not set timezone '$value'." 10 72
+        continue
+      fi
+      break
+    fi
+    wt --title "Timezone" --msgbox "'$value' is not in the system timezone list.\n\nExample: UTC or Europe/Berlin." 10 72
+  done
+  if timedatectl set-ntp true >/dev/null 2>&1; then :; fi
+
+  current="$(current_locale)"
+  while true; do
+    if ! value="$(wt --title "Locale" --inputbox "Enter the system locale (for example en_US.UTF-8 or C.UTF-8):" 10 72 "$current" 3>&1 1>&2 2>&3)"; then
+      say "First-boot setup cancelled; it will be offered again on the next login."
+      return 0
+    fi
+    value="$(trim "$value")"
+    if valid_locale "$value"; then
+      if ! localectl set-locale "LANG=$value"; then
+        wt --title "Locale" --msgbox "localectl could not set locale '$value'." 10 72
+        continue
+      fi
+      break
+    fi
+    wt --title "Locale" --msgbox "'$value' is not in the system locale list.\n\nExample: en_US.UTF-8 or C.UTF-8." 10 72
+  done
+
+  current="$(current_keymap)"
+  while true; do
+    if ! value="$(wt --title "Keyboard layout" --inputbox "Enter the console keyboard layout (for example us or de):" 10 72 "$current" 3>&1 1>&2 2>&3)"; then
+      say "First-boot setup cancelled; it will be offered again on the next login."
+      return 0
+    fi
+    value="$(trim "$value")"
+    if valid_keymap "$value"; then
+      if ! localectl set-keymap --no-convert "$value"; then
+        wt --title "Keyboard layout" --msgbox "localectl could not set keymap '$value'." 10 72
+        continue
+      fi
+      break
+    fi
+    wt --title "Keyboard layout" --msgbox "'$value' is not in the system keymap list.\n\nExample: us or de." 10 72
+  done
+
+  local network_info
+  network_info="$(show_network_status)"
+  wt --title "Network status" --msgbox "$network_info" 18 78
+
+  local health health_rc
+  health="$(run_health)"
+  health_rc=$?
+  if [ "$health_rc" -eq 0 ]; then
+    health="System health check passed ($(printf '%s\n' "$health" | tail -n 1))"
+  else
+    health="System health check reported problems:\n\n$(printf '%s\n' "$health" | tail -n 25)"
+  fi
+  wt --title "System validation" --msgbox "$health" 18 78
+
+  if wt --title "Finish setup" --yesno "Configuration completed.\n\nMark first-boot setup as complete and start the Control Center?" 12 72; then
+    mark_complete
+    say "First-boot setup completed."
+  else
+    say "First-boot setup will be offered again on the next login."
+  fi
+}
+
+MODE="interactive"
+case "${1:-}" in
+  ""|--interactive) MODE="interactive" ;;
+  --unattended) MODE="unattended" ;;
+  --check) say "astra-firstboot $VERSION ok"; exit 0 ;;
+  --help|-h) usage; exit 0 ;;
+  *) err "unknown option '$1'"; usage >&2; exit 2 ;;
+esac
+
+if [ "$MODE" = "interactive" ] && [ ! -f "$MARKER" ]; then
+  say "First-boot setup is already complete."
+  exit 0
+fi
+
+if [ "$MODE" = "unattended" ]; then
+  unattended
+else
+  interactive
+fi

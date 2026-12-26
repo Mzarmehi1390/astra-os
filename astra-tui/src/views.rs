@@ -79,11 +79,15 @@ pub fn hardware_lines(info: &SystemInfo) -> Vec<String> {
     lines
 }
 
-pub const MAINTENANCE_ACTIONS: [(&str, &str); 8] = [
+pub const MAINTENANCE_ACTIONS: [(&str, &str); 12] = [
     ("update", "Update package lists"),
     ("upgrade", "Upgrade installed packages"),
     ("clean", "Clean APT package cache"),
     ("autoremove", "Remove unused automatically installed packages"),
+    ("repair", "Repair package state (dpkg configure / apt fix)"),
+    ("logs", "View recent system errors (journal)"),
+    ("health", "Run system health check"),
+    ("report", "Generate diagnostic report"),
     ("journal", "Vacuum journal logs to 32 MiB"),
     ("trim", "Trim mounted SSD/VM filesystems"),
     ("reboot", "Reboot the system"),

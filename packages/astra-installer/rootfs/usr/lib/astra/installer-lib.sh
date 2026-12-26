@@ -83,3 +83,12 @@ largest_free_region() {
 size_at_least() {
   awk -v value="${1:-0}" -v minimum="${2:-0}" 'BEGIN { exit !((value + 0) >= (minimum + 0)) }'
 }
+
+# Required space in MiB: source size plus margin, never below a floor.
+required_space_mib() {
+  awk -v source="${1:-0}" -v extra="${2:-0}" -v minimum="${3:-0}" 'BEGIN {
+    need = source + extra
+    if (need < minimum) need = minimum
+    printf "%.0f\n", need
+  }'
+}

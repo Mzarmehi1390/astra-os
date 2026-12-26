@@ -1,4 +1,8 @@
-# Astra OS APT defaults: reliable retries, no translation downloads.
+# Astra OS APT defaults: reliable retries, no translation downloads and
+# mandatory repository signature verification.
 Acquire::Retries "3";
 Acquire::Languages "none";
+Acquire::AllowInsecureRepositories "false";
+Acquire::AllowDowngradeToInsecureRepositories "false";
+APT::Get::AllowUnauthenticated "false";
 APT::Color "true";

@@ -54,6 +54,15 @@ case "$action" in
     fi
     poweroff_now
     ;;
+  persistence-create)
+    disk="${arg:-/dev/vdb}"
+    if /usr/bin/astra-persistence create --yes "$disk"; then
+      echo "ASTRA-PERSISTENCE-SETUP: PASS device=$disk"
+    else
+      echo "ASTRA-PERSISTENCE-SETUP: FAIL device=$disk"
+    fi
+    poweroff_now
+    ;;
   persistence-write)
     mkdir -p /home/astra
     token="$(date -u +%s)-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
@@ -67,10 +76,20 @@ case "$action" in
     poweroff_now
     ;;
   persistence-check)
-    if [ -s /home/astra/.astra-persistence-marker ]; then
-      echo "ASTRA-PERSISTENCE-TEST: PASS token=$(cat /home/astra/.astra-persistence-marker)"
-    else
+    if [ ! -s /home/astra/.astra-persistence-marker ]; then
       echo "ASTRA-PERSISTENCE-TEST: FAIL marker missing"
+    elif ! /usr/bin/astra-persistence verify; then
+      echo "ASTRA-PERSISTENCE-TEST: FAIL persistence verification failed"
+    else
+      echo "ASTRA-PERSISTENCE-TEST: PASS token=$(cat /home/astra/.astra-persistence-marker)"
+    fi
+    poweroff_now
+    ;;
+  benchmark)
+    if /usr/bin/astra-bench; then
+      log "benchmark exit=0"
+    else
+      log "benchmark exit=$?"
     fi
     poweroff_now
     ;;

@@ -1,3 +1,4 @@
-# Members of astra-tui may launch the Astra Control Center (which performs
-# privileged system operations) without an interactive password prompt.
+# Members of astra-tui may launch the Astra Control Center and first-boot
+# setup (which perform privileged system operations) without a password prompt.
 %astra-tui ALL=(root) NOPASSWD: /usr/bin/astra-tui
+%astra-tui ALL=(root) NOPASSWD: /usr/bin/astra-firstboot

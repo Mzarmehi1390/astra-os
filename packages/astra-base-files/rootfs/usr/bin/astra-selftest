@@ -53,7 +53,8 @@ fi
 # Core userland and system tools.
 for tool in bash apt-get dpkg systemctl journalctl nmcli ip lsblk blkid mountpoint \
             rsync parted sgdisk wipefs mkfs.ext4 mkfs.vfat efibootmgr grub-install \
-            update-grub chroot findmnt udevadm partprobe astra-installer astra-ctl astra-tui; do
+            update-grub chroot findmnt udevadm partprobe astra-installer astra-ctl astra-tui \
+            astra-persistence astra-bench astra-firstboot; do
   check_cmd "$tool"
 done
 if bash -c 'test "$(printf shell-ok)" = shell-ok'; then ok "Bash executes commands"; else bad "Bash execution failed"; fi
@@ -71,6 +72,7 @@ if [ -z "$audit" ]; then ok "dpkg database is consistent"; else bad "dpkg audit:
 
 # TUI binary works and renders every module headlessly.
 if /usr/bin/astra-tui --check >/dev/null 2>&1; then ok "astra-tui --check succeeds"; else bad "astra-tui --check failed"; fi
+if /usr/bin/astra-firstboot --check >/dev/null 2>&1; then ok "astra-firstboot --check succeeds"; else bad "astra-firstboot --check failed"; fi
 tui_selftest_out="$(/usr/bin/astra-tui --selftest-ui 2>&1)"
 tui_selftest_rc=$?
 if [ "$tui_selftest_rc" -eq 0 ] && printf '%s\n' "$tui_selftest_out" | grep -q 'TUI-SELFTEST: PASS'; then

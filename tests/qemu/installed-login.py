@@ -65,6 +65,39 @@ def main():
             print("installed-login: in-guest astra-selftest passed", flush=True)
             child.expect(r"[$#] ", timeout=step_timeout)
 
+            # First-boot marker is created by the installer; the unattended
+            # validation path uses the same validators/health checks as the
+            # interactive wizard and clears the marker on success.
+            child.sendline("test -f /etc/astra/first-boot && echo ASTRA-FIRSTBOOT-MARKER")
+            child.expect("ASTRA-FIRSTBOOT-MARKER", timeout=step_timeout)
+            child.expect(r"[$#] ", timeout=step_timeout)
+            child.sendline("sudo -n /usr/bin/astra-firstboot --check")
+            child.expect(r"astra-firstboot .* ok", timeout=step_timeout)
+            child.expect(r"[$#] ", timeout=step_timeout)
+            child.sendline("sudo -n /usr/bin/astra-firstboot --unattended")
+            child.expect(r"ASTRA-FIRSTBOOT: (PASS|FAIL)", timeout=max(step_timeout, 240))
+            if child.match.group(1) == "FAIL":
+                tail = child.before[-2000:] if child.before else ""
+                log.write("\n--- firstboot failure context ---\n" + tail + "\n")
+                log.flush()
+                print(tail[-1500:], flush=True)
+                child.close(force=True)
+                fail("in-guest astra-firstboot --unattended reported FAIL")
+            print("installed-login: first-boot validation passed and marker cleared", flush=True)
+            child.expect(r"[$#] ", timeout=step_timeout)
+            child.sendline("test ! -f /etc/astra/first-boot && echo ASTRA-FIRSTBOOT-CLEARED")
+            child.expect("ASTRA-FIRSTBOOT-CLEARED", timeout=step_timeout)
+            child.expect(r"[$#] ", timeout=step_timeout)
+
+            # Real installed-system measurements through astra-bench.
+            child.sendline("astra-bench")
+            child.expect("ASTRA-BENCH: DONE", timeout=max(step_timeout, 180))
+            for line in (child.before or "").splitlines():
+                marker = "ASTRA-BENCH: metric "
+                if marker in line:
+                    print("installed-bench: " + line[line.index(marker) + len("ASTRA-BENCH: "):].strip(), flush=True)
+            child.expect(r"[$#] ", timeout=step_timeout)
+
             # Interactive Control Center over the serial tty.
             child.sendline("astra-tui")
             child.expect("CONTROL CENTER", timeout=step_timeout)

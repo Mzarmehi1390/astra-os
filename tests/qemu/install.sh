@@ -14,7 +14,6 @@ FIRMWARE="${2:-uefi}"
 MODE="${3:-wipe}"
 [ "$ARCH" = "arm64" ] && [ "$FIRMWARE" != "uefi" ] && die "arm64 supports UEFI boot only"
 if [ "$MODE" != "wipe" ] && [ "$MODE" != "free" ]; then die "mode must be wipe or free"; fi
-if [ "$ARCH" = "arm64" ] && [ "$MODE" = "free" ]; then die "arm64 free-space install is not covered by this harness"; fi
 QEMU_ARCH="$ARCH"
 ISO="$(find_iso "$ARCH")"
 require_tools xorriso qemu-img python3 "qemu-system-$([ "$ARCH" = amd64 ] && echo x86_64 || echo aarch64)"

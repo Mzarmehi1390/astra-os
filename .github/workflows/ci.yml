@@ -135,6 +135,9 @@ jobs:
       - name: Persistence across reboot (BIOS)
         timeout-minutes: 25
         run: bash tests/qemu/persistence.sh amd64 bios
+      - name: Benchmark live system (BIOS)
+        timeout-minutes: 15
+        run: bash tests/qemu/benchmark.sh amd64 bios
 
   qemu-install-amd64:
     name: QEMU installation tests (amd64)
@@ -184,9 +187,18 @@ jobs:
       - name: Live ISO boot + in-guest selftest (UEFI)
         timeout-minutes: 35
         run: bash tests/qemu/live-boot.sh arm64 uefi
+      - name: Persistence creation and reboot check (UEFI)
+        timeout-minutes: 35
+        run: bash tests/qemu/persistence.sh arm64 uefi
       - name: Whole-disk install + installed boot (UEFI)
         timeout-minutes: 90
         run: bash tests/qemu/install.sh arm64 uefi wipe
+      - name: Free-space dual-boot install (UEFI)
+        timeout-minutes: 90
+        run: bash tests/qemu/install.sh arm64 uefi free
+      - name: Benchmark live system (UEFI)
+        timeout-minutes: 20
+        run: bash tests/qemu/benchmark.sh arm64 uefi
 
   release:
     name: Publish GitHub release

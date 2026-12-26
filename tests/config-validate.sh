@@ -22,6 +22,9 @@ for f in \
   packages/astra-base-files/rootfs/usr/bin/astra-ctl \
   packages/astra-base-files/rootfs/usr/bin/astra-selftest \
   packages/astra-base-files/rootfs/usr/bin/astra-autotest \
+  packages/astra-base-files/rootfs/usr/bin/astra-persistence \
+  packages/astra-base-files/rootfs/usr/bin/astra-bench \
+  packages/astra-base-files/rootfs/usr/bin/astra-firstboot \
   packages/astra-installer/rootfs/usr/bin/astra-installer \
   packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh; do
   [ -s "$f" ] || err "missing required file: $f"
@@ -69,6 +72,20 @@ grep -q 'astra-autotest' live-build/config/hooks/live/9500-astra-branding.hook.b
 grep -q 'unattended installation requires --yes' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks unattended --yes safeguard"
 grep -q 'disk_is_live_source' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not protect the running live medium"
 grep -q 'VERIFY OK' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks post-install verification"
+grep -q 'required_space_mib' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not validate required space"
+grep -q 'first-boot' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not create the first-boot marker"
+grep -q 'SIGINT' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks interrupt cleanup handling"
+
+# Persistence, benchmark and first-boot workflows are wired into automation.
+grep -q 'astra-persistence verify' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "persistence-check autotest does not run astra-persistence verify"
+grep -q 'persistence-create' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks persistence-create action"
+grep -q 'astra-bench' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks benchmark action"
+grep -q 'astra-firstboot' packages/astra-base-files/rootfs/etc/sudoers.d/astra-tui || err "sudoers rule for astra-firstboot missing"
+
+# Security defaults: signed HTTPS repositories and conservative kernel settings.
+grep -q '^deb https://' packages/astra-base-files/rootfs/usr/share/astra/apt/sources.list || err "APT sources are not HTTPS"
+grep -q 'AllowInsecureRepositories "false"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT insecure repositories not disabled"
+grep -q 'kernel.dmesg_restrict = 1' packages/astra-base-files/rootfs/etc/sysctl.d/90-astra.conf || err "dmesg restriction missing"
 
 # Docs that define done-ness.
 for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md; do

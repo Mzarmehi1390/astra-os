@@ -1,0 +1,221 @@
+#!/bin/bash
+# astra-persistence — inspect, verify and create Debian Live persistence volumes.
+set -u
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+LABEL="persistence"
+VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'astra-persistence: %s\n' "$*" >&2; }
+
+usage() {
+  cat <<EOF
+astra-persistence $VERSION — Astra OS live persistence helper
+
+Usage:
+  astra-persistence status                 Show persistence devices and active mounts
+  astra-persistence verify                 Verify the active live persistence configuration
+  astra-persistence create DEVICE [--yes]  Format DEVICE as ext4 label '$LABEL' with '/ union'
+
+The live boot command line includes 'persistence', so a filesystem labelled
+'$LABEL' containing persistence.conf ('/ union') is used automatically by
+Debian live-boot. 'create' erases the selected partition/device.
+EOF
+}
+
+is_live() {
+  grep -qE '(^| )boot=live( |$)' /proc/cmdline 2>/dev/null
+}
+
+candidate_devices() {
+  local dev fstype size
+  while read -r dev; do
+    [ -n "$dev" ] && [ -b "$dev" ] || continue
+    fstype="$(blkid -s TYPE -o value "$dev" 2>/dev/null || true)"
+    size="$(lsblk -dn -o SIZE "$dev" 2>/dev/null | tr -d '[:space:]' || true)"
+    printf '%s (fstype=%s, size=%s)\n' "$dev" "${fstype:-unknown}" "${size:-unknown}"
+  done < <(blkid -t LABEL="$LABEL" -o device 2>/dev/null || true)
+}
+
+find_active_mount() {
+  awk '$2 ~ /live\/persistence/ { print $2; exit }' /proc/mounts 2>/dev/null || true
+}
+
+find_persistence_conf() {
+  local mp="$1" candidate
+  for candidate in "$mp/persistence.conf" "$mp/../persistence.conf"; do
+    if [ -f "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  find /run/live/persistence /lib/live/mount/persistence -maxdepth 3 -name persistence.conf -type f 2>/dev/null | head -n 1 || true
+}
+
+cmd_status() {
+  local devices active conf
+  say "Astra OS persistence status"
+  if is_live; then
+    say "Mode: live"
+  else
+    say "Mode: installed (persistence applies to live media only)"
+  fi
+  devices="$(candidate_devices)"
+  if [ -n "$devices" ]; then
+    say "Persistence-labelled devices:"
+    printf '%s\n' "$devices" | sed 's/^/  /'
+  else
+    say "Persistence-labelled devices: none found"
+  fi
+  active="$(find_active_mount)"
+  if [ -n "$active" ]; then
+    say "Active persistence mount: $active"
+    conf="$(find_persistence_conf "$active")"
+    if [ -n "$conf" ]; then
+      say "Configuration file: $conf"
+      sed 's/^/  /' "$conf"
+    else
+      say "Configuration file: not found (persistence.conf missing)"
+    fi
+  else
+    say "Active persistence mount: none"
+  fi
+  return 0
+}
+
+cmd_verify() {
+  local failures=0 device active conf
+  ok() { say "OK   $*"; }
+  fail() { say "FAIL $*"; failures=$((failures + 1)); }
+
+  if ! is_live; then
+    fail "system is not running from a live medium"
+  else
+    ok "system is running from a live medium"
+  fi
+  device="$(blkid -t LABEL="$LABEL" -o device 2>/dev/null | head -n 1 || true)"
+  if [ -n "$device" ]; then
+    ok "persistence filesystem found: $device (fstype $(blkid -s TYPE -o value "$device" 2>/dev/null || echo unknown))"
+  else
+    fail "no filesystem labelled '$LABEL' was found"
+  fi
+  active="$(find_active_mount)"
+  if [ -n "$active" ]; then
+    ok "live-boot mounted persistence at $active"
+    conf="$(find_persistence_conf "$active")"
+    if [ -n "$conf" ] && grep -qE '^/[[:space:]]+union([[:space:]]|$)' "$conf"; then
+      ok "persistence.conf contains '/ union' ($conf)"
+    else
+      fail "persistence.conf with '/ union' was not found in the active persistence volume"
+    fi
+  else
+    fail "live-boot did not mount a persistence volume"
+  fi
+  if [ "$failures" -eq 0 ]; then
+    say "ASTRA-PERSISTENCE: VERIFY PASS device=$device mount=$active"
+    return 0
+  fi
+  say "ASTRA-PERSISTENCE: VERIFY FAIL ($failures check(s) failed)"
+  return 1
+}
+
+cmd_create() {
+  local device="" assume_yes=0 answer type mnt
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes|-y) assume_yes=1 ;;
+      --help|-h) usage; return 0 ;;
+      -*) err "unknown option '$1'"; return 2 ;;
+      *)
+        if [ -n "$device" ]; then
+          err "only one device may be given"
+          return 2
+        fi
+        device="$1"
+        ;;
+    esac
+    shift
+  done
+  if [ "$(id -u)" -ne 0 ]; then
+    err "create must run as root"
+    return 1
+  fi
+  if [ -z "$device" ]; then
+    err "usage: astra-persistence create DEVICE [--yes]"
+    return 2
+  fi
+  if [ ! -b "$device" ]; then
+    err "not a block device: $device"
+    return 1
+  fi
+  type="$(lsblk -dn -o TYPE "$device" 2>/dev/null | tr -d '[:space:]' || true)"
+  case "$type" in
+    part|disk|lvm|crypt) ;;
+    *) err "unsupported block device type '${type:-unknown}' for $device"; return 1 ;;
+  esac
+  if [ "$type" = "disk" ] && [ -n "$(lsblk -nrpo NAME "$device" 2>/dev/null | tail -n +2)" ]; then
+    err "$device is a whole disk with partitions; pass a partition instead"
+    return 1
+  fi
+  if [ -n "$(lsblk -nrpo MOUNTPOINTS "$device" 2>/dev/null | tr -d '[:space:]')" ]; then
+    err "$device is mounted; unmount it before creating persistence"
+    return 1
+  fi
+
+  if [ "$assume_yes" -ne 1 ]; then
+    if [ ! -t 0 ]; then
+      err "non-interactive create requires --yes"
+      return 1
+    fi
+    say "This will ERASE all data on $device ($(lsblk -dn -o SIZE "$device" 2>/dev/null | tr -d '[:space:]' || echo unknown))"
+    say "and format it as ext4 with label '$LABEL' and persistence.conf '/ union'."
+    printf 'Continue? [y/N] '
+    read -r answer || answer=""
+    case "$answer" in
+      y|Y|yes|YES) ;;
+      *) say "Cancelled."; return 0 ;;
+    esac
+  fi
+
+  wipefs -a "$device" >/dev/null 2>&1 || true
+  if ! mkfs.ext4 -F -q -L "$LABEL" "$device"; then
+    err "mkfs.ext4 failed on $device"
+    return 1
+  fi
+  mnt="$(mktemp -d /run/astra-persistence.XXXXXX)" || { err "cannot create temporary mount directory"; return 1; }
+  if ! mount "$device" "$mnt"; then
+    rmdir "$mnt" 2>/dev/null || true
+    err "could not mount freshly formatted $device"
+    return 1
+  fi
+  if ! printf '/ union\n' > "$mnt/persistence.conf"; then
+    umount "$mnt" 2>/dev/null || true
+    rmdir "$mnt" 2>/dev/null || true
+    err "could not write persistence.conf"
+    return 1
+  fi
+  sync
+  if ! umount "$mnt"; then
+    umount -l "$mnt" 2>/dev/null || true
+    rmdir "$mnt" 2>/dev/null || true
+    err "could not unmount $device after writing persistence.conf"
+    return 1
+  fi
+  rmdir "$mnt" 2>/dev/null || true
+  say "ASTRA-PERSISTENCE: CREATED device=$device label=$LABEL config=/union"
+  return 0
+}
+
+CMD="${1:-status}"
+shift || true
+case "$CMD" in
+  status) cmd_status ;;
+  verify) cmd_verify ;;
+  create) cmd_create "$@" ;;
+  version) say "astra-persistence $VERSION" ;;
+  help|-h|--help) usage ;;
+  *) err "unknown command '$CMD'"; usage >&2; exit 2 ;;
+esac

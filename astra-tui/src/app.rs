@@ -205,6 +205,7 @@ pub enum ConfirmAction {
     UserDelete { username: String },
     UserPassword { username: String, password: String },
     UserAddGroup { username: String, group: String },
+    RepairPackages,
 }
 
 #[derive(Clone, Debug)]
@@ -1013,6 +1014,9 @@ impl App {
             ConfirmAction::UserAddGroup { username, group } => {
                 let title = format!("Add {username} to {group}");
                 self.run_job(&title, "usermod", &["-aG", &group, &username], true);
+            }
+            ConfirmAction::RepairPackages => {
+                self.run_job("Repair package state", "astra-ctl", &["repair"], true);
             }
         }
     }
@@ -2041,6 +2045,21 @@ impl App {
                 });
             }
             "clean" => self.start_apt_job("Clean package cache", &["clean"]),
+            "repair" => {
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Repair package state".to_string(),
+                    body: "Reconfigure partially installed packages and repair broken dependencies?\n\nThis runs dpkg --configure -a, apt-get -f install -y and apt-get check. Downloaded packages may be required if dependencies are missing.".to_string(),
+                    action: ConfirmAction::RepairPackages,
+                });
+            }
+            "logs" => self.run_job(
+                "Recent system errors",
+                "astra-ctl",
+                &["logs", "200"],
+                false,
+            ),
+            "health" => self.run_job("System health check", "astra-ctl", &["health"], false),
+            "report" => self.run_job("Diagnostic report", "astra-ctl", &["report"], false),
             "autoremove" => {
                 self.mode = Mode::Confirm(ConfirmState {
                     title: "Remove unused packages".to_string(),
@@ -2121,9 +2140,9 @@ impl App {
                     Err(e) => lines.push(format!("Error: {e}")),
                     Ok(code) => lines.push(format!("Exit status: {code} · finished after {elapsed}s")),
                 }
-                if lines.len() > 200 {
-                    let omitted = lines.len() - 200;
-                    let mut tail: Vec<String> = vec![format!("… {omitted} earlier line(s) omitted; showing the last 200 lines …")];
+                if lines.len() > 1000 {
+                    let omitted = lines.len() - 1000;
+                    let mut tail: Vec<String> = vec![format!("… {omitted} earlier line(s) omitted; showing the last 1000 lines …")];
                     tail.extend(lines.into_iter().skip(omitted));
                     lines = tail;
                 }
