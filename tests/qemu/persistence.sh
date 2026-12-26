@@ -57,7 +57,7 @@ boot_round() {
   PID=""
 }
 
-boot_round "persistence-create /dev/vdb" 'ASTRA-PERSISTENCE-SETUP: PASS' 'ASTRA-PERSISTENCE-SETUP: FAIL' setup
+boot_round "persistence-create /dev/vda" 'ASTRA-PERSISTENCE-SETUP: PASS' 'ASTRA-PERSISTENCE-SETUP: FAIL' setup
 log "Persistence volume created by astra-persistence inside the live system"
 
 boot_round "persistence-write" 'ASTRA-PERSISTENCE-TEST: WRITE-PASS' 'ASTRA-PERSISTENCE-TEST: WRITE-FAIL' write

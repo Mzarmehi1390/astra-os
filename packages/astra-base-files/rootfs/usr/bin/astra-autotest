@@ -55,7 +55,7 @@ case "$action" in
     poweroff_now
     ;;
   persistence-create)
-    disk="${arg:-/dev/vdb}"
+    disk="${arg:-/dev/vda}"
     if /usr/bin/astra-persistence create --yes "$disk"; then
       echo "ASTRA-PERSISTENCE-SETUP: PASS device=$disk"
     else

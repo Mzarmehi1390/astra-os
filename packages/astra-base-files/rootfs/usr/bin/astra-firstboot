@@ -52,7 +52,12 @@ valid_timezone() {
 }
 
 valid_keymap() {
-  localectl list-keymaps 2>/dev/null | grep -Fxq "$1"
+  local value="$1"
+  [ -n "$value" ] || return 1
+  if localectl list-keymaps 2>/dev/null | grep -Fxq "$value"; then
+    return 0
+  fi
+  find /usr/share/keymaps -type f \( -name "$value.map.gz" -o -name "$value.kmap.gz" -o -name "$value.map" \) -print -quit 2>/dev/null | grep -q .
 }
 
 valid_locale() {
@@ -81,6 +86,9 @@ current_timezone() {
 current_keymap() {
   local km
   km="$(localectl status 2>/dev/null | awk -F: '/VC Keymap/ { gsub(/^[ \t]+/, "", $2); print $2; exit }' || true)"
+  case "$km" in
+    ""|"(unset)"|"unset"|"n/a") km="" ;;
+  esac
   if [ -z "$km" ] && [ -r /etc/default/keyboard ]; then
     km="$(awk -F= '/^XKBLAYOUT=/ { gsub(/"/, "", $2); print $2; exit }' /etc/default/keyboard 2>/dev/null || true)"
   fi

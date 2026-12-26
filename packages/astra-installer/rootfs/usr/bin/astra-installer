@@ -759,6 +759,10 @@ EOF
   if ! chroot "$MNT" passwd -S "$USERNAME_VAL" >>"$LOG" 2>&1; then
     die "password status check failed for $USERNAME_VAL"
   fi
+  # Lock direct root password login; administration goes through the created
+  # administrator account and sudo. This also removes any inherited live-media
+  # root password from the installed system.
+  run_step "Locking root password login" chroot "$MNT" passwd -l root
 
   # Bind virtual filesystems for maintainer scripts and GRUB tooling.
   install -d -m 0755 "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT/run"
@@ -906,6 +910,13 @@ verify_installation() {
   case " $admin_groups " in
     *" astra-tui "*) ;;
     *) ok=0; log "VERIFY FAIL: administrator $USERNAME_VAL is not in the astra-tui group" ;;
+  esac
+  local root_status root_state
+  root_status="$(chroot "$MNT" passwd -S root 2>/dev/null || true)"
+  root_state="$(awk '{print $2}' <<< "$root_status")"
+  case "$root_state" in
+    L|LK) ;;
+    *) ok=0; log "VERIFY FAIL: root password login is not locked (state '${root_state:-unknown}')" ;;
   esac
   if [ ! -f "$MNT/etc/astra/first-boot" ]; then
     ok=0; log "VERIFY FAIL: first-boot setup marker missing"

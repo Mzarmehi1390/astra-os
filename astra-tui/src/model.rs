@@ -541,7 +541,11 @@ pub fn parse_localectl(text: &str) -> (String, String) {
             let key = k.trim();
             let val = v.trim().to_string();
             if key == "VC Keymap" {
-                keymap = val;
+                keymap = if val == "(unset)" || val == "n/a" || val == "unset" {
+                    String::new()
+                } else {
+                    val
+                };
             } else if key == "X11 Layout" {
                 x11 = val;
             }
@@ -1037,6 +1041,8 @@ mod tests {
         let (km, x11) = parse_localectl("System Locale: LANG=en_US.UTF-8\n    VC Keymap: us\n   X11 Layout: us\n");
         assert_eq!(km, "us");
         assert_eq!(x11, "us");
+        let (unset_km, _) = parse_localectl("   System Locale: LANG=C.UTF-8\n    VC Keymap: (unset)\n");
+        assert_eq!(unset_km, "");
         assert_eq!(parse_system_locale("   System Locale: LANG=en_US.UTF-8\n    VC Keymap: us\n"), "en_US.UTF-8");
         let kv = parse_key_values("Timezone=UTC\nNTP=yes\n");
         assert_eq!(kv.get("NTP").map(String::as_str), Some("yes"));
