@@ -283,18 +283,26 @@ impl NetworkData {
 #[derive(Clone, Debug, Default)]
 pub struct StorageData {
     pub rows: Vec<StorageRow>,
+    pub swaps: Vec<SwapRow>,
     pub error: Option<String>,
 }
 
 impl StorageData {
     pub fn collect() -> Self {
+        let swaps = fs::read_to_string("/proc/swaps")
+            .map(|text| parse_proc_swaps(&text))
+            .unwrap_or_default();
         match run_capture(
             "lsblk",
             &["-b", "-P", "-o", "NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS,MODEL"],
         ) {
-            Ok(text) => StorageData { rows: parse_storage(&text), error: None },
-            Err(e) => StorageData { rows: Vec::new(), error: Some(e) },
+            Ok(text) => StorageData { rows: parse_storage(&text), swaps, error: None },
+            Err(e) => StorageData { rows: Vec::new(), swaps, error: Some(e) },
         }
+    }
+
+    pub fn is_swap_active(&self, path: &str) -> bool {
+        self.swaps.iter().any(|s| s.path == path)
     }
 }
 

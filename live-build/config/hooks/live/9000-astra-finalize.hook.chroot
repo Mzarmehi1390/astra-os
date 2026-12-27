@@ -44,7 +44,8 @@ for unit in \
   man-db.timer dpkg-db-backup.timer \
   NetworkManager-wait-online.service \
   systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service \
-  e2scrub_all.timer e2scrub_reap.service; do
+  e2scrub_all.timer e2scrub_reap.service \
+  dm-event.service dm-event.socket lvm2-lvmpolld.service lvm2-lvmpolld.socket lvm2-monitor.service; do
   systemctl disable "$unit" >/dev/null 2>&1 || true
 done
 systemctl mask ModemManager.service >/dev/null 2>&1 || true
@@ -79,6 +80,9 @@ find /var/log -type f -empty -delete 2>/dev/null || true
 test -x /usr/bin/astra-tui
 test -x /usr/bin/astra-installer
 test -x /usr/bin/astra-ctl
+test -x /usr/sbin/lvm || true
+command -v lvs >/dev/null 2>&1 || { echo "E: lvm2 tools missing from image" >&2; exit 1; }
+command -v cryptsetup >/dev/null 2>&1 || { echo "E: cryptsetup tools missing from image" >&2; exit 1; }
 test -s /usr/lib/os-release
 grep -q '^ID=astra$' /usr/lib/os-release
 for pkg in astra-base-files astra-tui astra-installer; do

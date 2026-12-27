@@ -33,7 +33,7 @@ jobs:
           bash tests/security-audit.sh
           bash tests/unit/test-installer.sh
           bash tests/unit/test-core.sh
-          python3 -m py_compile tests/qemu/installed-login.py
+          python3 -m py_compile tests/qemu/*.py
       - name: ShellCheck
         run: |
           sudo apt-get update
@@ -43,6 +43,7 @@ jobs:
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
+            packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || true
           shellcheck -S error -x \
@@ -50,6 +51,7 @@ jobs:
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
+            packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh
           shellcheck -s sh -S error packages/astra-base-files/rootfs/etc/profile.d/astra-tui.sh
@@ -388,6 +390,46 @@ jobs:
         timeout-minutes: 110
         run: bash tests/qemu/recovery-bios.sh amd64
 
+  storage-amd64:
+    name: Storage safety and recovery (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Disposable-disk storage, fstab, fsck, swap, LUKS, account and failure-path tests
+        timeout-minutes: 80
+        run: bash tests/qemu/storage.sh amd64
+
+  recovery-entry-amd64:
+    name: GRUB recovery entry boot selection (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Boot GRUB recovery entry via grub-reboot, verify recovery environment, persist marker, confirm normal boot
+        timeout-minutes: 80
+        run: bash tests/qemu/grub-recovery.sh amd64
+
   release-integrity:
     name: Release artifact integrity
     needs: [build-amd64, build-arm64]
@@ -437,7 +479,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, release-integrity]
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, storage-amd64, recovery-entry-amd64, release-integrity]
     runs-on: ubuntu-latest
     permissions:
       contents: write

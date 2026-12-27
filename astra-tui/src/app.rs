@@ -206,6 +206,9 @@ pub enum ConfirmAction {
     Poweroff,
     ProcessKill { pid: u32, user: String, command: String, force: bool },
     StorageUnmount { device: String, mountpoint: String },
+    StorageFsckRepair { device: String, fstype: String },
+    StorageSwapEnable { path: String },
+    StorageSwapDisable { path: String },
     UserCreate { username: String, fullname: String, password: String },
     UserDelete { username: String },
     UserPassword { username: String, password: String },
@@ -410,6 +413,67 @@ fn user_password_job_spec(username: &str, password: &str) -> JobSpec {
         true,
     )
     .with_stdin(format!("{password}\n"))
+}
+
+fn storage_status_job_spec() -> JobSpec {
+    JobSpec::new(
+        "Storage health and status",
+        "astra-ctl storage status",
+        "astra-ctl",
+        &["storage", "status"],
+        false,
+    )
+}
+
+fn storage_fstab_check_job_spec() -> JobSpec {
+    JobSpec::new(
+        "Validate /etc/fstab",
+        "astra-ctl storage fstab check",
+        "astra-ctl",
+        &["storage", "fstab", "check"],
+        false,
+    )
+}
+
+fn storage_swap_status_job_spec() -> JobSpec {
+    JobSpec::new(
+        "Swap status",
+        "astra-ctl storage swap status",
+        "astra-ctl",
+        &["storage", "swap", "status"],
+        false,
+    )
+}
+
+fn safe_storage_path(path: &str) -> bool {
+    path.starts_with("/dev/") && !path.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn storage_fsck_job_spec(device: &str, repair: bool) -> JobSpec {
+    let mut args = vec!["storage", "fsck", device];
+    if repair {
+        args.push("--repair");
+        args.push("--yes");
+    }
+    let display = format!("astra-ctl {}", args.join(" "));
+    let title = if repair {
+        format!("Repair filesystem on {device}")
+    } else {
+        format!("Check filesystem on {device}")
+    };
+    JobSpec::new(title, display, "astra-ctl", args.as_slice(), true)
+}
+
+fn storage_swap_job_spec(path: &str, enable: bool) -> JobSpec {
+    let verb = if enable { "enable" } else { "disable" };
+    let args = ["storage", "swap", verb, path, "--yes"];
+    JobSpec::new(
+        format!("{} swap on {path}", capitalize(verb)),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
 }
 
 fn dhcp_restore_job_spec(connection: &str) -> JobSpec {
@@ -1102,6 +1166,15 @@ impl App {
                 let title = format!("Unmount {device}");
                 self.run_job(&title, "umount", &[&mountpoint], true);
             }
+            ConfirmAction::StorageFsckRepair { device, .. } => {
+                self.start_job(storage_fsck_job_spec(&device, true));
+            }
+            ConfirmAction::StorageSwapEnable { path } => {
+                self.start_job(storage_swap_job_spec(&path, true));
+            }
+            ConfirmAction::StorageSwapDisable { path } => {
+                self.start_job(storage_swap_job_spec(&path, false));
+            }
             ConfirmAction::UserCreate { username, fullname, password } => {
                 self.start_create_user_job(&username, &fullname, &password);
             }
@@ -1631,6 +1704,117 @@ impl App {
                 None => self.set_status("No block device selected.", StatusKind::Info),
             },
             KeyCode::Char('v') => self.show_storage_details(),
+            KeyCode::Char('s') => self.start_job(storage_status_job_spec()),
+            KeyCode::Char('f') => self.start_job(storage_fstab_check_job_spec()),
+            KeyCode::Char('w') => self.start_job(storage_swap_status_job_spec()),
+            KeyCode::Char('F') => match self.selected_storage() {
+                Some(row) => {
+                    if !safe_storage_path(&row.path) {
+                        self.set_status(format!("Unsafe device path '{}'.", row.path), StatusKind::Error);
+                        return;
+                    }
+                    if !row.can_check_filesystem() {
+                        self.set_status(
+                            format!(
+                                "{} ({}) has no supported filesystem checker (ext2/3/4, vfat, xfs, btrfs; open LUKS/LVM first).",
+                                row.path,
+                                if row.fstype.is_empty() { "unknown fs" } else { row.fstype.as_str() }
+                            ),
+                            StatusKind::Info,
+                        );
+                        return;
+                    }
+                    self.start_job(storage_fsck_job_spec(&row.path, false));
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('R') => match self.selected_storage() {
+                Some(row) => {
+                    if !safe_storage_path(&row.path) {
+                        self.set_status(format!("Unsafe device path '{}'.", row.path), StatusKind::Error);
+                        return;
+                    }
+                    if !row.can_check_filesystem() {
+                        self.set_status(
+                            format!(
+                                "{} ({}) has no supported filesystem repair workflow.",
+                                row.path,
+                                if row.fstype.is_empty() { "unknown fs" } else { row.fstype.as_str() }
+                            ),
+                            StatusKind::Info,
+                        );
+                        return;
+                    }
+                    if row.is_mounted() {
+                        let mounts = row.mountpoint_list().join(", ");
+                        let lines = if row.mountpoint_list().iter().any(|m| m == "/") {
+                            vec![
+                                format!("{} ({}) is mounted at {}.", row.path, row.fstype, mounts),
+                                "Repairing a mounted filesystem can corrupt metadata, so offline repair is required.".to_string(),
+                                "Root cannot be unmounted from the running system. Boot the Astra live medium (or the GRUB".to_string(),
+                                "single-user recovery shell) and run:".to_string(),
+                                format!("  sudo astra-ctl storage fsck {} --repair --yes", row.path),
+                            ]
+                        } else {
+                            vec![
+                                format!("{} ({}) is mounted at {}.", row.path, row.fstype, mounts),
+                                "Unmount it first (u) before running a repair. Read-only checking with F is safe while mounted.".to_string(),
+                            ]
+                        };
+                        self.mode = Mode::Message(MessageState {
+                            title: "Filesystem repair needs an unmounted filesystem".to_string(),
+                            lines,
+                            scroll: 0,
+                            refresh: false,
+                            ok: true,
+                        });
+                        return;
+                    }
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Repair filesystem".to_string(),
+                        body: format!(
+                            "Repair filesystem on {} (type {}) with the native checker?\n\nRepair rewrites filesystem metadata and may lose data on uncorrectable corruption. The device must stay unmounted; disconnected devices are refused. A read-only verification check runs after repair.",
+                            row.path, row.fstype
+                        ),
+                        action: ConfirmAction::StorageFsckRepair { device: row.path, fstype: row.fstype },
+                    });
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('e') => match self.selected_storage() {
+                Some(row) => {
+                    if !row.is_swap() || !safe_storage_path(&row.path) {
+                        self.set_status(
+                            format!(
+                                "{} is not a swap block device. Press w for active swap devices/files (swap files are managed with astra-ctl storage swap).",
+                                row.path
+                            ),
+                            StatusKind::Info,
+                        );
+                        return;
+                    }
+                    if self.storage.is_swap_active(&row.path) {
+                        self.mode = Mode::Confirm(ConfirmState {
+                            title: "Disable swap".to_string(),
+                            body: format!(
+                                "Deactivate swap on {}?\n\nAvailable memory may become tight if the system is under memory pressure. The swap signature is kept.",
+                                row.path
+                            ),
+                            action: ConfirmAction::StorageSwapDisable { path: row.path },
+                        });
+                    } else {
+                        self.mode = Mode::Confirm(ConfirmState {
+                            title: "Enable swap".to_string(),
+                            body: format!(
+                                "Activate swap on {}?\n\nastra-ctl verifies the swap signature, that the device is unmounted and not already active, then activates it with swapon and verifies /proc/swaps.",
+                                row.path
+                            ),
+                            action: ConfirmAction::StorageSwapEnable { path: row.path },
+                        });
+                    }
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
             _ => {}
         }
     }
@@ -2388,6 +2572,12 @@ impl App {
             }
             "boot" => self.run_job("Boot and failure diagnostics", "astra-ctl", &["boot-status"], false),
             "storage" => self.run_job("Storage and filesystem check", "astra-ctl", &["storage"], false),
+            "account-backup" => self.run_job(
+                "Back up account database",
+                "astra-ctl",
+                &["user", "backup", "--label", "tui-maintenance"],
+                true,
+            ),
             "logs" => self.run_job(
                 "Recent system errors",
                 "astra-ctl",
@@ -2676,6 +2866,99 @@ mod tests {
                 _ => panic!("expected storage unmount confirmation"),
             },
             _ => panic!("expected confirm mode"),
+        }
+    }
+
+    #[test]
+    fn storage_workflows_specs_and_confirmations() {
+        let status = storage_status_job_spec();
+        assert_eq!(status.program, "astra-ctl");
+        assert_eq!(status.args.join(" "), "storage status");
+        let fstab = storage_fstab_check_job_spec();
+        assert_eq!(fstab.args.join(" "), "storage fstab check");
+        let swap_status = storage_swap_status_job_spec();
+        assert_eq!(swap_status.args.join(" "), "storage swap status");
+        let check = storage_fsck_job_spec("/dev/vdb1", false);
+        assert_eq!(check.program, "astra-ctl");
+        assert_eq!(check.args.join(" "), "storage fsck /dev/vdb1");
+        assert!(!check.args.iter().any(|a| a == "--repair"));
+        let repair = storage_fsck_job_spec("/dev/vdb1", true);
+        assert_eq!(repair.args.join(" "), "storage fsck /dev/vdb1 --repair --yes");
+        assert!(repair.privileged);
+        let enable = storage_swap_job_spec("/dev/vdb2", true);
+        assert_eq!(enable.args.join(" "), "storage swap enable /dev/vdb2 --yes");
+        assert!(enable.privileged);
+        let disable = storage_swap_job_spec("/dev/vdb2", false);
+        assert_eq!(disable.args.join(" "), "storage swap disable /dev/vdb2 --yes");
+
+        let mut app = App::new();
+        app.module = Module::Storage;
+        app.storage.rows = vec![
+            StorageRow {
+                name: "vdb1".into(),
+                path: "/dev/vdb1".into(),
+                size: 1024,
+                kind: "part".into(),
+                fstype: "ext4".into(),
+                label: "DATA".into(),
+                mountpoints: "".into(),
+                model: "Test".into(),
+            },
+            StorageRow {
+                name: "vdb2".into(),
+                path: "/dev/vdb2".into(),
+                size: 1024,
+                kind: "part".into(),
+                fstype: "swap".into(),
+                label: "SWAP".into(),
+                mountpoints: "[SWAP]".into(),
+                model: "Test".into(),
+            },
+            StorageRow {
+                name: "vda2".into(),
+                path: "/dev/vda2".into(),
+                size: 1024,
+                kind: "part".into(),
+                fstype: "ext4".into(),
+                label: "ROOT".into(),
+                mountpoints: "/".into(),
+                model: "Test".into(),
+            },
+        ];
+        app.storage_selected = 0;
+        app.handle_storage_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+        match &app.mode {
+            Mode::Confirm(confirm) => match &confirm.action {
+                ConfirmAction::StorageFsckRepair { device, fstype } => {
+                    assert_eq!(device, "/dev/vdb1");
+                    assert_eq!(fstype, "ext4");
+                }
+                _ => panic!("expected fsck repair confirmation"),
+            },
+            _ => panic!("expected repair confirmation"),
+        }
+        app.mode = Mode::Normal;
+        app.storage_selected = 1;
+        app.storage.swaps = parse_proc_swaps(
+            "Filename Type Size Used Priority\n/dev/vdb2 partition 262140 0 -2\n",
+        );
+        app.handle_storage_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        match &app.mode {
+            Mode::Confirm(confirm) => {
+                assert!(matches!(&confirm.action, ConfirmAction::StorageSwapDisable { path } if path.as_str() == "/dev/vdb2"))
+            }
+            _ => panic!("expected swap disable confirmation"),
+        }
+        app.mode = Mode::Normal;
+        app.storage_selected = 2;
+        app.handle_storage_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+        match &app.mode {
+            Mode::Message(msg) => {
+                let text = msg.lines.join("\n");
+                assert!(text.contains("offline repair"));
+                assert!(text.contains("--repair --yes"));
+            }
+            _ => panic!("expected mounted-root repair guidance"),
         }
     }
 

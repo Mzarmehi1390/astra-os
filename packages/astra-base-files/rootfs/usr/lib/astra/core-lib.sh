@@ -50,6 +50,52 @@ core_mode_group_or_world_writable() {
   (( (8#$mode & 8#022) != 0 ))
 }
 
+# True when an octal stat mode is readable by users outside the owner.
+core_mode_world_readable() {
+  local mode="${1:-}"
+  case "$mode" in
+    ''|*[!0-7]*) return 1 ;;
+  esac
+  (( (8#$mode & 8#004) != 0 ))
+}
+
+# True when an octal mode grants no group/other permission (private file).
+core_mode_private() {
+  local mode="${1:-}"
+  case "$mode" in
+    ''|*[!0-7]*) return 1 ;;
+  esac
+  (( (8#$mode & 8#077) == 0 ))
+}
+
+# Validate account database file ownership/permissions metadata.
+# Parameters: kind (passwd|group|shadow|gshadow) uid gid mode shadow_gid
+core_account_metadata_audit() {
+  local kind="${1:-}" uid="${2:-}" gid="${3:-}" mode="${4:-}" shadow_gid="${5:-0}"
+  case "$mode" in ''|*[!0-7]*) echo "FAIL $kind has an invalid mode '$mode'"; return 0 ;; esac
+  [ "$uid" = "0" ] || echo "FAIL $kind is not owned by root (uid $uid)"
+  case "$kind" in
+    passwd|group)
+      [ "$gid" = "0" ] || echo "FAIL $kind group is not root (gid $gid)"
+      if core_mode_group_or_world_writable "$mode"; then
+        echo "FAIL $kind is group- or world-writable (mode $mode)"
+      fi
+      ;;
+    shadow|gshadow)
+      if [ "$gid" != "0" ] && [ "$gid" != "$shadow_gid" ]; then
+        echo "FAIL $kind group is neither root nor shadow (gid $gid)"
+      fi
+      if core_mode_group_or_world_writable "$mode"; then
+        echo "FAIL $kind is group- or world-writable (mode $mode)"
+      fi
+      if core_mode_world_readable "$mode"; then
+        echo "FAIL $kind is world-readable (mode $mode)"
+      fi
+      ;;
+    *) echo "FAIL unknown account file kind '$kind'" ;;
+  esac
+}
+
 # Report shadow password state without exposing the hash:
 # missing | locked | locked-no-hash | no-password | unlocked
 core_shadow_state() {
@@ -202,12 +248,35 @@ core_userdb_audit() {
   ' </dev/null
 }
 
-# Print fstab syntax issues as FAIL/WARN lines.
+# Print fstab syntax, option, type and source issues as FAIL/WARN lines.
 core_fstab_audit() {
   local fstab="${1:-/etc/fstab}"
   [ -r "$fstab" ] || return 0
   awk '
     function out(kind, msg) { print kind " " msg }
+    function audit_options(opts, lineno,   n, a, i, tok, ro, rw, seen) {
+      if (opts == "") { out("FAIL", "fstab line " lineno " has empty options"); return }
+      if (opts ~ /^,/ || opts ~ /,$/ || opts ~ /,,/) {
+        out("FAIL", "fstab line " lineno " has an empty mount option token")
+      }
+      n = split(opts, a, ",")
+      for (i = 1; i <= n; i++) {
+        tok = a[i]
+        if (tok == "") continue
+        if (tok !~ /^[A-Za-z0-9_][A-Za-z0-9._=:\/+-]*$/) {
+          out("FAIL", "fstab line " lineno " has invalid mount option token: " tok)
+        }
+        if (tok == "ro") ro = 1
+        if (tok == "rw") rw = 1
+        if (tok in seen) out("WARN", "fstab line " lineno " repeats mount option " tok)
+        seen[tok] = 1
+      }
+      if (ro && rw) out("FAIL", "fstab line " lineno " has conflicting ro and rw options")
+    }
+    BEGIN {
+      split("ext2 ext3 ext4 xfs btrfs vfat msdos fat exfat ntfs ntfs3 f2fs swap auto none tmpfs proc sysfs devpts overlay squashfs iso9660 udf nfs nfs4 cifs 9p fuse", fslist, " ")
+      for (i in fslist) known[fslist[i]] = 1
+    }
     {
       if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*#/) next
       line = $0
@@ -217,22 +286,137 @@ core_fstab_audit() {
         out("FAIL", "fstab line " NR " has fewer than 4 fields")
         next
       }
-      if (n != 6) out("WARN", "fstab line " NR " does not have 6 fields")
+      if (n < 6) out("FAIL", "fstab line " NR " has fewer than 6 fields")
       spec = f[1]; mp = f[2]; type = f[3]; opts = f[4]
       if (spec == "") out("FAIL", "fstab line " NR " has an empty source")
+      else if (spec ~ /^(UUID|PARTUUID|LABEL)=$/) {
+        out("FAIL", "fstab line " NR " has an empty filesystem identifier")
+      } else if (spec ~ /^\/dev\/(sd|hd|vd|xvd)[a-z]/ && spec !~ /^\/dev\/disk\//) {
+        out("WARN", "fstab line " NR " uses an unstable kernel device path " spec " (prefer UUID=, PARTUUID= or LABEL=)")
+      } else if (spec !~ /^(UUID|PARTUUID|LABEL)=/ && spec !~ /^\/dev\// && spec !~ /^\// && spec !~ /^[A-Za-z][A-Za-z0-9._-]*$/) {
+        out("FAIL", "fstab line " NR " has an invalid source identifier: " spec)
+      }
       if (mp != "none" && mp != "swap" && substr(mp, 1, 1) != "/") {
         out("FAIL", "fstab line " NR " mountpoint is not absolute: " mp)
       }
+      if (mp ~ /(^|\/)\.\.(\/|$)/) out("FAIL", "fstab line " NR " mountpoint contains a .. component")
       if (mp != "none" && mp != "swap") {
         if (mp in seen_mp) out("FAIL", "duplicate fstab mountpoint " mp)
         seen_mp[mp] = 1
       }
+      if (spec in seen_spec && mp != "none" && mp != "swap") {
+        out("WARN", "fstab line " NR " repeats source " spec)
+      }
+      seen_spec[spec] = 1
       if (type == "") out("FAIL", "fstab line " NR " has an empty filesystem type")
-      if (opts == "") out("FAIL", "fstab line " NR " has empty options")
+      else if (!(type in known)) out("FAIL", "fstab line " NR " has unsupported filesystem type: " type)
+      audit_options(opts, NR)
       if (n >= 5 && f[5] !~ /^[0-9]+$/) out("FAIL", "fstab line " NR " dump field is not numeric")
-      if (n >= 6 && f[6] !~ /^[0-9]+$/) out("FAIL", "fstab line " NR " pass field is not numeric")
+      if (n >= 6) {
+        if (f[6] !~ /^[0-9]+$/) out("FAIL", "fstab line " NR " pass field is not numeric")
+        else if (f[6] + 0 > 2) out("FAIL", "fstab line " NR " pass field must be 0, 1 or 2")
+      }
     }
   ' "$fstab"
+}
+
+# Audit one fstab entry (single line).
+core_fstab_entry_audit() {
+  local line="${1:-}"
+  case "$line" in
+    ''|'#'*)
+      echo "FAIL entry is empty or a comment"
+      return 0
+      ;;
+  esac
+  if [[ "$line" == *[[:cntrl:]]* ]]; then
+    echo "FAIL entry contains control characters"
+    return 0
+  fi
+  core_fstab_audit <(printf '%s\n' "$line")
+}
+
+# Emit the original fstab text followed by a validated entry.
+core_fstab_render_add() {
+  local file="${1:-}" entry="${2:-}"
+  awk '1' "$file"
+  printf '%s\n' "$entry"
+}
+
+# Emit fstab text with the entry for mountpoint removed; exit 1 if absent.
+core_fstab_render_remove() {
+  local file="${1:-}" target="${2:-}"
+  awk -v target="$target" '
+    {
+      line = $0
+      if (line ~ /^[ \t]*$/ || line ~ /^[ \t]*#/) { print line; next }
+      n = split(line, f)
+      if (n >= 2 && f[2] == target) { found = 1; next }
+      print line
+    }
+    END { if (!found) exit 1 }
+  ' "$file"
+}
+
+# Filesystem checker selection for diagnostic and repair modes.
+core_fsck_tool_for() {
+  case "${1:-}" in
+    ext2|ext3|ext4) echo "e2fsck" ;;
+    vfat|msdos|fat) echo "fsck.vfat" ;;
+    xfs) echo "xfs_repair" ;;
+    btrfs) echo "btrfs" ;;
+    *) return 1 ;;
+  esac
+}
+
+core_fsck_repair_args() {
+  case "${1:-}" in
+    ext2|ext3|ext4) echo "-f -y" ;;
+    vfat|msdos|fat) echo "-a" ;;
+    xfs) echo "" ;;
+    btrfs) echo "check --repair" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Arguments for read-only diagnostics; $2 is 1 when the filesystem is mounted.
+core_fsck_diagnostic_args() {
+  local mounted="${2:-0}"
+  case "${1:-}" in
+    ext2|ext3|ext4)
+      if [ "$mounted" = "1" ]; then echo "-n"; else echo "-f -n"; fi
+      ;;
+    vfat|msdos|fat) echo "-n" ;;
+    xfs) echo "-n" ;;
+    btrfs) echo "check --readonly" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Largest free region from parted machine output (unit MiB), as start end size.
+core_parted_largest_free() {
+  awk -F: '
+    function num(s) { gsub(/[^0-9.]/, "", s); return s + 0 }
+    /^BYT;/ { next }
+    NF >= 5 {
+      flag = $5
+      gsub(/;/, "", flag)
+      if (flag == "free") {
+        start = num($2); end = num($3); size = num($4)
+        if (size > best) { best = size; bs = start; be = end; found = 1 }
+      }
+    }
+    END { if (found) printf "%.2f %.2f %.2f\n", bs, be, best }
+  '
+}
+
+# Partition path for disk and partition number.
+core_partition_path() {
+  local disk="$1" num="$2"
+  case "$disk" in
+    *[0-9]) printf '%sp%s\n' "$disk" "$num" ;;
+    *) printf '%s%s\n' "$disk" "$num" ;;
+  esac
 }
 
 # Audit GRUB configuration references. Prints FAIL lines; uuid may be empty.

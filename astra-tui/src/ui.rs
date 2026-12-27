@@ -842,7 +842,36 @@ fn render_storage(frame: &mut Frame, app: &App, area: Rect) {
         .highlight_spacing(HighlightSpacing::Always)
         .row_highlight_style(selected_style())
         .style(Style::default().fg(Color::Gray));
-    frame.render_stateful_widget(table, area, &mut state);
+    if area.height >= 4 {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(3), Constraint::Length(1)])
+            .split(area);
+        frame.render_stateful_widget(table, chunks[0], &mut state);
+        let swap_text = if app.storage.swaps.is_empty() {
+            " Swap: none active · w swap status · e enable/disable selected swap device".to_string()
+        } else {
+            let list: Vec<String> = app
+                .storage
+                .swaps
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} {} ({} KiB used, priority {}, {})",
+                        s.path,
+                        format_bytes(s.size_kb * 1024),
+                        s.used_kb,
+                        s.priority,
+                        s.kind
+                    )
+                })
+                .collect();
+            format!(" Active swap: {}", list.join(" · "))
+        };
+        frame.render_widget(Paragraph::new(Span::styled(swap_text, dim_style())), chunks[1]);
+    } else {
+        frame.render_stateful_widget(table, area, &mut state);
+    }
 }
 
 fn render_settings(frame: &mut Frame, app: &App, area: Rect) {
@@ -1069,7 +1098,7 @@ fn footer_hints(app: &App) -> String {
                 "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · v Status · p Processes · r Refresh · F1 Help · q Quit".to_string()
             }
         }
-        Module::Storage => "↑↓ Select · m Mount · u Unmount · v Details · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Storage => "↑↓ Select · m Mount · u Unmount · F Check · R Repair · w Swap · e Toggle swap · s Health · f fstab · v Details · r Refresh · F1 Help · q Quit".to_string(),
         Module::Settings => {
             if app.settings_view == SettingsView::Users {
                 "↑↓ Select · n New · p Password · g Add group · R Remove group · l Lock · u Unlock · G New group · X Del group · x Delete · v Details · Esc Back".to_string()
@@ -1293,6 +1322,9 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from("             v status/journal · / filter · p switch to processes"));
     lines.push(Line::from(" Processes   k terminate · K force kill · p back to services"));
     lines.push(Line::from(" Storage     m mount · u unmount (confirm) · v details"));
+    lines.push(Line::from("             F read-only fsck · R repair unmounted filesystem (confirm)"));
+    lines.push(Line::from("             w swap status · e enable/disable selected swap device (confirm)"));
+    lines.push(Line::from("             s storage health (devices/swap/LVM/LUKS/RAID/fstab) · f fstab check"));
     lines.push(Line::from(" Settings    Enter edit · h host · t zone · n NTP · k keymap · l locale"));
     lines.push(Line::from("             u users: n new · p password · g add group · R remove group"));
     lines.push(Line::from("             l lock · u unlock · G new group · X delete group · x delete · v info"));
@@ -1304,7 +1336,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from(" Wi-Fi passwords go to nmcli --ask via stdin, not argv/logs."));
     lines.push(Line::from(" Jobs stream real command output; press Enter on the result to refresh."));
     lines.push(Line::from(" Every control runs a real tool: apt-get, dpkg, systemctl, nmcli, kill,"));
-    lines.push(Line::from(" mount/umount, astra-ctl user/network/storage, journalctl, fstrim,"));
+    lines.push(Line::from(" mount/umount, astra-ctl storage/user/network, journalctl, fstrim,"));
     lines.push(Line::from(" localectl, timedatectl, hostnamectl. Esc or F1 closes this help."));
     let total = lines.len();
     let max_scroll = total.saturating_sub(chunks[0].height as usize);

@@ -67,8 +67,30 @@ impl StorageRow {
     pub fn can_mount(&self) -> bool {
         matches!(self.kind.as_str(), "part" | "lvm" | "crypt" | "disk")
             && !self.fstype.is_empty()
+            && !matches!(
+                self.fstype.as_str(),
+                "swap" | "crypto_LUKS" | "LVM2_member" | "linux_raid_member"
+            )
             && self.mountpoint_list().is_empty()
             && self.path.starts_with("/dev/")
+    }
+
+    pub fn is_swap(&self) -> bool {
+        self.fstype == "swap" && self.path.starts_with("/dev/")
+    }
+
+    /// True when astra-ctl has a read-only filesystem checker for this device.
+    pub fn can_check_filesystem(&self) -> bool {
+        matches!(self.kind.as_str(), "part" | "lvm" | "crypt")
+            && matches!(
+                self.fstype.as_str(),
+                "ext2" | "ext3" | "ext4" | "vfat" | "msdos" | "fat" | "xfs" | "btrfs"
+            )
+            && self.path.starts_with("/dev/")
+    }
+
+    pub fn is_mounted(&self) -> bool {
+        !self.mountpoint_list().is_empty()
     }
 
     /// A single safe-to-unmount mountpoint, excluding the root filesystem,
@@ -504,6 +526,44 @@ pub fn parse_lsblk_pairs(text: &str) -> Vec<HashMap<String, String>> {
         if !map.is_empty() {
             rows.push(map);
         }
+    }
+    rows
+}
+
+/// Active swap entries parsed from /proc/swaps.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SwapRow {
+    pub path: String,
+    pub kind: String,
+    pub size_kb: u64,
+    pub used_kb: u64,
+    pub priority: i32,
+}
+
+/// Parse /proc/swaps. The header line and malformed rows are ignored.
+pub fn parse_proc_swaps(text: &str) -> Vec<SwapRow> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 5 || fields[0] == "Filename" {
+            continue;
+        }
+        let size_kb = match fields[2].parse::<u64>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let used_kb = match fields[3].parse::<u64>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let priority = fields[4].parse::<i32>().unwrap_or(0);
+        rows.push(SwapRow {
+            path: fields[0].to_string(),
+            kind: fields[1].to_string(),
+            size_kb,
+            used_kb,
+            priority,
+        });
     }
     rows
 }
@@ -1162,5 +1222,37 @@ mod tests {
         assert_eq!(mount_dir_for("vdb1"), "/mnt/astra/vdb1");
         assert_eq!(mount_dir_for("bad/name"), "/mnt/astra/bad_name");
         assert_eq!(mount_dir_for(""), "/mnt/astra/volume");
+    }
+
+    #[test]
+    fn swap_and_luks_storage_helpers() {
+        let swaps = parse_proc_swaps(
+            "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n\
+             /dev/vdb2                               partition\t262140\t\t0\t\t-2\n\
+             /swapfile                               file\t\t524284\t\t1024\t\t-3\n\
+             malformed line\n",
+        );
+        assert_eq!(swaps.len(), 2);
+        assert_eq!(swaps[0].path, "/dev/vdb2");
+        assert_eq!(swaps[0].kind, "partition");
+        assert_eq!(swaps[0].size_kb, 262140);
+        assert_eq!(swaps[1].kind, "file");
+        assert_eq!(swaps[1].used_kb, 1024);
+        assert_eq!(swaps[1].priority, -3);
+
+        let text = "NAME=\"vdb2\" PATH=\"/dev/vdb2\" SIZE=\"268435456\" TYPE=\"part\" FSTYPE=\"swap\" MOUNTPOINTS=\"[SWAP]\"\n\
+                    NAME=\"vdb3\" PATH=\"/dev/vdb3\" SIZE=\"268435456\" TYPE=\"part\" FSTYPE=\"crypto_LUKS\" MOUNTPOINTS=\"\"\n\
+                    NAME=\"vdb4\" PATH=\"/dev/vdb4\" SIZE=\"268435456\" TYPE=\"part\" FSTYPE=\"ext4\" MOUNTPOINTS=\"\"\n\
+                    NAME=\"vdb5\" PATH=\"/dev/vdb5\" SIZE=\"268435456\" TYPE=\"part\" FSTYPE=\"ext4\" MOUNTPOINTS=\"/mnt/data\"\n";
+        let rows = parse_storage(text);
+        assert!(rows[0].is_swap());
+        assert!(!rows[0].can_mount());
+        assert!(!rows[0].can_check_filesystem());
+        assert!(!rows[1].can_mount());
+        assert!(!rows[1].can_check_filesystem());
+        assert!(rows[2].can_check_filesystem());
+        assert!(!rows[2].is_mounted());
+        assert!(rows[3].is_mounted());
+        assert_eq!(rows[3].safe_unmount_target().as_deref(), Some("/mnt/data"));
     }
 }

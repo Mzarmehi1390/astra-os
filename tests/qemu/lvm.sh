@@ -88,10 +88,10 @@ add_disk_args "$DISK" raw hd0 QEMU
 QEMU+=(-nic "user,model=e1000")
 log "Booting installed Astra with preserved LVM PV for validation"
 if ! env LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
-  BOOT_TIMEOUT="${BOOT_TIMEOUT:-600}" STEP_TIMEOUT="${STEP_TIMEOUT:-120}" EXPECT_NETWORK=1 \
+  BOOT_TIMEOUT="${BOOT_TIMEOUT:-600}" STEP_TIMEOUT="${STEP_TIMEOUT:-120}" EXPECT_NETWORK=1 LVM_TESTS=1 \
   python3 "$SCRIPT_DIR/installed-login.py" "$WORK/astra.serial" -- "${QEMU[@]}"; then
   log "Installed Astra validation with LVM layout failed"
   [ -f "$WORK/astra.serial" ] && tail -n 160 "$WORK/astra.serial" >&2
   exit 1
 fi
-log "lvm: PASS — installer detected and preserved the existing LVM PV partition bytes, created a separate plain ext4 root, and installed Astra passed full validation. LVM activation/mounting is not implemented in Astra and LUKS/RAID are documented as preservation-only."
+log "lvm: PASS — installer detected and preserved the existing LVM PV partition bytes, created a separate plain ext4 root, installed Astra passed full validation, and astra-ctl storage lvm activated/deactivated the preserved VG/LV with verified mapper devices and rejected invalid/missing targets."

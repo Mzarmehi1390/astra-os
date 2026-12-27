@@ -10,6 +10,7 @@ console-data
 console-setup
 console-setup-linux
 coreutils
+cryptsetup-bin
 curl
 dbus
 dosfstools
@@ -37,6 +38,7 @@ live-config
 live-config-systemd
 live-tools
 locales
+lvm2
 man-db
 mtools
 nano

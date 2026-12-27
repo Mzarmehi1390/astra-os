@@ -12,5 +12,10 @@ disable ModemManager.service
 disable systemd-networkd.service
 disable systemd-networkd.socket
 disable systemd-networkd-wait-online.service
+disable dm-event.service
+disable dm-event.socket
+disable lvm2-lvmpolld.service
+disable lvm2-lvmpolld.socket
+disable lvm2-monitor.service
 enable astra-loopback.service
 enable astra-autotest.service

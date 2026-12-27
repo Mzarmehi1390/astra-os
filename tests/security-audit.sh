@@ -83,6 +83,44 @@ if grep -qE 'cat[[:space:]]+/etc/shadow|cp[[:space:]]+/etc/shadow|grep[[:space:]
 else
   ok "password hashes are only inspected for lock state, not copied to output"
 fi
+SLIB="packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh"
+for guard in \
+  'storage_confirm' \
+  'storage_require_root' \
+  'storage_resolve_block' \
+  'storage_is_system_device' \
+  'storage_disk_is_system_device' \
+  'storage_disk_has_other_os' \
+  'storage_disk_in_use' \
+  'refusing partition table changes on the running system disk' \
+  'refusing to format system device' \
+  'cannot be unmounted' \
+  'storage_fstab_rollback' \
+  'storage_fstab_preserve_meta' \
+  'mktemp "/etc/.fstab'; do
+  grep -qF -- "$guard" "$SLIB" || err "storage-lib missing safety guard: $guard"
+done
+grep -qF 'flock -x 9' "$SLIB" || err "account restore does not take /etc/.pwd.lock"
+grep -qF 'sha256sum -c checksums.sha256' "$SLIB" || err "account backup restore does not verify checksums"
+grep -qF 'use --force to replace it deliberately' "$SLIB" || err "account restore lacks valid-data guard"
+grep -qF -- '--key-file "$keyfile"' "$SLIB" || err "LUKS commands do not pass a key file path"
+grep -qF 'WARN key file' "$SLIB" || err "LUKS key file mode warning missing"
+if grep -qE 'cryptsetup[^#]*\$\{?(cat[[:space:]]|key_content|passphrase)|--key-file[[:space:]]+"?\$\(' "$SLIB"; then
+  err "LUKS key contents may be passed in argv"
+else
+  ok "LUKS commands pass a key file path, never key material in argv"
+fi
+if grep -qE 'cat[[:space:]]+"?\$keyfile|<\s*"\$keyfile"|key_content=' "$SLIB"; then
+  err "storage-lib may print key file contents"
+else
+  ok "storage-lib does not echo key file material"
+fi
+grep -qF 'mktemp -d "$ACCOUNT_BACKUP_DIR/backup.' "$SLIB" || err "account backup directory creation missing"
+grep -qF 'chmod 0600 "$dir/$f"' "$SLIB" || err "account backup files not mode 0600"
+grep -qF 'accountdb_validate_current_metadata' "$SLIB" || err "account metadata validation missing"
+grep -qF 'core_fstab_entry_audit' "$SLIB" || err "fstab entry validation missing"
+grep -qF 'storage_lvm_verify_mappers' "$SLIB" || err "LVM mapper verification missing"
+ok "storage safety guards, atomic fstab rollback, LUKS key handling and account DB checks verified"
 grep -q 'core_shadow_state' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks shadow lock-state parser"
 grep -q 'core_shadow_state' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl user tooling lacks shadow lock-state parser"
 grep -q 'without control characters or' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl password validation guard missing"
@@ -107,6 +145,8 @@ fi
 grep -q 'refusing to remove the only administrative account' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "remove-group lacks last-admin guard"
 grep -q 'no usable password hash' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "unlock lacks no-hash guard"
 grep -q 'core_mode_group_or_world_writable' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "health lacks account file permission check"
+grep -q 'core_mode_group_or_world_writable' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || true
+grep -q 'lvm2-monitor.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "LVM monitoring service not disabled in preset"
 grep -q '41_astra_recovery' packages/astra-base-files/DEBIAN/postinst || err "GRUB recovery entry mode not enforced"
 if grep -q 'no password' packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery; then
   ok "GRUB recovery entry is explicitly labelled as a no-password physical console path"

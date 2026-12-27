@@ -28,6 +28,7 @@ for f in \
   packages/astra-base-files/rootfs/usr/bin/astra-network-test \
   packages/astra-base-files/rootfs/usr/bin/astra-boot-repair \
   packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
+  packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh \
   packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery \
   packages/astra-installer/rootfs/usr/bin/astra-installer \
   packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh \
@@ -43,7 +44,10 @@ for f in \
   tests/qemu/recovery-bios.sh \
   tests/qemu/secureboot.sh \
   tests/qemu/portable.sh \
-  tests/qemu/network.sh; do
+  tests/qemu/network.sh \
+  tests/qemu/storage.sh \
+  tests/qemu/storage-guest.sh \
+  tests/qemu/grub-recovery.sh; do
   [ -s "$f" ] || err "missing required file: $f"
 done
 
@@ -55,7 +59,7 @@ if grep -Eq '^(xserver|xorg|wayland|weston|gnome|kde|plasma|xfce|lxqt|lxde|mate-
 else
   ok "package list is free of X11/Wayland desktop packages"
 fi
-for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo firmware-mediatek; do
+for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo firmware-mediatek lvm2 cryptsetup-bin; do
   grep -q "^${pkg}$" "$PKG_LIST" || err "essential package missing from package list: $pkg"
 done
 dups="$(grep -vE '^\s*(#|$)' "$PKG_LIST" | sort | uniq -d)"
@@ -165,6 +169,25 @@ grep -q 'unexpected_child_exit_is_detected_and_output_drained' astra-tui/src/ter
 grep -q 'astra-ctl boot-status' tests/qemu/installed-login.py || err "QEMU installed test lacks boot-status check"
 grep -q 'astra-ctl user add' tests/qemu/installed-login.py || err "QEMU installed test lacks user lifecycle check"
 grep -q 'astra-ctl storage' tests/qemu/installed-login.py || err "QEMU installed test lacks storage check"
+grep -q 'storage_cli' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl storage dispatcher missing"
+grep -q 'astra_user_account_recovery' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl user backup/restore dispatcher missing"
+for marker in 'ASTRA-FSTAB: PASS' 'ASTRA-FSCK: PASS' 'ASTRA-MKFS: PASS' 'ASTRA-SWAP: PASS' 'ASTRA-PARTITION: PASS' 'ASTRA-LVM: PASS' 'ASTRA-LUKS: PASS' 'USER-BACKUP: PASS' 'ASTRA-USER-RESTORE: PASS'; do
+  grep -q "$marker" packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage-lib lacks PASS marker: $marker"
+done
+grep -q 'STORAGE_ONLY=1' tests/qemu/storage.sh || err "storage QEMU test does not enable STORAGE_ONLY"
+grep -q 'LVM_TESTS=1' tests/qemu/lvm.sh || err "LVM QEMU test does not enable LVM_TESTS"
+grep -q 'ASTRA-STORAGE-TEST: PASS' tests/qemu/storage-guest.sh || err "storage guest test lacks final PASS marker"
+grep -q 'GRUB_RECOVERY_SETUP=1' tests/qemu/grub-recovery.sh || err "GRUB recovery test lacks setup phase"
+grep -q 'GRUB_RECOVERY_VERIFY=1' tests/qemu/grub-recovery.sh || err "GRUB recovery test lacks verify phase"
+grep -q 'grub-reboot' tests/qemu/installed-login.py || err "GRUB recovery test does not use grub-reboot"
+grep -q 'storage-amd64' .github/workflows/ci.yml || err "CI lacks storage-amd64 job"
+grep -q 'recovery-entry-amd64' .github/workflows/ci.yml || err "CI lacks recovery-entry-amd64 job"
+grep -q '^lvm2$' live-build/config/package-lists/astra.list.chroot || err "lvm2 package missing"
+grep -q '^cryptsetup-bin$' live-build/config/package-lists/astra.list.chroot || err "cryptsetup-bin package missing"
+grep -q 'disable dm-event.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "lvm2 dm-event service not disabled"
+grep -q 'disable lvm2-monitor.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "lvm2-monitor service not disabled"
+grep -q 'storage_workflows_specs_and_confirmations' astra-tui/src/app.rs || err "TUI storage workflow tests missing"
+grep -q 'swap_and_luks_storage_helpers' astra-tui/src/model.rs || err "TUI swap/LUKS model tests missing"
 grep -q 'astra-ctl network repair' packages/astra-base-files/rootfs/usr/bin/astra-network-test || err "network-test does not exercise astra-ctl network repair"
 grep -q 'Astra OS (recovery shell' tests/qemu/installed-login.py || err "QEMU installed test lacks GRUB recovery entry assertion"
 

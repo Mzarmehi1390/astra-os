@@ -28,6 +28,10 @@ expect_other_os_grub = os.environ.get("EXPECT_OTHER_OS_GRUB") == "1"
 expect_secure_boot = os.environ.get("EXPECT_SECURE_BOOT") == "1"
 boot_check_only = os.environ.get("BOOT_CHECK_ONLY") == "1"
 kernel_reinstall = os.environ.get("KERNEL_REINSTALL") == "1"
+storage_only = os.environ.get("STORAGE_ONLY") == "1"
+lvm_tests = os.environ.get("LVM_TESTS") == "1"
+grub_recovery_setup = os.environ.get("GRUB_RECOVERY_SETUP") == "1"
+grub_recovery_verify = os.environ.get("GRUB_RECOVERY_VERIFY") == "1"
 portable_token = os.environ.get("PORTABLE_TOKEN", "portable-token-42")
 log_path = sys.argv[1]
 assert sys.argv[2] == "--"
@@ -142,7 +146,11 @@ def run_installed_network_checks(child):
 
 def write_remote_file(child, path, content):
     encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
-    sh(child, f"printf '%s' '{encoded}' | base64 -d > {path}")
+    sh(child, f": > {path}")
+    chunk_size = 1000
+    for offset in range(0, len(encoded), chunk_size):
+        part = encoded[offset : offset + chunk_size]
+        sh(child, f"printf '%s' '{part}' | base64 -d >> {path}")
 
 
 def run_tool_tests(child):
@@ -407,6 +415,8 @@ def run_tool_tests(child):
     sh(child, "sudo -n rm -rf /tmp/astra-repair-pkg /tmp/astra-repair-test.deb /tmp/astra-repair-install.txt /tmp/astra-repair-retry-marker")
     sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt /tmp/astra-hwinfo.txt /tmp/astra-hwinfo-machine.txt")
     sh(child, "rm -f /tmp/astra-network-status.txt /tmp/network-denied.txt /tmp/astra-storage.txt /tmp/astra-storage-bad.txt /tmp/astra-storage-ok.txt /tmp/astra-fstab.bak /tmp/astra-boot-status.txt /tmp/astra-boot-failed.txt /tmp/astra-boot-recovered.txt /tmp/astra-fail-unit.txt /tmp/astra-user-check.txt /tmp/astra-user-check-after.txt /tmp/user-denied.txt /tmp/group-dup.txt /tmp/group-prot.txt /tmp/user-bad.txt /tmp/rmgroup-primary.txt /tmp/delgroup-members.txt /tmp/user-delroot.txt /tmp/cycle5-bad.pw /tmp/cycle5-user.pw /tmp/repair-lock.txt")
+    if lvm_tests:
+        run_lvm_tests(child)
     print("installed-login: astra-ctl health/logs/report/repair/hwinfo, boot/user/network/storage checks, interrupted-package and lock recovery, permissions, persistence and invalid-input checks passed", flush=True)
 
 
@@ -501,6 +511,101 @@ def run_tui_terminal_tests(child):
     )
 
 
+def run_storage_tests(child):
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "storage-guest.sh")
+    with open(script_path, "r", encoding="utf-8") as script_file:
+        script_content = script_file.read()
+    write_remote_file(child, "/home/astra/astra-storage-tests.sh", script_content)
+    sh(child, "chmod 0755 /home/astra/astra-storage-tests.sh")
+    sh(
+        child,
+        "sudo -n bash /home/astra/astra-storage-tests.sh",
+        timeout=max(step_timeout, 1500),
+        expect_output=r"ASTRA-STORAGE-TEST: PASS",
+    )
+    print("installed-login: storage safety, fstab, fsck, swap, LUKS and account recovery tests passed", flush=True)
+
+
+def run_lvm_tests(child):
+    cache_sudo(child)
+    sh(
+        child,
+        "sudo -n sh -c \"vgs --config 'devices { use_devicesfile = 0 }' --noheadings -o vg_name 2>/dev/null | awk 'NF {print \\$1; exit}' > /tmp/astra-lvm-vg\"",
+    )
+    sh(child, "grep -Eq '^[A-Za-z0-9._+-]+$' /tmp/astra-lvm-vg")
+    sh(child, "sudo -n astra-ctl storage lvm status", expect_output=r"LVM-STATUS: PASS")
+    sh(child, "sudo -n astra-ctl storage lvm status | grep -q '/dev/vda2'")
+    if sh_rc(child, "sudo -n astra-ctl storage lvm activate no-such-vg-xyz >/dev/null 2>&1") != 1:
+        fail("LVM activate of a missing VG did not fail with rc=1")
+    if sh_rc(child, "sudo -n astra-ctl storage lvm activate bad/name/x >/dev/null 2>&1") != 2:
+        fail("LVM invalid target syntax did not fail with rc=2")
+    if sh_rc(child, "astra-ctl storage lvm bogus >/dev/null 2>&1") != 2:
+        fail("LVM invalid subcommand did not fail with rc=2")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); sudo -n astra-ctl storage lvm deactivate \"$vg\"", expect_output=r"ASTRA-LVM: PASS action=deactivate")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); test ! -b \"/dev/mapper/${vg}-data\"")
+    sh(child, "sudo -n lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_attr | awk '{print substr($1,5,1)}' | grep -q '^-$'")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); sudo -n astra-ctl storage lvm activate \"$vg\"", expect_output=r"ASTRA-LVM: PASS action=activate")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); test -b \"/dev/mapper/${vg}-data\"")
+    sh(child, "sudo -n lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_attr | awk '{print substr($1,5,1)}' | grep -q '^a$'")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); sudo -n astra-ctl storage lvm activate \"$vg\"", expect_output=r"already-active")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); sudo -n astra-ctl storage lvm deactivate \"$vg/data\"", expect_output=r"ASTRA-LVM: PASS action=deactivate")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); test ! -b \"/dev/mapper/${vg}-data\"")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); sudo -n astra-ctl storage lvm activate \"$vg/data\"", expect_output=r"ASTRA-LVM: PASS action=activate")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); test -b \"/dev/mapper/${vg}-data\"")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); sudo -n astra-ctl storage lvm deactivate \"$vg\"", expect_output=r"ASTRA-LVM: PASS action=deactivate")
+    sh(child, "vg=$(sudo -n cat /tmp/astra-lvm-vg); test ! -b \"/dev/mapper/${vg}-data\"")
+    sh(child, "sudo -n lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_attr | awk '{print substr($1,5,1)}' | grep -q '^-$'")
+    print("installed-login: LVM activation/deactivation, mapper verification and missing-target failure paths passed", flush=True)
+
+
+def run_grub_recovery_setup(child):
+    cache_sudo(child)
+    sh(child, "test \"$(cat /proc/1/comm)\" = systemd")
+    sh(child, "! grep -qE '(^| )init=' /proc/cmdline")
+    sh(child, "findmnt -n -o OPTIONS / | grep -qE '(^|,)rw(,|$)'")
+    sh(child, "ls /boot/vmlinuz-* >/dev/null 2>&1")
+    sh(child, "ls /boot/initrd.img-* >/dev/null 2>&1")
+    sh(child, "sudo -n grep -q \"Astra OS (recovery shell - single user, no password)\" /boot/grub/grub.cfg")
+    sh(child, "sudo -n grep -q 'init=/bin/bash' /boot/grub/grub.cfg")
+    sh(child, "sudo -n grep -q 'root=UUID=' /boot/grub/grub.cfg")
+    sh(child, "sudo -n test -s /boot/efi/EFI/astra/shimx64.efi")
+    sh(child, "sudo -n test -s /boot/efi/EFI/astra/grubx64.efi")
+    # Recovery entry prerequisites: absent initramfs or fstab must skip cleanly.
+    sh(child, "rm -rf /tmp/astra-grub-fake && mkdir -p /tmp/astra-grub-fake/etc/default /tmp/astra-grub-fake/boot")
+    sh(child, "printf 'UUID=11111111-2222-3333-4444-555555555555 / ext4 defaults 0 1\\n' > /tmp/astra-grub-fake/etc/fstab")
+    sh(child, "printf 'GRUB_CMDLINE_LINUX_DEFAULT=\"quiet console=tty0 console=ttyS0,115200n8\"\\n' > /tmp/astra-grub-fake/etc/default/grub")
+    sh(child, "printf 'kernel\\n' > /tmp/astra-grub-fake/boot/vmlinuz-6.12.1")
+    sh(child, "test -z \"$(ASTRA_GRUB_ROOT=/tmp/astra-grub-fake sh /etc/grub.d/41_astra_recovery)\"")
+    sh(child, "printf 'initramfs\\n' > /tmp/astra-grub-fake/boot/initrd.img-6.12.1")
+    sh(child, "ASTRA_GRUB_ROOT=/tmp/astra-grub-fake sh /etc/grub.d/41_astra_recovery | grep -q 'init=/bin/bash'")
+    sh(child, "rm -f /tmp/astra-grub-fake/etc/fstab")
+    sh(child, "test -z \"$(ASTRA_GRUB_ROOT=/tmp/astra-grub-fake sh /etc/grub.d/41_astra_recovery)\"")
+    sh(child, "sudo -n test -f /boot/grub/grubenv || sudo -n grub-editenv /boot/grub/grubenv create")
+    sh(child, "sudo -n grub-reboot 'Astra OS (recovery shell - single user, no password)'")
+    sh(child, "sudo -n grub-editenv /boot/grub/grubenv list | grep -Fq -- 'next_entry=Astra OS (recovery shell - single user, no password)'")
+    sh(child, "echo ASTRA-GRUB-RECOVERY-REBOOT-ARMED: PASS")
+    print("installed-login: GRUB recovery entry verified and armed for one-shot next boot", flush=True)
+
+
+def run_grub_recovery_verify(child):
+    cache_sudo(child)
+    sh(child, "sudo -n test -s /root/astra-recovery-marker")
+    sh(child, "sudo -n grep -q 'ASTRA-RECOVERY-MARKER: booted=recovery' /root/astra-recovery-marker")
+    sh(child, "sudo -n grep -q 'init=/bin/bash' /root/astra-recovery-marker")
+    sh(child, "sudo -n grep -q 'root=UUID=' /root/astra-recovery-marker")
+    sh(child, "sudo -n grep -q 'root_fstype=ext4' /root/astra-recovery-marker")
+    sh(child, "sudo -n grep -qE 'root_options=(rw|.*,rw)' /root/astra-recovery-marker")
+    sh(child, "sudo -n grep -q 'proc1=bash' /root/astra-recovery-marker")
+    sh(child, "test \"$(cat /proc/1/comm)\" = systemd")
+    sh(child, "! grep -qE '(^| )init=' /proc/cmdline")
+    sh(child, "findmnt -n -o OPTIONS / | grep -qE '(^|,)rw(,|$)'")
+    sh(child, "test -z \"$(sudo -n grub-editenv /boot/grub/grubenv list | grep '^next_entry=' | grep -v '^next_entry=$' || true)\"")
+    sh(child, "ls /boot/vmlinuz-* >/dev/null 2>&1")
+    sh(child, "ls /boot/initrd.img-* >/dev/null 2>&1")
+    sh(child, "echo ASTRA-GRUB-RECOVERY-VERIFY: PASS")
+    print("installed-login: normal boot after recovery entry verified and persisted marker confirmed", flush=True)
+
+
 def main():
     print(f"installed-login: starting {qemu_cmd[0]} (login host {hostname})", flush=True)
     child = pexpect.spawn(
@@ -535,6 +640,39 @@ def main():
                 except pexpect.TIMEOUT:
                     child.close(force=True)
                     fail("guest did not power off after boot check")
+                return
+
+            if storage_only:
+                run_storage_tests(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("guest did not power off after storage tests")
+                print("installed-login: storage-only PASS", flush=True)
+                return
+
+            if grub_recovery_setup:
+                run_grub_recovery_setup(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("guest did not power off after arming GRUB recovery entry")
+                print("installed-login: GRUB recovery setup PASS", flush=True)
+                return
+
+            if grub_recovery_verify:
+                run_grub_recovery_verify(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("guest did not power off after GRUB recovery verification")
+                print("installed-login: GRUB recovery verify PASS", flush=True)
                 return
 
             if portable_setup:

@@ -198,5 +198,108 @@ rm -f "$FAKE/etc/fstab"
 out="$(ASTRA_GRUB_ROOT="$FAKE" sh "$RECOVERY_SCRIPT")"
 assert_eq "$out" "" "recovery entry skipped without fstab"
 
+# Additional mode helpers and account database metadata audit.
+check_ok core_mode_world_readable 644
+check_ok core_mode_world_readable 604
+check_fail core_mode_world_readable 640
+check_fail core_mode_world_readable 600
+check_fail core_mode_world_readable bad
+check_ok core_mode_private 600
+check_ok core_mode_private 700
+check_fail core_mode_private 640
+check_fail core_mode_private 644
+out="$(core_account_metadata_audit passwd 0 0 644 42)"
+assert_eq "$out" "" "valid passwd metadata"
+out="$(core_account_metadata_audit passwd 1000 0 666 42)"
+assert_contains "$out" "FAIL passwd is not owned by root" "passwd ownership detected"
+assert_contains "$out" "FAIL passwd group is not root" "passwd group detected"
+assert_contains "$out" "FAIL passwd is group- or world-writable" "passwd writable detected"
+out="$(core_account_metadata_audit shadow 0 42 640 42)"
+assert_eq "$out" "" "shadow owned by shadow group mode 640"
+out="$(core_account_metadata_audit shadow 0 0 644 42)"
+assert_contains "$out" "FAIL shadow is world-readable" "shadow world-readable detected"
+out="$(core_account_metadata_audit gshadow 0 7 640 42)"
+assert_contains "$out" "FAIL gshadow group is neither root nor shadow" "gshadow wrong group detected"
+out="$(core_account_metadata_audit group 0 0 bad 42)"
+assert_contains "$out" "FAIL group has an invalid mode" "invalid mode detected"
+
+# Extended fstab validation: types, options, identifiers and mountpoints.
+cat > "$TMP/fstab.extended" <<'EOF'
+/dev/sda1 / ext4 defaults 0 1
+UUID= / ext4 defaults 0 1
+LABEL= data relativenotfs defaults 0 1
+UUID=abc /mnt/../bad ext4 defaults 0 1
+UUID=dec /mnt/dup ext4 defaults,rw,ro 0 1
+UUID=dec /mnt/dup ext4 defaults 0 1
+UUID=def /mnt/space ext4 defaults,defaults 0
+EOF
+out="$(core_fstab_audit "$TMP/fstab.extended")"
+assert_contains "$out" "WARN fstab line 1 uses an unstable kernel device path /dev/sda1" "unstable device path warning"
+assert_contains "$out" "FAIL fstab line 2 has an empty filesystem identifier" "empty identifier detected"
+assert_contains "$out" "FAIL fstab line 3 has unsupported filesystem type: relativenotfs" "unsupported filesystem type detected"
+assert_contains "$out" "FAIL fstab line 4 mountpoint contains a .. component" "dotdot mountpoint detected"
+assert_contains "$out" "FAIL fstab line 5 has conflicting ro and rw options" "conflicting ro/rw detected"
+assert_contains "$out" "FAIL fstab line 6 duplicate fstab mountpoint /mnt/dup" "duplicate mountpoint detected"
+assert_contains "$out" "WARN fstab line 6 repeats source UUID=dec" "repeated source warning"
+assert_contains "$out" "FAIL fstab line 7 has fewer than 6 fields" "missing pass field detected"
+assert_contains "$out" "WARN fstab line 7 repeats mount option defaults" "duplicate option warning"
+printf 'UUID=x /mnt ext4 defaults,bad!token 0 1\n' > "$TMP/fstab.token"
+out="$(core_fstab_audit "$TMP/fstab.token")"
+assert_contains "$out" "FAIL fstab line 1 has invalid mount option token: bad!token" "invalid option token detected"
+printf 'UUID=x /mnt wrongfs ext4 defaults 0 1\n' > "$TMP/fstab.shift"
+out="$(core_fstab_audit "$TMP/fstab.shift")"
+assert_contains "$out" "FAIL fstab line 1 has unsupported filesystem type: wrongfs" "unsupported filesystem type detected"
+assert_contains "$out" "FAIL fstab line 1 dump field is not numeric" "shifted dump field detected"
+
+# Single-entry audit and rendering helpers.
+out="$(core_fstab_entry_audit "UUID=abc /mnt ext4 defaults 0 2")"
+assert_eq "$out" "" "valid fstab entry audit"
+out="$(core_fstab_entry_audit "# comment")"
+assert_contains "$out" "FAIL entry is empty or a comment" "comment entry rejected"
+out="$(core_fstab_entry_audit "UUID=abc /mnt ext4 defaults 0 1"$'\t')"
+assert_contains "$out" "FAIL entry contains control characters" "control character entry rejected"
+cat > "$TMP/fstab.render" <<'EOF'
+# keep comment
+UUID=root / ext4 errors=remount-ro 0 1
+EOF
+out="$(core_fstab_render_add "$TMP/fstab.render" "UUID=data /mnt ext4 defaults 0 2")"
+assert_contains "$out" "# keep comment" "render add keeps comments"
+assert_contains "$out" "UUID=data /mnt ext4 defaults 0 2" "render add appends entry"
+assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "3" "render add line count"
+out="$(core_fstab_render_remove "$TMP/fstab.render" /)"
+assert_not_contains "$out" "UUID=root" "render remove drops entry"
+assert_contains "$out" "# keep comment" "render remove keeps comments"
+check_fail core_fstab_render_remove "$TMP/fstab.render" /missing
+
+# Filesystem checker selection and argument mapping.
+assert_eq "$(core_fsck_tool_for ext4)" "e2fsck" "ext4 checker"
+assert_eq "$(core_fsck_tool_for vfat)" "fsck.vfat" "vfat checker"
+assert_eq "$(core_fsck_tool_for xfs)" "xfs_repair" "xfs checker"
+assert_eq "$(core_fsck_tool_for btrfs)" "btrfs" "btrfs checker"
+check_fail core_fsck_tool_for ntfs
+assert_eq "$(core_fsck_repair_args ext4)" "-f -y" "ext repair args"
+assert_eq "$(core_fsck_repair_args vfat)" "-a" "vfat repair args"
+assert_eq "$(core_fsck_repair_args xfs)" "" "xfs repair args"
+assert_eq "$(core_fsck_repair_args btrfs)" "check --repair" "btrfs repair args"
+assert_eq "$(core_fsck_diagnostic_args ext4 1)" "-n" "mounted ext diagnostic args"
+assert_eq "$(core_fsck_diagnostic_args ext4 0)" "-f -n" "unmounted ext diagnostic args"
+assert_eq "$(core_fsck_diagnostic_args vfat 0)" "-n" "vfat diagnostic args"
+assert_eq "$(core_fsck_diagnostic_args xfs 0)" "-n" "xfs diagnostic args"
+assert_eq "$(core_fsck_diagnostic_args btrfs 0)" "check --readonly" "btrfs diagnostic args"
+check_fail core_fsck_diagnostic_args ntfs 0
+
+# Partitioned free-space parsing and partition path helper.
+cat > "$TMP/parted.out" <<'EOF'
+BYT;
+/dev/vdb:2048MiB:scsi:512:512:gpt:QEMU HARDDISK:;
+1:1.00MiB:401.00MiB:400.00MiB:ext4:astra-linux:;
+1:401.00MiB:529.00MiB:128.00MiB:free;
+EOF
+assert_eq "$(core_parted_largest_free < "$TMP/parted.out")" "401.00 529.00 128.00" "largest free region parsed"
+assert_eq "$(core_parted_largest_free < /dev/null)" "" "no free region"
+assert_eq "$(core_partition_path /dev/vdb 1)" "/dev/vdb1" "partition path standard"
+assert_eq "$(core_partition_path /dev/nvme0n1 2)" "/dev/nvme0n1p2" "partition path nvme"
+assert_eq "$(core_partition_path /dev/mmcblk0 3)" "/dev/mmcblk0p3" "partition path mmc"
+
 echo "test-core: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

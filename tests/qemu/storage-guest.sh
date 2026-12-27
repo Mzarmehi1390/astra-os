@@ -1,0 +1,462 @@
+#!/bin/bash
+# In-guest storage safety and recovery tests for astra-ctl.
+# Runs as root inside a disposable QEMU VM with a blank spare disk /dev/vdb
+# (2 GiB) and an installed Astra OS on /dev/vda. Host storage is never touched.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+LAST_OUT=/tmp/astra-last-output.txt
+
+say() { echo "ASTRA-STORAGE-TEST: $*"; }
+fail() { echo "ASTRA-STORAGE-TEST: FAIL $*" >&2; exit 1; }
+check_out() {
+  local file="$1" needle="$2"
+  grep -qF -- "$needle" "$file" || { echo "missing '$needle' in $file" >&2; tail -n 120 "$file" >&2; exit 1; }
+}
+check_last() {
+  local needle="$1"
+  grep -qF -- "$needle" "$LAST_OUT" || { echo "missing '$needle' in last output" >&2; cat "$LAST_OUT" >&2; exit 1; }
+}
+run_out() {
+  local out="$1"; shift
+  if ! "$@" >"$out" 2>&1; then
+    echo "ASTRA-STORAGE-TEST: FAIL command: $*" >&2
+    tail -n 120 "$out" >&2
+    exit 1
+  fi
+}
+expect_fail_rc() {
+  local want="$1"; shift
+  local desc="$*" rc=0 out=""
+  set +e
+  out="$("$@" 2>&1)"
+  rc=$?
+  set -e
+  printf '%s\n' "$out" > "$LAST_OUT"
+  if [ "$rc" -ne "$want" ]; then
+    echo "ASTRA-STORAGE-TEST: FAIL rc=$rc want=$want: $desc" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  say "expected failure rc=$rc: $desc"
+}
+expect_fail() { expect_fail_rc 1 "$@"; }
+expect_fail_grep() {
+  local needle="$1"; shift
+  expect_fail "$@"
+  check_last "$needle"
+}
+expect_fail_rc_grep() {
+  local want="$1" needle="$2"; shift 2
+  expect_fail_rc "$want" "$@"
+  check_last "$needle"
+}
+run() {
+  say "run: $*"
+  "$@"
+}
+
+root_dev="$(findmnt -n -o SOURCE /)"
+root_uuid="$(blkid -s UUID -o value "$root_dev")"
+root_disk="/dev/$(lsblk -no PKNAME "$root_dev" | head -n 1)"
+[ -b "$root_dev" ] || fail "root block device not found: $root_dev"
+[ -n "$root_uuid" ] || fail "root filesystem UUID not found"
+[ -b "$root_disk" ] || fail "root disk not found: $root_disk"
+[ "$(lsblk -dn -o TYPE /dev/vdb | tr -d '[:space:]')" = "disk" ] || fail "spare /dev/vdb disk missing"
+[ -z "$(lsblk -dn -o PTTYPE /dev/vdb | tr -d '[:space:]')" ] || fail "spare /dev/vdb is not blank"
+mkdir -p /mnt/astra-data /mnt/astra-luks
+orig_fstab_hash="$(sha256sum /etc/fstab | awk '{ print $1 }')"
+orig_fstab_meta="$(stat -c '%u:%g %a' /etc/fstab)"
+say "preconditions OK: root=$root_dev disk=$root_disk spare=/dev/vdb"
+
+# LVM/LUKS packages must not leave permanently running monitoring services.
+for unit in dm-event.service lvm2-monitor.service lvm2-lvmpolld.service; do
+  [ "$(systemctl is-active "$unit" 2>/dev/null || true)" != "active" ] || fail "$unit is active at boot"
+  [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" != "enabled" ] || fail "$unit is enabled at boot"
+done
+dpkg-query -W -f='ASTRA-STORAGE-PKG: ${Package} installed_kb=${Installed-Size}\n' lvm2 cryptsetup-bin 2>/dev/null || true
+say "storage services disabled and inactive; package footprint recorded"
+
+# Storage overview, fstab validation and privilege boundary.
+run_out /tmp/astra-storage-status.txt astra-ctl storage status
+check_out /tmp/astra-storage-status.txt 'LVM tools: available'
+check_out /tmp/astra-storage-status.txt 'LUKS tools: available'
+check_out /tmp/astra-storage-status.txt 'RAID status (read-only diagnostics)'
+check_out /tmp/astra-storage-status.txt 'RAID management tools:'
+check_out /tmp/astra-storage-status.txt 'Filesystem table and mount checks'
+check_out /tmp/astra-storage-status.txt 'Summary: 0 failure'
+run_out /tmp/astra-fstab-check.txt astra-ctl storage fstab check
+check_out /tmp/astra-fstab-check.txt 'ASTRA-FSTAB: PASS'
+run_out /tmp/astra-fstab-list.txt astra-ctl storage fstab list
+check_out /tmp/astra-fstab-list.txt 'ENTRY line='
+expect_fail_rc_grep 2 'unknown subcommand' astra-ctl storage bogus
+expect_fail_rc_grep 1 'must run as root' runuser -u astra -- /usr/bin/astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label X --yes
+expect_fail_rc_grep 1 'must run as root' runuser -u astra -- /usr/bin/astra-ctl user backup
+say "overview, fstab check and privilege boundary OK"
+
+# Invalid fstab fixture: duplicates, missing UUID, missing mountpoint dir,
+# unsupported fstype, invalid option, short line, missing swap file.
+{
+  cat /etc/fstab
+  cat <<'FSTABEOF'
+# Synthetic invalid entries for astra-ctl storage fstab check
+UUID=00000000-0000-0000-0000-000000000000 /mnt/astra-missing ext4 defaults 0 2
+UUID=00000000-0000-0000-0000-000000000001 /mnt/astra-dup ext4 defaults 0 2
+UUID=00000000-0000-0000-0000-000000000001 /mnt/astra-dup ext4 defaults 0 2
+UUID=00000000-0000-0000-0000-000000000002 /mnt/astra-type bogusfs defaults 0 2
+UUID=00000000-0000-0000-0000-000000000003 /mnt/astra-opt ext4 defaults,bad!opt 0 2
+UUID=00000000-0000-0000-0000-000000000004 /mnt/astra-short ext4 defaults 0
+/nonexistent-swapfile none swap sw 0 0
+broken line
+FSTABEOF
+} > /tmp/astra-fstab-fixture
+expect_fail_rc_grep 1 'ASTRA-FSTAB: FAIL' astra-ctl storage fstab check /tmp/astra-fstab-fixture
+for needle in \
+  'FAIL duplicate fstab mountpoint /mnt/astra-dup' \
+  'FAIL fstab entry for /mnt/astra-missing' \
+  'FAIL fstab mountpoint directory /mnt/astra-missing is missing' \
+  'has unsupported filesystem type: bogusfs' \
+  'is not supported by the running kernel' \
+  'has invalid mount option token: bad!opt' \
+  'has fewer than 6 fields' \
+  'has fewer than 4 fields' \
+  'FAIL swap file /nonexistent-swapfile is missing'; do
+  check_last "$needle"
+done
+say "invalid fstab fixture checks OK"
+
+# Partition table inspection and guarded partition create/delete on /dev/vdb.
+run_out /tmp/astra-part-list.txt astra-ctl storage partition list /dev/vdb
+check_out /tmp/astra-part-list.txt 'Partition table inspection: /dev/vdb'
+expect_fail_rc_grep 1 'has no partition table' astra-ctl storage partition create /dev/vdb --size 100 --role linux --yes
+expect_fail_rc_grep 1 'refusing partition table changes on the running system disk' astra-ctl storage partition create "$root_disk" --size 10 --role linux --yes
+expect_fail_rc_grep 2 'required' astra-ctl storage partition create /dev/vdb --size 100 --yes
+expect_fail_rc_grep 2 'role must be' astra-ctl storage partition create /dev/vdb --size 100 --role bogus --table gpt --yes
+run_out /tmp/astra-part1.txt astra-ctl storage partition create /dev/vdb --size 300 --role linux --table gpt --yes
+check_out /tmp/astra-part1.txt 'ASTRA-PARTITION: PASS action=create disk=/dev/vdb partition=/dev/vdb1 table=gpt role=linux size_mib=300'
+[ -b /dev/vdb1 ] || fail "vdb1 was not created"
+run_out /tmp/astra-part2.txt astra-ctl storage partition create /dev/vdb --size 128 --role swap --yes
+check_out /tmp/astra-part2.txt 'ASTRA-PARTITION: PASS action=create disk=/dev/vdb partition=/dev/vdb2 table=gpt role=swap size_mib=128'
+[ -b /dev/vdb2 ] || fail "vdb2 was not created"
+run_out /tmp/astra-part3.txt astra-ctl storage partition create /dev/vdb --size 200 --role linux --yes
+check_out /tmp/astra-part3.txt 'partition=/dev/vdb3 table=gpt role=linux'
+run_out /tmp/astra-part4.txt astra-ctl storage partition create /dev/vdb --size 128 --role linux --yes
+check_out /tmp/astra-part4.txt 'partition=/dev/vdb4 table=gpt role=linux'
+run_out /tmp/astra-part5.txt astra-ctl storage partition create /dev/vdb --size 64 --role efi --yes
+check_out /tmp/astra-part5.txt 'partition=/dev/vdb5 table=gpt role=efi'
+[ -b /dev/vdb5 ] || fail "vdb5 was not created"
+parted -m -s /dev/vdb print | awk -F: '$1 == 5 { print $7 }' | grep -q 'esp' || fail "vdb5 lacks the ESP flag"
+run_out /tmp/astra-part-del5.txt astra-ctl storage partition delete /dev/vdb5 --yes
+check_out /tmp/astra-part-del5.txt 'ASTRA-PARTITION: PASS action=delete partition=/dev/vdb5 disk=/dev/vdb'
+[ ! -b /dev/vdb5 ] || fail "vdb5 still present after delete"
+expect_fail_rc_grep 1 'refusing partition table changes on the running system disk' astra-ctl storage partition delete "$root_dev" --yes
+expect_fail_rc_grep 1 'exceeds largest free region' astra-ctl storage partition create /dev/vdb --size 5000 --role linux --yes
+say "partition create/delete on GPT and guards OK"
+
+# mkfs validation and ext4 creation.
+expect_fail_rc_grep 1 'refusing to format system device' astra-ctl storage mkfs "$root_dev" --fstype ext4 --label ROOTTEST --yes
+expect_fail_rc_grep 2 'unsupported mkfs filesystem type' astra-ctl storage mkfs /dev/vdb1 --fstype xfs --label X --yes
+expect_fail_rc_grep 2 'invalid vfat label' astra-ctl storage mkfs /dev/vdb1 --fstype vfat --label 'bad label' --yes
+expect_fail_rc_grep 1 'device does not exist' astra-ctl storage mkfs /dev/vdb9 --fstype ext4 --label X --yes
+expect_fail_rc_grep 1 'whole disk with partitions' astra-ctl storage mkfs /dev/vdb --fstype ext4 --label X --yes
+expect_fail_rc_grep 1 'confirmation required' sh -c 'astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label DATA_EXT4 </dev/null'
+run_out /tmp/astra-mkfs1.txt astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label DATA_EXT4 --yes
+check_out /tmp/astra-mkfs1.txt 'ASTRA-MKFS: PASS device=/dev/vdb1 fstype=ext4 label=DATA_EXT4'
+[ "$(blkid -p -s TYPE -o value /dev/vdb1)" = "ext4" ] || fail "vdb1 filesystem type verify failed"
+[ "$(blkid -p -s LABEL -o value /dev/vdb1)" = "DATA_EXT4" ] || fail "vdb1 label verify failed"
+run_out /tmp/astra-fsck1.txt astra-ctl storage fsck /dev/vdb1
+check_out /tmp/astra-fsck1.txt 'ASTRA-FSCK: PASS device=/dev/vdb1 fstype=ext4 mode=readonly mounted=0 result=clean'
+say "ext4 mkfs and read-only fsck OK"
+
+# fstab atomic add/remove/restore with backup verification and rollbacks.
+vdb1_uuid="$(blkid -s UUID -o value /dev/vdb1)"
+expect_fail_rc_grep 1 'entry_invalid' astra-ctl storage fstab add '# comment only' --yes
+expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$root_uuid / ext4 defaults 0 1" --yes
+expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-nodir ext4 defaults 0 2" --yes
+expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-data bogusfs defaults 0 2" --yes
+expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-data vfat defaults 0 2" --yes
+expect_fail_rc_grep 1 'confirmation required' sh -c "astra-ctl storage fstab add 'UUID=$vdb1_uuid /mnt/astra-data ext4 defaults,nofail 0 2' </dev/null"
+[ "$(sha256sum /etc/fstab | awk '{ print $1 }')" = "$orig_fstab_hash" ] || fail "invalid fstab add changed /etc/fstab"
+run_out /tmp/astra-fstab-add.txt astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-data ext4 defaults,nofail 0 2" --yes
+check_out /tmp/astra-fstab-add.txt 'ASTRA-FSTAB: PASS action=add backup='
+grep -qF "UUID=$vdb1_uuid /mnt/astra-data ext4 defaults,nofail 0 2" /etc/fstab || fail "added fstab entry missing"
+[ "$(stat -c '%u:%g %a' /etc/fstab)" = "$orig_fstab_meta" ] || fail "fstab ownership/mode changed"
+fstab_backup="$(sed -n 's/^ASTRA-FSTAB: PASS action=add backup=\(.*\)$/\1/p' /tmp/astra-fstab-add.txt | head -n 1)"
+[ -f "$fstab_backup" ] || fail "fstab backup file missing"
+[ "$(stat -c '%u %a' "$fstab_backup")" = "0 600" ] || fail "fstab backup metadata wrong"
+[ "$(stat -c '%u %a' /var/backups/astra/fstab)" = "0 700" ] || fail "fstab backup directory metadata wrong"
+[ "$(readlink -f /var/backups/astra/fstab/latest)" = "$fstab_backup" ] || fail "fstab latest backup symlink wrong"
+run_out /tmp/astra-fstab-check-after-build.txt astra-ctl storage fstab check
+check_out /tmp/astra-fstab-check-after-build.txt 'ASTRA-FSTAB: PASS'
+say "fstab add validation, backup and metadata OK"
+
+# Mount via fstab and check mounted-state safeguards.
+run mount /mnt/astra-data
+mountpoint -q /mnt/astra-data || fail "fstab mount failed"
+echo "astra-fstab-mount-marker" > /mnt/astra-data/astra-marker
+grep -q 'astra-fstab-mount-marker' /mnt/astra-data/astra-marker || fail "mounted filesystem write failed"
+expect_fail_rc_grep 1 'is mounted; unmount it before formatting' astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label X --yes
+run_out /tmp/astra-fsck-mounted.txt astra-ctl storage fsck /dev/vdb1
+check_out /tmp/astra-fsck-mounted.txt 'diagnostic-only check (repair refused while mounted)'
+check_out /tmp/astra-fsck-mounted.txt 'mode=readonly mounted=1'
+expect_fail_rc_grep 1 'is mounted at' astra-ctl storage fsck /dev/vdb1 --repair --yes
+expect_fail_rc_grep 1 'is mounted; unmount it before deletion' astra-ctl storage partition delete /dev/vdb1 --yes
+expect_fail_rc_grep 1 'has mounted partitions or active swap' astra-ctl storage partition delete /dev/vdb3 --yes
+run umount /mnt/astra-data
+mountpoint -q /mnt/astra-data && fail "umount failed"
+say "mounted filesystem diagnostics and repair refusal OK"
+
+# Restore invalid backup must not change fstab; restore backup and latest work.
+printf 'UUID=%s / ext4 defaults 0 1\nbroken line\n' "$root_uuid" > /tmp/astra-bad-fstab-backup
+chmod 600 /tmp/astra-bad-fstab-backup
+expect_fail_rc_grep 1 'action=restore backup=/tmp/astra-bad-fstab-backup validation_failed' astra-ctl storage fstab restore /tmp/astra-bad-fstab-backup --yes
+run_out /tmp/astra-fstab-restore.txt astra-ctl storage fstab restore "$fstab_backup" --yes
+check_out /tmp/astra-fstab-restore.txt 'ASTRA-FSTAB: PASS action=restore'
+[ "$(sha256sum /etc/fstab | awk '{ print $1 }')" = "$orig_fstab_hash" ] || fail "fstab restore did not restore original"
+[ "$(stat -c '%u:%g %a' /etc/fstab)" = "$orig_fstab_meta" ] || fail "fstab metadata changed after restore"
+run astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-data ext4 defaults,nofail 0 2" --yes
+grep -qF "UUID=$vdb1_uuid /mnt/astra-data ext4 defaults,nofail 0 2" /etc/fstab || fail "second fstab add failed"
+run_out /tmp/astra-fstab-remove.txt astra-ctl storage fstab remove /mnt/astra-data --yes
+check_out /tmp/astra-fstab-remove.txt 'ASTRA-FSTAB: PASS action=remove'
+! grep -qF "UUID=$vdb1_uuid /mnt/astra-data" /etc/fstab || fail "fstab entry still present after remove"
+[ "$(sha256sum /etc/fstab | awk '{ print $1 }')" = "$orig_fstab_hash" ] || fail "fstab remove did not restore original"
+expect_fail_rc_grep 1 'not-found' astra-ctl storage fstab remove /mnt/astra-data --yes
+run_out /tmp/astra-fstab-restore-latest.txt astra-ctl storage fstab restore latest --yes
+check_out /tmp/astra-fstab-restore-latest.txt 'ASTRA-FSTAB: PASS action=restore'
+grep -qF "UUID=$vdb1_uuid /mnt/astra-data" /etc/fstab || fail "latest restore did not restore removed entry"
+run_out /tmp/astra-fstab-restore-latest2.txt astra-ctl storage fstab restore latest --yes
+check_out /tmp/astra-fstab-restore-latest2.txt 'ASTRA-FSTAB: PASS action=restore'
+[ "$(sha256sum /etc/fstab | awk '{ print $1 }')" = "$orig_fstab_hash" ] || fail "second latest restore did not restore original"
+run_out /tmp/astra-fstab-check-final.txt astra-ctl storage fstab check
+check_out /tmp/astra-fstab-check-final.txt 'ASTRA-FSTAB: PASS'
+say "fstab restore, remove and latest rollback OK"
+
+# Root filesystem repair explanation and unsupported device diagnostics.
+run_out /tmp/astra-fsck-root-diag.txt astra-ctl storage fsck "$root_dev"
+check_out /tmp/astra-fsck-root-diag.txt "ASTRA-FSCK: PASS device=$root_dev fstype=ext4 mode=readonly mounted=1 result=clean"
+expect_fail_rc_grep 1 'Offline recovery path' astra-ctl storage fsck "$root_dev" --repair --yes
+check_last 'cannot be unmounted'
+check_last 'sudo astra-ctl storage fsck'
+expect_fail_rc_grep 1 'cannot detect filesystem type' astra-ctl storage fsck /dev/vdb4
+say "root repair refusal and offline recovery guidance OK"
+
+# vfat mkfs, read-only detection of FAT corruption, repair and verify.
+run_out /tmp/astra-mkfs-vfat.txt astra-ctl storage mkfs /dev/vdb3 --fstype vfat --label VFATDATA --yes
+check_out /tmp/astra-mkfs-vfat.txt 'ASTRA-MKFS: PASS device=/dev/vdb3 fstype=vfat label=VFATDATA'
+[ "$(blkid -p -s TYPE -o value /dev/vdb3)" = "vfat" ] || fail "vdb3 vfat type verify failed"
+[ "$(blkid -p -s LABEL -o value /dev/vdb3)" = "VFATDATA" ] || fail "vdb3 vfat label verify failed"
+run_out /tmp/astra-fsck-vfat-clean.txt astra-ctl storage fsck /dev/vdb3
+check_out /tmp/astra-fsck-vfat-clean.txt 'ASTRA-FSCK: PASS device=/dev/vdb3 fstype=vfat mode=readonly mounted=0 result=clean'
+rsv="$(od -An -tu2 -j14 -N2 /dev/vdb3 | tr -d ' ')"
+spf="$(od -An -tu4 -j36 -N4 /dev/vdb3 | tr -d ' ')"
+[ "$rsv" -gt 0 ] && [ "$spf" -gt 0 ] || fail "invalid vfat BPB values"
+corrupt_off=$(( (rsv + spf + 100) * 512 ))
+vfat_bytes="$(lsblk -bdn -o SIZE /dev/vdb3 | tr -d ' ')"
+[ "$corrupt_off" -lt "$vfat_bytes" ] || fail "vfat corruption offset out of range"
+orig_byte="$(od -An -tu1 -j "$corrupt_off" -N1 /dev/vdb3 | tr -d ' ')"
+new_byte=$(( (orig_byte + 170) % 256 ))
+printf "\\$(printf '%03o' "$new_byte")" > /tmp/astra-vfat-byte.bin
+dd if=/tmp/astra-vfat-byte.bin of=/dev/vdb3 bs=1 seek="$corrupt_off" conv=notrunc status=none
+[ "$(od -An -tu1 -j "$corrupt_off" -N1 /dev/vdb3 | tr -d ' ')" = "$new_byte" ] || fail "vfat corruption not written"
+expect_fail_rc_grep 1 'ASTRA-FSCK: FAIL device=/dev/vdb3 fstype=vfat mode=readonly' astra-ctl storage fsck /dev/vdb3
+[ "$(od -An -tu1 -j "$corrupt_off" -N1 /dev/vdb3 | tr -d ' ')" = "$new_byte" ] || fail "read-only fsck modified vfat"
+run_out /tmp/astra-fsck-vfat-repair.txt astra-ctl storage fsck /dev/vdb3 --repair --yes
+check_out /tmp/astra-fsck-vfat-repair.txt 'ASTRA-FSCK: PASS device=/dev/vdb3 fstype=vfat mode=repair'
+check_out /tmp/astra-fsck-vfat-repair.txt 'verify=clean'
+run_out /tmp/astra-fsck-vfat-after.txt astra-ctl storage fsck /dev/vdb3
+check_out /tmp/astra-fsck-vfat-after.txt 'ASTRA-FSCK: PASS device=/dev/vdb3 fstype=vfat mode=readonly mounted=0 result=clean'
+say "vfat corruption detection and repair verification OK"
+
+# Missing-tool and interrupted-operation failure paths using a minimal PATH.
+MINPATH=/tmp/astra-minpath
+rm -rf "$MINPATH"
+mkdir -p "$MINPATH"
+for tool in bash sh id cat readlink lsblk tr sed blkid findmnt awk head tail grep stat sha256sum ls mkdir rm rmdir dirname basename sleep seq parted partprobe udevadm df find mountpoint mktemp mv chmod chown cmp wc cut od dd sync touch env; do
+  p="$(command -v "$tool" 2>/dev/null || true)"
+  case "$p" in
+    /*) ln -sf "$p" "$MINPATH/$tool" ;;
+  esac
+done
+expect_fail_rc_grep 1 "required filesystem checker 'fsck.vfat' is not installed" env PATH="$MINPATH" /usr/bin/astra-ctl storage fsck /dev/vdb3
+expect_fail_rc_grep 1 "required filesystem tool 'mkfs.ext4' is not installed" env PATH="$MINPATH" /usr/bin/astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label X --yes
+expect_fail_rc_grep 1 'LVM-STATUS: FAIL tools=unavailable' env PATH="$MINPATH" /usr/bin/astra-ctl storage lvm status
+expect_fail_rc_grep 1 'ASTRA-SWAP: FAIL action=create-file' env PATH="$MINPATH" /usr/bin/astra-ctl storage swap create-file /tmp/astra-interrupted-swap 16 --yes
+[ ! -e /tmp/astra-interrupted-swap ] || fail "failed swap create-file left an incomplete file behind"
+say "missing utility and interrupted swap-file cleanup paths OK"
+
+# Swap partition and swap file lifecycle.
+run_out /tmp/astra-swap-status0.txt astra-ctl storage swap status
+check_out /tmp/astra-swap-status0.txt 'SWAP-STATUS: PASS'
+run_out /tmp/astra-mkfs-swap.txt astra-ctl storage mkfs /dev/vdb2 --fstype swap --label ASTRA_SWAP --yes
+check_out /tmp/astra-mkfs-swap.txt 'ASTRA-MKFS: PASS device=/dev/vdb2 fstype=swap label=ASTRA_SWAP'
+[ "$(blkid -p -s TYPE -o value /dev/vdb2)" = "swap" ] || fail "vdb2 swap signature missing"
+[ "$(blkid -p -s LABEL -o value /dev/vdb2)" = "ASTRA_SWAP" ] || fail "vdb2 swap label missing"
+expect_fail_rc_grep 1 'has no swap signature' astra-ctl storage swap enable /dev/vdb4 --yes
+run_out /tmp/astra-swap-enable.txt astra-ctl storage swap enable /dev/vdb2 --yes
+check_out /tmp/astra-swap-enable.txt 'ASTRA-SWAP: PASS action=enable path=/dev/vdb2'
+grep -q '^/dev/vdb2 ' /proc/swaps || fail "vdb2 not active in /proc/swaps"
+run_out /tmp/astra-swap-enable-again.txt astra-ctl storage swap enable /dev/vdb2 --yes
+check_out /tmp/astra-swap-enable-again.txt 'already-active'
+run_out /tmp/astra-swap-status1.txt astra-ctl storage swap status
+check_out /tmp/astra-swap-status1.txt '/dev/vdb2'
+expect_fail_rc_grep 1 'is an active swap device' astra-ctl storage partition delete /dev/vdb2 --yes
+expect_fail_rc_grep 1 'has mounted partitions or active swap' astra-ctl storage partition delete /dev/vdb3 --yes
+run_out /tmp/astra-swap-disable.txt astra-ctl storage swap disable /dev/vdb2 --yes
+check_out /tmp/astra-swap-disable.txt 'ASTRA-SWAP: PASS action=disable path=/dev/vdb2'
+! grep -q '^/dev/vdb2 ' /proc/swaps || fail "vdb2 still active after disable"
+expect_fail_rc_grep 1 'not an active swap device' astra-ctl storage swap disable /dev/vdb2 --yes
+expect_fail_rc_grep 2 'must be absolute' astra-ctl storage swap create-file relative-swap 16 --yes
+run_out /tmp/astra-swapfile-create.txt astra-ctl storage swap create-file /swapfile-astra 64 --yes
+check_out /tmp/astra-swapfile-create.txt 'ASTRA-SWAP: PASS action=create-file path=/swapfile-astra size_mib=64 mode=600'
+[ "$(stat -c '%a' /swapfile-astra)" = "600" ] || fail "swap file mode is not 600"
+[ "$(blkid -p -s TYPE -o value /swapfile-astra)" = "swap" ] || fail "swap file signature missing"
+expect_fail_rc_grep 1 'already exists' astra-ctl storage swap create-file /swapfile-astra 64 --yes
+expect_fail_rc_grep 1 'insufficient disk space' astra-ctl storage swap create-file /swapfile-too-big 60000 --yes
+[ ! -e /swapfile-too-big ] || fail "disk-full swap file was created"
+run_out /tmp/astra-swapfile-enable.txt astra-ctl storage swap enable /swapfile-astra --yes
+check_out /tmp/astra-swapfile-enable.txt 'ASTRA-SWAP: PASS action=enable path=/swapfile-astra'
+grep -q '^/swapfile-astra ' /proc/swaps || fail "swap file not active in /proc/swaps"
+run_out /tmp/astra-swapfile-disable.txt astra-ctl storage swap disable /swapfile-astra --yes
+check_out /tmp/astra-swapfile-disable.txt 'ASTRA-SWAP: PASS action=disable path=/swapfile-astra'
+! grep -q '^/swapfile-astra ' /proc/swaps || fail "swap file still active after disable"
+ln -s /swapfile-astra /tmp/astra-swap-link
+expect_fail_rc_grep 1 'refusing symlink swap file' astra-ctl storage swap enable /tmp/astra-swap-link --yes
+rm -f /tmp/astra-swap-link /swapfile-astra
+say "swap partition and swap file lifecycle OK"
+
+# LUKS format/open/close with key-file only and mount protection.
+run_out /tmp/astra-luks-status.txt astra-ctl storage luks status
+check_out /tmp/astra-luks-status.txt 'LUKS tools: available'
+check_out /tmp/astra-luks-status.txt 'LUKS-STATUS: PASS tools=available'
+expect_fail_rc_grep 1 'must run as root' runuser -u astra -- /usr/bin/astra-ctl storage luks format /dev/vdb4 --key-file /tmp/astra-luks.key --yes
+umask 077
+printf 'astra-luks-test-key-0123456789\n' > /tmp/astra-luks.key
+printf 'wrong-luks-key-9876543210\n' > /tmp/astra-luks-wrong.key
+chmod 600 /tmp/astra-luks.key /tmp/astra-luks-wrong.key
+umask 022
+run_out /tmp/astra-luks-format.txt astra-ctl storage luks format /dev/vdb4 --key-file /tmp/astra-luks.key --yes
+check_out /tmp/astra-luks-format.txt 'ASTRA-LUKS: PASS action=format device=/dev/vdb4 type=luks2'
+[ "$(blkid -p -s TYPE -o value /dev/vdb4)" = "crypto_LUKS" ] || fail "LUKS format verification failed"
+cryptsetup isLuks /dev/vdb4 || fail "cryptsetup does not report a LUKS container"
+run_out /tmp/astra-luks-status2.txt astra-ctl storage luks status
+check_out /tmp/astra-luks-status2.txt 'crypto_LUKS'
+expect_fail_rc_grep 1 'is a LUKS container' astra-ctl storage fsck /dev/vdb4
+expect_fail_rc_grep 2 'invalid LUKS mapping name' astra-ctl storage luks open /dev/vdb4 Bad/Name --key-file /tmp/astra-luks.key
+expect_fail_rc_grep 1 'ASTRA-LUKS: FAIL action=open' astra-ctl storage luks open /dev/vdb4 astra-test --key-file /tmp/astra-luks-wrong.key
+[ ! -e /dev/mapper/astra-test ] || fail "wrong LUKS key left a mapping behind"
+chmod 644 /tmp/astra-luks.key
+run_out /tmp/astra-luks-open.txt astra-ctl storage luks open /dev/vdb4 astra-test --key-file /tmp/astra-luks.key
+check_out /tmp/astra-luks-open.txt 'ASTRA-LUKS: PASS action=open'
+check_out /tmp/astra-luks-open.txt 'WARN key file'
+chmod 600 /tmp/astra-luks.key
+[ -b /dev/mapper/astra-test ] || fail "LUKS mapping device missing"
+cryptsetup status astra-test | grep -q 'is active' || fail "cryptsetup status not active"
+expect_fail_rc_grep 1 'already active' astra-ctl storage luks open /dev/vdb4 astra-test --key-file /tmp/astra-luks.key
+run_out /tmp/astra-mkfs-luks.txt astra-ctl storage mkfs /dev/mapper/astra-test --fstype ext4 --label LUKSFS --yes
+check_out /tmp/astra-mkfs-luks.txt 'ASTRA-MKFS: PASS'
+run mount /dev/mapper/astra-test /mnt/astra-luks
+expect_fail_rc_grep 1 'is in use (mounted' astra-ctl storage luks close astra-test
+run umount /mnt/astra-luks
+run_out /tmp/astra-luks-close.txt astra-ctl storage luks close astra-test
+check_out /tmp/astra-luks-close.txt 'ASTRA-LUKS: PASS action=close mapping=astra-test'
+[ ! -e /dev/mapper/astra-test ] || fail "LUKS mapping still present after close"
+expect_fail_rc_grep 1 'mapping is not active' astra-ctl storage luks close astra-test
+if grep -qE 'astra-luks-test-key|wrong-luks-key' /tmp/astra-luks-*.txt; then
+  fail "LUKS key material leaked into CLI output"
+fi
+rm -f /tmp/astra-luks.key /tmp/astra-luks-wrong.key
+say "LUKS format/open/close, wrong-key and key privacy checks OK"
+
+# Account database backup, validation and guarded recovery.
+run_out /tmp/astra-user-check.txt astra-ctl user check
+check_out /tmp/astra-user-check.txt 'USER-CHECK: PASS'
+run_out /tmp/astra-acct-backup.txt astra-ctl user backup --label cycle6-baseline
+check_out /tmp/astra-acct-backup.txt 'USER-BACKUP: PASS backup=/var/backups/astra/accountdb/backup.'
+if grep -qE '\$6\$|\$y\$|\$2b\$' /tmp/astra-acct-backup.txt; then
+  fail "account backup output leaked password hashes"
+fi
+acct_backup="$(sed -n 's/^USER-BACKUP: PASS backup=\(.*\)$/\1/p' /tmp/astra-acct-backup.txt | head -n 1)"
+[ -d "$acct_backup" ] || fail "account backup directory missing"
+[ "$(stat -c '%u %a' "$acct_backup")" = "0 700" ] || fail "account backup dir metadata wrong"
+for f in passwd group shadow checksums.sha256 label; do
+  [ -f "$acct_backup/$f" ] || fail "account backup missing $f"
+  [ "$(stat -c '%u %a' "$acct_backup/$f")" = "0 600" ] || fail "account backup $f metadata wrong"
+done
+if [ -f /etc/gshadow ]; then
+  [ -f "$acct_backup/gshadow" ] || fail "account backup missing gshadow"
+  [ "$(stat -c '%u %a' "$acct_backup/gshadow")" = "0 600" ] || fail "account backup gshadow metadata wrong"
+fi
+[ "$(readlink -f /var/backups/astra/accountdb/latest)" = "$acct_backup" ] || fail "account backup latest symlink wrong"
+run_out /tmp/astra-acct-backups.txt astra-ctl user backups
+check_out /tmp/astra-acct-backups.txt "$acct_backup"
+cp -a "$acct_backup" /tmp/astra-acct-badsum
+echo '# tampered' >> /tmp/astra-acct-badsum/passwd
+expect_fail_rc_grep 1 'checksum verification failed' astra-ctl user restore --backup /tmp/astra-acct-badsum --yes
+cp -a "$acct_backup" /tmp/astra-acct-badmeta
+chmod 755 /tmp/astra-acct-badmeta
+expect_fail_rc_grep 1 'accessible by group/other' astra-ctl user restore --backup /tmp/astra-acct-badmeta --yes
+expect_fail_rc_grep 1 'Safe manual recovery path' astra-ctl user restore --backup /no/such/backup --yes
+run useradd -M cycle6temp
+grep -q '^cycle6temp:' /etc/passwd || fail "test user was not created"
+expect_fail_rc_grep 1 'use --force' astra-ctl user restore --backup "$acct_backup" --yes
+grep -q '^cycle6temp:' /etc/passwd || fail "guard-rejected restore modified current accounts"
+run_out /tmp/astra-acct-restore-force.txt astra-ctl user restore --backup "$acct_backup" --force --yes
+check_out /tmp/astra-acct-restore-force.txt 'ASTRA-USER-RESTORE: PASS'
+check_out /tmp/astra-acct-restore-force.txt 'safety_backup='
+if id cycle6temp >/dev/null 2>&1; then fail "restored password database still has temporary user"; fi
+for f in passwd group shadow; do
+  cmp -s "$acct_backup/$f" "/etc/$f" || fail "restored $f does not match backup"
+done
+if [ -f "$acct_backup/gshadow" ]; then
+  cmp -s "$acct_backup/gshadow" /etc/gshadow || fail "restored gshadow does not match backup"
+fi
+[ "$(stat -c '%u %g %a' /etc/passwd)" = "0 0 644" ] || fail "restored passwd metadata wrong"
+[ "$(stat -c '%u %g %a' /etc/group)" = "0 0 644" ] || fail "restored group metadata wrong"
+[ "$(stat -c '%u' /etc/shadow)" = "0" ] || fail "restored shadow owner wrong"
+[ "$(stat -c '%a' /etc/shadow)" = "640" ] || fail "restored shadow mode wrong"
+run_out /tmp/astra-user-check-restored.txt astra-ctl user check
+check_out /tmp/astra-user-check-restored.txt 'USER-CHECK: PASS'
+printf 'malformed-line\n' >> /etc/group
+expect_fail_rc_grep 1 'USER-CHECK: FAIL' astra-ctl user check
+run_out /tmp/astra-acct-restore-corrupt.txt astra-ctl user restore --backup "$acct_backup" --yes
+check_out /tmp/astra-acct-restore-corrupt.txt 'ASTRA-USER-RESTORE: PASS'
+cmp -s "$acct_backup/group" /etc/group || fail "corrupt group was not restored from backup"
+if grep -q 'malformed-line' /etc/group; then fail "malformed group entry survived restore"; fi
+run_out /tmp/astra-user-check-corrupt-fixed.txt astra-ctl user check
+check_out /tmp/astra-user-check-corrupt-fixed.txt 'USER-CHECK: PASS'
+chmod 666 /etc/passwd
+expect_fail_rc_grep 1 'world-writable' astra-ctl user backup --label badmeta
+chmod 644 /etc/passwd
+run_out /tmp/astra-user-check-final.txt astra-ctl user check
+check_out /tmp/astra-user-check-final.txt 'USER-CHECK: PASS'
+say "account database backup validation and guarded recovery OK"
+
+# MS-DOS partition table on a loop device and device disappearance handling.
+loop_img=/tmp/astra-loop.img
+truncate -s 64M "$loop_img"
+loop_dev="$(losetup -P --find --show "$loop_img")"
+[ -b "$loop_dev" ] || fail "loop device was not created"
+run_out /tmp/astra-loop-create.txt astra-ctl storage partition create "$loop_dev" --size 16 --role linux --table msdos --yes
+check_out /tmp/astra-loop-create.txt "ASTRA-PARTITION: PASS action=create disk=$loop_dev partition=${loop_dev}p1 table=msdos role=linux size_mib=16"
+[ -b "${loop_dev}p1" ] || fail "loop partition node did not appear"
+[ "$(parted -m -s "$loop_dev" print | awk -F: 'NR == 2 { gsub(/;/, "", $6); print $6 }')" = "msdos" ] || fail "msdos partition table missing"
+run_out /tmp/astra-loop-delete.txt astra-ctl storage partition delete "${loop_dev}p1" --yes
+check_out /tmp/astra-loop-delete.txt "ASTRA-PARTITION: PASS action=delete partition=${loop_dev}p1 disk=$loop_dev"
+[ ! -b "${loop_dev}p1" ] || fail "loop partition still present after delete"
+run losetup -d "$loop_dev"
+[ ! -b "$loop_dev" ] || fail "loop device still present after detach"
+expect_fail_rc_grep 1 'device does not exist' astra-ctl storage fsck "$loop_dev"
+expect_fail_rc_grep 1 'device does not exist' astra-ctl storage partition list "$loop_dev"
+expect_fail_rc_grep 1 'not a /dev block device' astra-ctl storage fsck "$loop_img"
+expect_fail_rc_grep 1 'device does not exist' astra-ctl storage mkfs "$loop_dev" --fstype ext4 --label GONE --yes
+rm -f "$loop_img"
+say "msdos partition create/delete and device disappearance handling OK"
+
+# Final consistency check and marker.
+run_out /tmp/astra-storage-final.txt astra-ctl storage status
+check_out /tmp/astra-storage-final.txt 'Filesystem table and mount checks'
+check_out /tmp/astra-storage-final.txt 'Summary: 0 failure'
+[ "$(sha256sum /etc/fstab | awk '{ print $1 }')" = "$orig_fstab_hash" ] || fail "final /etc/fstab differs from original"
+run_out /tmp/astra-user-check-done.txt astra-ctl user check
+check_out /tmp/astra-user-check-done.txt 'USER-CHECK: PASS'
+say "PASS"

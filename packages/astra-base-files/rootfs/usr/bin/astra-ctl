@@ -5,9 +5,14 @@ set -u
 VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
 CMD="${1:-help}"
 CORE_LIB="/usr/lib/astra/core-lib.sh"
+STORAGE_LIB="/usr/lib/astra/storage-lib.sh"
 if [ -r "$CORE_LIB" ]; then
   # shellcheck source=/dev/null
   . "$CORE_LIB"
+fi
+if [ -r "$STORAGE_LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$STORAGE_LIB"
 fi
 
 core_available() {
@@ -149,52 +154,230 @@ collect_userdb_issues() {
   fi
 }
 
+fstab_spec_resolve() {
+  local spec="$1" val target=""
+  case "$spec" in
+    UUID=*)
+      val="${spec#UUID=}"
+      [ -e "/dev/disk/by-uuid/$val" ] && { readlink -f -- "/dev/disk/by-uuid/$val" 2>/dev/null; return 0; }
+      if command -v lsblk >/dev/null 2>&1; then
+        target="$(lsblk -nrpo NAME,UUID 2>/dev/null | awk -v u="$val" '$2 == u { print $1; exit }')"
+        [ -n "$target" ] && { printf '%s\n' "$target"; return 0; }
+      fi
+      if command -v blkid >/dev/null 2>&1; then
+        target="$(blkid -U "$val" 2>/dev/null | head -n 1 || true)"
+        [ -n "$target" ] && { printf '%s\n' "$target"; return 0; }
+      fi
+      return 1
+      ;;
+    PARTUUID=*)
+      val="${spec#PARTUUID=}"
+      [ -e "/dev/disk/by-partuuid/$val" ] && { readlink -f -- "/dev/disk/by-partuuid/$val" 2>/dev/null; return 0; }
+      if command -v lsblk >/dev/null 2>&1; then
+        target="$(lsblk -nrpo NAME,PARTUUID 2>/dev/null | awk -v u="$val" '$2 == u { print $1; exit }')"
+        [ -n "$target" ] && { printf '%s\n' "$target"; return 0; }
+      fi
+      if command -v blkid >/dev/null 2>&1; then
+        target="$(blkid -t "PARTUUID=$val" -o device 2>/dev/null | head -n 1 || true)"
+        [ -n "$target" ] && { printf '%s\n' "$target"; return 0; }
+      fi
+      return 1
+      ;;
+    LABEL=*)
+      val="${spec#LABEL=}"
+      if command -v lsblk >/dev/null 2>&1; then
+        target="$(lsblk -nrpo NAME,LABEL 2>/dev/null | awk -v l="$val" '$2 == l { print $1; exit }')"
+        [ -n "$target" ] && { printf '%s\n' "$target"; return 0; }
+      fi
+      if command -v blkid >/dev/null 2>&1; then
+        target="$(blkid -L "$val" 2>/dev/null | head -n 1 || true)"
+        [ -n "$target" ] && { printf '%s\n' "$target"; return 0; }
+      fi
+      return 1
+      ;;
+    /dev/*)
+      [ -e "$spec" ] || return 1
+      readlink -f -- "$spec" 2>/dev/null
+      return 0
+      ;;
+    /*)
+      [ -e "$spec" ] || return 1
+      printf '%s\n' "$spec"
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+swap_path_active() {
+  local target="${1:-}" canonical path pcanon
+  [ -n "$target" ] || return 1
+  if [ -b "$target" ]; then
+    canonical="$(readlink -f -- "$target" 2>/dev/null || printf '%s' "$target")"
+  else
+    canonical="${target%/}"
+  fi
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if [ -b "$path" ]; then
+      pcanon="$(readlink -f -- "$path" 2>/dev/null || printf '%s' "$path")"
+    else
+      pcanon="${path%/}"
+    fi
+    [ "$pcanon" = "$canonical" ] && return 0
+  done < <(awk 'NR > 1 { print $1 }' /proc/swaps 2>/dev/null || true)
+  return 1
+}
+
 collect_fstab_issues() {
-  local mode spec mp type opts rest line root_line root_opts
+  local fstab="${1:-/etc/fstab}" mode spec mp type opts rest line root_line root_opts
+  local resolved actual parent tran fmode owner st
   mode="$(astra_mode)"
   if ! core_available; then
     echo "FAIL core helper library is missing ($CORE_LIB)"
     return 0
   fi
-  if [ ! -r /etc/fstab ]; then
-    if [ "$mode" = installed ]; then
-      echo "FAIL /etc/fstab is missing or unreadable"
-    else
+  if [ ! -r "$fstab" ]; then
+    if [ "$fstab" = "/etc/fstab" ] && [ "$mode" != installed ]; then
       echo "WARN /etc/fstab is not present on the live medium (expected)"
+    else
+      echo "FAIL filesystem table is missing or unreadable: $fstab"
     fi
     return 0
   fi
-  core_fstab_audit /etc/fstab
-  [ "$mode" = installed ] || return 0
-  root_line="$(awk '$1 !~ /^[[:space:]]*#/ && $2 == "/" { print; exit }' /etc/fstab 2>/dev/null || true)"
-  [ -n "$root_line" ] || echo "FAIL no root (/) entry in /etc/fstab"
+  core_fstab_audit "$fstab"
+  if [ "$mode" = installed ]; then
+    root_line="$(awk '$1 !~ /^[[:space:]]*#/ && $2 == "/" { print; exit }' "$fstab" 2>/dev/null || true)"
+    [ -n "$root_line" ] || echo "FAIL no root (/) entry in $fstab"
+  fi
   while IFS= read -r line; do
     read -r spec mp type opts rest <<< "$line" || true
     [ -n "$spec" ] && [ -n "$mp" ] && [ -n "$type" ] && [ -n "$opts" ] || continue
-    if [ "$type" = "swap" ] || [ "$mp" = "none" ] || [ "$mp" = "swap" ]; then
+    if [ "$type" = "swap" ] || [ "$mp" = "swap" ] || [ "$mp" = "none" ]; then
+      case "$spec" in
+        UUID=*|PARTUUID=*|LABEL=*|/dev/*)
+          resolved="$(fstab_spec_resolve "$spec" 2>/dev/null || true)"
+          if [ -z "$resolved" ] || [ ! -b "$resolved" ]; then
+            case ",$opts," in
+              *,nofail,*) echo "WARN swap entry ($spec) is not currently available (nofail)" ;;
+              *) echo "FAIL swap entry ($spec) is not available" ;;
+            esac
+          elif ! swap_path_active "$resolved"; then
+            case ",$opts," in
+              *,noauto,*) : ;;
+              *) echo "WARN swap device $spec is configured in fstab but not active" ;;
+            esac
+          fi
+          ;;
+        /*)
+          if [ ! -e "$spec" ]; then
+            case ",$opts," in
+              *,nofail,*) echo "WARN swap file $spec is missing (nofail)" ;;
+              *) echo "FAIL swap file $spec is missing" ;;
+            esac
+          elif [ ! -f "$spec" ] || [ -L "$spec" ]; then
+            echo "FAIL swap source $spec is not a regular file"
+          elif [ ! -s "$spec" ]; then
+            echo "FAIL swap file $spec is empty"
+          else
+            fmode="$(stat -c '%a' "$spec" 2>/dev/null || true)"
+            if [ -n "$fmode" ] && ! core_mode_private "$fmode"; then
+              echo "WARN swap file $spec is accessible by group/other (mode $fmode; expected 600)"
+            fi
+            if ! swap_path_active "$spec"; then
+              case ",$opts," in
+                *,noauto,*) : ;;
+                *) echo "WARN swap file $spec is configured in fstab but not active" ;;
+              esac
+            fi
+          fi
+          ;;
+      esac
       continue
     fi
+    case "$type" in
+      swap|auto|none|tmpfs|proc|sysfs|devpts|overlay|squashfs|iso9660|udf|nfs|nfs4|cifs|9p|fuse) ;;
+      *)
+        if [ -r /proc/filesystems ] && ! grep -qE "[[:space:]]${type}$" /proc/filesystems; then
+          if ! find "/lib/modules/$(uname -r)/kernel" -type f -name "${type}.ko*" -print -quit 2>/dev/null | grep -q .; then
+            echo "FAIL filesystem type $type for $mp is not supported by the running kernel"
+          fi
+        fi
+        ;;
+    esac
     case "$spec" in
       UUID=*|PARTUUID=*|LABEL=*|/dev/*)
-        if ! mountpoint -q "$mp" 2>/dev/null && ! fstab_spec_exists "$spec"; then
+        resolved="$(fstab_spec_resolve "$spec" 2>/dev/null || true)"
+        if [ -n "$resolved" ] && [ -b "$resolved" ]; then
+          if command -v blkid >/dev/null 2>&1; then
+            actual="$(blkid -p -s TYPE -o value "$resolved" 2>/dev/null | head -n 1 || true)"
+            if [ -n "$actual" ] && [ "$actual" != "$type" ] && [ "$type" != "auto" ] && [ "$actual" != "swap" ]; then
+              echo "FAIL fstab entry for $mp says fstype=$type but $resolved contains $actual"
+            fi
+          fi
+          if [ -n "$mp" ] && [ "$mp" != "/" ] && [ "$mp" != "/boot" ] && [ "$mp" != "/boot/efi" ]; then
+            parent="$(lsblk -no PKNAME "$resolved" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+            if [ -n "$parent" ]; then
+              tran="$(lsblk -dn -o TRAN "/dev/$parent" 2>/dev/null | tr -d '[:space:]' || true)"
+            else
+              tran="$(lsblk -dn -o TRAN "$resolved" 2>/dev/null | tr -d '[:space:]' || true)"
+            fi
+            if [ "$tran" = "usb" ]; then
+              case ",$opts," in
+                *,nofail,*) ;;
+                *) echo "WARN fstab entry for $mp uses a USB/removable device without nofail" ;;
+              esac
+            fi
+          fi
+        fi
+        if ! mountpoint -q "$mp" 2>/dev/null && { [ -z "$resolved" ] || [ ! -b "$resolved" ]; } && [ "$type" != "auto" ] && [ "$type" != "none" ]; then
           case ",$opts," in
             *,nofail,*) echo "WARN fstab entry for $mp ($spec) is not currently available (nofail)" ;;
             *) echo "FAIL fstab entry for $mp ($spec) is not available" ;;
           esac
         fi
         ;;
+      /*)
+        if [ ! -e "$spec" ]; then
+          case ",$opts," in
+            *,nofail,*) echo "WARN fstab source $spec for $mp is not available (nofail)" ;;
+            *) echo "FAIL fstab source $spec for $mp is not available" ;;
+          esac
+        fi
+        ;;
     esac
-    if [ "$mp" != "/" ] && [ ! -d "$mp" ]; then
-      case ",$opts," in
-        *,noauto,*|*,nofail,*) echo "WARN fstab mountpoint directory $mp is missing" ;;
-        *) echo "FAIL fstab mountpoint directory $mp is missing" ;;
-      esac
+    if [ "$mp" != "/" ]; then
+      if [ -e "$mp" ] && [ ! -d "$mp" ]; then
+        echo "FAIL fstab mountpoint $mp exists but is not a directory"
+      elif [ ! -d "$mp" ]; then
+        case ",$opts," in
+          *,noauto,*|*,nofail,*) echo "WARN fstab mountpoint directory $mp is missing" ;;
+          *) echo "FAIL fstab mountpoint directory $mp is missing" ;;
+        esac
+      else
+        st="$(stat -c '%u %a' "$mp" 2>/dev/null || true)"
+        owner="${st%% *}"
+        fmode="${st#* }"
+        if [ -n "$owner" ] && [ "$owner" != "0" ]; then
+          echo "WARN fstab mountpoint $mp is not owned by root (uid $owner)"
+        fi
+        case "$fmode" in
+          ?[0-7][0-7][0-7]) ;;
+          *)
+            if core_mode_group_or_world_writable "$fmode" 2>/dev/null; then
+              echo "WARN fstab mountpoint $mp is group/world-writable (mode $fmode)"
+            fi
+            ;;
+        esac
+      fi
     fi
-  done < <(awk '$1 !~ /^[[:space:]]*#/ && NF >= 4 { line = $0; sub(/#.*/, "", line); print line }' /etc/fstab)
-  root_opts="$(findmnt -n -o OPTIONS / 2>/dev/null || awk '$2 == "/" { print $4; exit }' /proc/mounts 2>/dev/null || true)"
-  case ",$root_opts," in
-    *,ro,*) echo "FAIL root filesystem is mounted read-only" ;;
-  esac
+  done < <(awk '$1 !~ /^[[:space:]]*#/ && NF >= 4 { line = $0; sub(/#.*/, "", line); print line }' "$fstab")
+  if [ "$fstab" = "/etc/fstab" ] && [ "$mode" = installed ]; then
+    root_opts="$(findmnt -n -o OPTIONS / 2>/dev/null || awk '$2 == "/" { print $4; exit }' /proc/mounts 2>/dev/null || true)"
+    case ",$root_opts," in
+      *,ro,*) echo "FAIL root filesystem is mounted read-only" ;;
+    esac
+  fi
 }
 
 collect_boot_artifact_verdicts() {
@@ -1413,63 +1596,13 @@ cmd_network() {
   esac
 }
 
-storage_usage() {
-  cat <<'EOF'
-Usage: astra-ctl storage [status|check]
-  Show block devices, root filesystem usage and validate /etc/fstab and
-  mounted filesystem state. Exits 1 on fstab or filesystem failures.
-EOF
-}
-
 cmd_storage() {
-  local sub="${1:-status}" failures=0 warnings=0 issues line kind msg
-  case "$sub" in
-    status|check) ;;
-    -h|--help|help)
-      storage_usage
-      return 0
-      ;;
-    *)
-      echo "astra-ctl storage: unknown subcommand '$sub'" >&2
-      storage_usage >&2
-      return 2
-      ;;
-  esac
-  fail() { printf 'FAIL %s\n' "$*"; failures=$((failures + 1)); }
-  warn() { printf 'WARN %s\n' "$*"; warnings=$((warnings + 1)); }
-
-  echo "Astra OS storage status"
-  echo "Mode: $(astra_mode)"
-  echo "Block devices:"
-  if command -v lsblk >/dev/null 2>&1; then
-    lsblk -o NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS 2>&1 | sed 's/^/  /' || true
-  else
-    echo "  lsblk unavailable"
+  if declare -F storage_cli >/dev/null 2>&1; then
+    storage_cli "$@"
+    return $?
   fi
-  echo "Root filesystem usage:"
-  df -hT / 2>&1 | sed 's/^/  /' || true
-  echo "Filesystem table and mount checks:"
-  if ! core_available; then
-    fail "core helper library is missing ($CORE_LIB)"
-  else
-    issues="$(collect_fstab_issues)"
-    if [ -z "$issues" ]; then
-      echo "  OK all fstab and mount checks passed"
-    else
-      while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        kind="${line%% *}"
-        msg="${line#* }"
-        case "$kind" in
-          FAIL) echo "  $line"; failures=$((failures + 1)) ;;
-          WARN) echo "  $line"; warnings=$((warnings + 1)) ;;
-          OK) echo "  $line" ;;
-        esac
-      done <<< "$issues"
-    fi
-  fi
-  echo "Summary: $failures failure(s), $warnings warning(s)"
-  [ "$failures" -eq 0 ]
+  echo "astra-ctl storage: required helper library $STORAGE_LIB is missing" >&2
+  return 1
 }
 
 # ------------------------------------------------------------ user management
@@ -1593,6 +1726,9 @@ Commands:
   remove-group USER GROUP                   Remove a user from a supplementary group
   create-group GROUP                        Create a supplementary group
   delete-group GROUP                        Delete an empty non-system group
+  backup [--label TEXT]                     Back up passwd/group/shadow with metadata validation
+  backups                                   List account database backups
+  restore --backup PATH|latest [--force] [--yes]  Safely restore an account database backup
 EOF
 }
 
@@ -1923,6 +2059,14 @@ cmd_user() {
       echo "GROUP-DELETE: PASS group=$group"
       return 0
       ;;
+    backup|backups|restore)
+      if ! declare -F astra_user_account_recovery >/dev/null 2>&1; then
+        echo "astra-ctl user: required helper library $STORAGE_LIB is missing" >&2
+        return 1
+      fi
+      astra_user_account_recovery "$sub" "$@"
+      return $?
+      ;;
     -h|--help|help)
       user_usage
       return 0
@@ -1949,8 +2093,10 @@ Commands:
   report [file]       Generate a comprehensive diagnostic report (or write to file)
   hwinfo [--machine] [file]  Collect hardware/firmware validation data (redacted; mode 0600 when written to a file)
   storage [status]    Show block devices and validate fstab/mount state
+  storage <command>   fstab (list/check/add/remove/restore), fsck, mkfs, partition,
+                      swap, lvm, luks, raid status (see 'astra-ctl storage help')
   network [status|repair]  Show network state or restart NetworkManager safely (root)
-  user <command>      Manage and audit local users and groups (see 'astra-ctl user help')
+  user <command>      Manage, audit and back up/restore local accounts (see 'astra-ctl user help')
   repair              Repair package state (dpkg --configure -a, apt-get -f install, apt-get check)
   mode                Print 'live' or 'installed'
   version             Print the Astra OS version
