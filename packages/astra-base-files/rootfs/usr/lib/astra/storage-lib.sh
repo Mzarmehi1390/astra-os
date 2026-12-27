@@ -1083,7 +1083,7 @@ storage_cmd_partition() {
       ;;
     create)
       local disk="" size="" role="" table="" yes=0 resolved before ptt planned_table total_mib
-      local free_line free_start free_end free_size end_mib before_nums after_nums newnum newpart out actual_bytes i fs_type
+      local free_line free_start free_end free_size free_start_int free_end_int end_mib before_nums after_nums newnum newpart out actual_bytes i fs_type
       while [ "$#" -gt 0 ]; do
         case "$1" in
           --size) [ "$#" -ge 2 ] || { echo "astra-ctl storage partition create: --size requires MiB" >&2; return 2; }; size="$2"; shift ;;
@@ -1139,6 +1139,12 @@ storage_cmd_partition() {
           echo "FAIL requested ${size} MiB exceeds largest free region ${free_size} MiB on $resolved"
           return 1
         fi
+        free_start_int="$(awk -v s="$free_start" 'BEGIN { n = int(s); if (s > n) n++; if (n < 1) n = 1; print n }')"
+        free_end_int="$(awk -v e="$free_end" 'BEGIN { print int(e) }')"
+        if [ $(( free_end_int - free_start_int )) -lt "$size" ]; then
+          echo "FAIL requested ${size} MiB does not fit in aligned free space on $resolved (usable=$(( free_end_int - free_start_int )) MiB, 1 MiB alignment)"
+          return 1
+        fi
       fi
       echo "ASTRA-PARTITION: preview action=create disk=$resolved table=$planned_table size_mib=$size role=$role"
       echo "  existing partitions:"
@@ -1168,12 +1174,18 @@ storage_cmd_partition() {
           return 1
         fi
         read -r free_start free_end free_size <<< "$free_line"
-        if ! awk -v s="$size" -v f="$free_size" 'BEGIN { exit !((s + 0) <= (f + 0)) }'; then
-          echo "ASTRA-PARTITION: FAIL action=create disk=$resolved requested_size_exceeds_free"
+        free_start_int="$(awk -v s="$free_start" 'BEGIN { n = int(s); if (s > n) n++; if (n < 1) n = 1; print n }')"
+        free_end_int="$(awk -v e="$free_end" 'BEGIN { print int(e) }')"
+        if [ $(( free_end_int - free_start_int )) -lt "$size" ]; then
+          echo "ASTRA-PARTITION: FAIL action=create disk=$resolved aligned_free_space_insufficient usable=$(( free_end_int - free_start_int )) requested=$size"
           return 1
         fi
       fi
-      end_mib="$(awk -v s="$free_start" -v n="$size" 'BEGIN { printf "%.2f", s + n }')"
+      end_mib=$(( free_start_int + size ))
+      if [ "$end_mib" -gt "$free_end_int" ]; then
+        echo "ASTRA-PARTITION: FAIL action=create disk=$resolved aligned_end_exceeds_free"
+        return 1
+      fi
       before_nums="$(storage_partition_numbers "$resolved" | tr '\n' ' ')"
       case "$role" in
         linux) fs_type="ext4" ;;
@@ -1181,13 +1193,13 @@ storage_cmd_partition() {
         efi) fs_type="fat32" ;;
       esac
       if [ "$planned_table" = "gpt" ]; then
-        if ! out="$(parted -s "$resolved" unit MiB mkpart "astra-$role" "$fs_type" "${free_start}MiB" "${end_mib}MiB" 2>&1)"; then
+        if ! out="$(parted -s "$resolved" unit MiB mkpart "astra-$role" "$fs_type" "${free_start_int}MiB" "${end_mib}MiB" 2>&1)"; then
           printf '%s\n' "$out"
           echo "ASTRA-PARTITION: FAIL action=create disk=$resolved mkpart_failed"
           return 1
         fi
       else
-        if ! out="$(parted -s "$resolved" unit MiB mkpart primary "$fs_type" "${free_start}MiB" "${end_mib}MiB" 2>&1)"; then
+        if ! out="$(parted -s "$resolved" unit MiB mkpart primary "$fs_type" "${free_start_int}MiB" "${end_mib}MiB" 2>&1)"; then
           printf '%s\n' "$out"
           echo "ASTRA-PARTITION: FAIL action=create disk=$resolved mkpart_failed"
           return 1

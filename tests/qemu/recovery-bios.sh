@@ -65,12 +65,22 @@ PID=""
 attach_disk() {
   LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
   local i
-  for i in $(seq 1 40); do [ -b "${LOOP}p1" ] && break; sleep 0.5; done
+  for i in $(seq 1 60); do
+    [ -b "${LOOP}p1" ] && break
+    $SUDO partprobe "$LOOP" >/dev/null 2>&1 || true
+    $SUDO udevadm settle >/dev/null 2>&1 || true
+    sleep 0.5
+  done
   [ -b "${LOOP}p1" ] || die "BIOS root partition did not appear"
 }
 detach_disk() {
   if [ -n "$MNT" ]; then $SUDO umount "$MNT" 2>/dev/null || true; MNT=""; fi
-  if [ -n "$LOOP" ]; then $SUDO losetup -d "$LOOP" 2>/dev/null || true; LOOP=""; fi
+  if [ -n "$LOOP" ]; then
+    local old="$LOOP" i
+    $SUDO losetup -d "$old" 2>/dev/null || true
+    for i in $(seq 1 20); do [ ! -b "$old" ] && break; sleep 0.25; done
+    LOOP=""
+  fi
 }
 mount_root() {
   attach_disk

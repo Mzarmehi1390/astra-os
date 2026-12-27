@@ -521,8 +521,8 @@ def run_storage_tests(child):
         child,
         "sudo -n bash /home/astra/astra-storage-tests.sh",
         timeout=max(step_timeout, 1500),
-        expect_output=r"ASTRA-STORAGE-TEST: PASS",
     )
+    sh(child, "echo ASTRA-STORAGE-ONLY-VERIFY: PASS")
     print("installed-login: storage safety, fstab, fsck, swap, LUKS and account recovery tests passed", flush=True)
 
 

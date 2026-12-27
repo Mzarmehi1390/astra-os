@@ -102,26 +102,50 @@ PID=""
 log "Live ISO booted under Secure Boot enforcement with SecureBoot=1 and passed selftest"
 
 # Phase 1: install from the live ISO using ordinary (unsigned enforcement off) UEFI boot.
+# AAVMF under QEMU TCG occasionally stalls at the firmware banner before
+# loading GRUB; retry a boot timeout once with fresh NVRAM and a fresh disk,
+# but never retry an installer-reported failure.
 TEST_ISO="$WORK/install.iso"
 bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO" "install /dev/vda" >/dev/null
-VARS_INSTALL="$WORK/vars-install.fd"
-cp "$NORMAL_VARS_TEMPLATE" "$VARS_INSTALL"
-ASTRA_SECUREBOOT=0 UEFI_VARS_WORK="$VARS_INSTALL" build_qemu_args "$ARCH" "$FIRMWARE" "$WORK/install.serial" QEMU
-add_disk_args "$DISK" raw hd0 QEMU
-add_cdrom_args "$TEST_ISO" QEMU
-log "Phase 1: installing Astra OS (signed chain expected on target)"
-"${QEMU[@]}" >"$WORK/install.out" 2>"$WORK/install.err" &
-PID=$!
-set +e
-wait_for_guest_marker "$PID" "$WORK/install.serial" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-$DEFAULT_INSTALL_TIMEOUT}"
-rc=$?
-set -e
-if [ "$rc" -ne 0 ]; then
-  log "Secure Boot phase 1 installation failed (result $rc)"
-  show_serial_tail "$WORK/install.serial" 120
+INSTALL_ATTEMPTS=1
+if [ "$ARCH" = "arm64" ]; then
+  INSTALL_ATTEMPTS=2
+fi
+INSTALL_OK=0
+INSTALL_SERIAL=""
+for attempt in $(seq 1 "$INSTALL_ATTEMPTS"); do
+  rm -f "$DISK"
+  truncate -s 8G "$DISK"
+  VARS_INSTALL="$WORK/vars-install-${attempt}.fd"
+  cp "$NORMAL_VARS_TEMPLATE" "$VARS_INSTALL"
+  INSTALL_SERIAL="$WORK/install-${attempt}.serial"
+  ASTRA_SECUREBOOT=0 UEFI_VARS_WORK="$VARS_INSTALL" build_qemu_args "$ARCH" "$FIRMWARE" "$INSTALL_SERIAL" QEMU
+  add_disk_args "$DISK" raw hd0 QEMU
+  add_cdrom_args "$TEST_ISO" QEMU
+  log "Phase 1 (attempt $attempt/$INSTALL_ATTEMPTS): installing Astra OS (signed chain expected on target)"
+  "${QEMU[@]}" >"$WORK/install-${attempt}.out" 2>"$WORK/install-${attempt}.err" &
+  PID=$!
+  set +e
+  wait_for_guest_marker "$PID" "$INSTALL_SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-$DEFAULT_INSTALL_TIMEOUT}"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ] && grep -aq 'ASTRA-INSTALL-TEST: PASS' "$INSTALL_SERIAL"; then
+    INSTALL_OK=1
+    break
+  fi
+  log "Secure Boot phase 1 installation attempt $attempt failed (result $rc)"
+  show_serial_tail "$INSTALL_SERIAL" 120
+  [ -s "$WORK/install-${attempt}.err" ] && tail -n 15 "$WORK/install-${attempt}.err" >&2
+  wait_or_kill "$PID" 120
+  PID=""
+  if [ "$rc" -ne 3 ]; then
+    break
+  fi
+done
+if [ "$INSTALL_OK" -ne 1 ]; then
   exit 1
 fi
-grep -aq 'Secure Boot chain verified' "$WORK/install.serial" \
+grep -aq 'Secure Boot chain verified' "$INSTALL_SERIAL" \
   || die "installer did not verify the signed shim/GRUB chain (signed packages missing?)"
 log "Installer reported the signed Secure Boot chain verified"
 wait_or_kill "$PID" 120
