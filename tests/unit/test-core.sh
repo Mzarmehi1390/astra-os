@@ -183,8 +183,8 @@ EOF
 cat > "$FAKE/etc/default/grub" <<'EOF'
 GRUB_CMDLINE_LINUX_DEFAULT="quiet console=tty0 console=ttyS0,115200n8"
 EOF
-: > "$FAKE/boot/vmlinuz-6.12.1"
-: > "$FAKE/boot/initrd.img-6.12.1"
+printf 'kernel-image\n' > "$FAKE/boot/vmlinuz-6.12.1"
+printf 'initramfs-image\n' > "$FAKE/boot/initrd.img-6.12.1"
 out="$(ASTRA_GRUB_ROOT="$FAKE" sh "$RECOVERY_SCRIPT")"
 assert_contains "$out" "menuentry 'Astra OS (recovery shell - single user, no password)'" "recovery menuentry title"
 assert_contains "$out" "search --no-floppy --fs-uuid --set=root 11111111-2222-3333-4444-555555555555" "recovery search UUID"
