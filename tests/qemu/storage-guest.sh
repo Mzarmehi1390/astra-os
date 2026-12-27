@@ -459,4 +459,4 @@ check_out /tmp/astra-storage-final.txt 'Summary: 0 failure'
 [ "$(sha256sum /etc/fstab | awk '{ print $1 }')" = "$orig_fstab_hash" ] || fail "final /etc/fstab differs from original"
 run_out /tmp/astra-user-check-done.txt astra-ctl user check
 check_out /tmp/astra-user-check-done.txt 'USER-CHECK: PASS'
-say "PASS"
+echo "ASTRA-STORAGE-TEST: PASS"
