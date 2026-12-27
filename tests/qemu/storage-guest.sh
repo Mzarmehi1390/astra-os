@@ -196,7 +196,8 @@ vdb1_uuid="$(blkid -s UUID -o value /dev/vdb1)"
 expect_fail_rc_grep 1 'entry_invalid' astra-ctl storage fstab add '# comment only' --yes
 expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$root_uuid / ext4 defaults 0 1" --yes
 expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-nodir ext4 defaults 0 2" --yes
-expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-data bogusfs defaults 0 2" --yes
+expect_fail_rc_grep 1 'entry_invalid' astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-data bogusfs defaults 0 2" --yes
+check_last 'unsupported filesystem type: bogusfs'
 expect_fail_rc_grep 1 'validation_failed' astra-ctl storage fstab add "UUID=$vdb1_uuid /mnt/astra-data vfat defaults 0 2" --yes
 expect_fail_rc_grep 1 'confirmation required' sh -c "astra-ctl storage fstab add 'UUID=$vdb1_uuid /mnt/astra-data ext4 defaults,nofail 0 2' </dev/null"
 [ "$(sha256sum /etc/fstab | awk '{ print $1 }')" = "$orig_fstab_hash" ] || fail "invalid fstab add changed /etc/fstab"
@@ -272,7 +273,7 @@ check_out /tmp/astra-fsck-vfat-clean.txt 'ASTRA-FSCK: PASS device=/dev/vdb3 fsty
 rsv="$(od -An -tu2 -j14 -N2 /dev/vdb3 | tr -d ' ')"
 spf="$(od -An -tu4 -j36 -N4 /dev/vdb3 | tr -d ' ')"
 [ "$rsv" -gt 0 ] && [ "$spf" -gt 0 ] || fail "invalid vfat BPB values"
-corrupt_off=$(( (rsv + spf + 100) * 512 ))
+corrupt_off=$(( (rsv + spf + 10) * 512 ))
 vfat_bytes="$(lsblk -bdn -o SIZE /dev/vdb3 | tr -d ' ')"
 [ "$corrupt_off" -lt "$vfat_bytes" ] || fail "vfat corruption offset out of range"
 orig_byte="$(od -An -tu1 -j "$corrupt_off" -N1 /dev/vdb3 | tr -d ' ')"

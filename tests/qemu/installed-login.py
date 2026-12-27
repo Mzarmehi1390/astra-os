@@ -474,8 +474,8 @@ def run_tui_terminal_tests(child):
     send_line(child, "jobs")
     child.expect("sleep", timeout=step_timeout)
     send_line(child, "kill %1")
-    send_line(child, "stty size | sed 's/ /-/g; s/^/TSIZE-/'")
-    child.expect(r"TSIZE-(\d+)-(\d+)", timeout=step_timeout)
+    send_line(child, "stty size | sed 's/ /-/g; s/^/TSIZE-/; s/$/-END/'")
+    child.expect(r"TSIZE-(\d+)-(\d+)-END", timeout=step_timeout)
     term_rows = int(child.match.group(1))
     term_cols = int(child.match.group(2))
     if term_rows < 10 or term_cols < 20:
