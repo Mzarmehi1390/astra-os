@@ -89,7 +89,7 @@ for guard in \
   'storage_require_root' \
   'storage_resolve_block' \
   'storage_is_system_device' \
-  'storage_disk_is_system_device' \
+  'storage_disk_is_system_disk' \
   'storage_disk_has_other_os' \
   'storage_disk_in_use' \
   'refusing partition table changes on the running system disk' \

@@ -2,7 +2,7 @@
 
 This document records the security review of Astra OS defaults, the concrete
 hardening measures applied, the limits of what has been verified, and the
-residual risks accepted after Cycle 5. It is an engineering review, **not an
+residual risks accepted after Cycle 6. It is an engineering review, **not an
 independent penetration test or certification**.
 
 ## Trust model
@@ -30,12 +30,23 @@ independent penetration test or certification**.
   chain. See [SECURE-BOOT.md](SECURE-BOOT.md).
 - **Physical access**: direct access to an installed disk or a booted live
   session is outside the OS's protection boundary (no default disk encryption,
-  no BIOS password management). The installed GRUB menu also includes a
-  single-user recovery shell entry (`init=/bin/bash`) that gives a root shell
-  on the physical console without a password; it does not weaken remote login,
-  but anyone with physical console access can already edit kernel command
-  lines unless GRUB itself is password-protected. The entry is explicitly
-  labelled "no password" in the boot menu and documented in the User Guide.
+  no BIOS/firmware password management). The installed GRUB menu also includes
+  a single-user recovery shell entry (`init=/bin/bash`, root filesystem
+  mounted `rw`) that gives a root shell on the physical console without a
+  password; its selection was verified end-to-end in QEMU. Anyone with physical
+  console access can already edit kernel command lines unless GRUB itself is
+  password-protected, and can remove the disk. The entry is explicitly labelled
+  "no password" in the boot menu and documented in the User Guide. It boots the
+  same installed kernel/initramfs through the same signed GRUB chain and does
+  not disable Secure Boot enforcement or modify the Secure Boot trust chain.
+  Optional console protection is practical but not configured by default:
+  generate a PBKDF2 password with `grub-mkpasswd-pbkdf2`, add
+  `set superusers="root"` and `password_pbkdf2 root <hash>` in
+  `/etc/grub.d/40_custom`, restrict normal/recovery entries with `--users` as
+  appropriate, run `update-grub`, and set a firmware/BIOS password as well.
+  Note that an attacker with physical disk access can still read data unless
+  disk encryption is used; a GRUB password is not a substitute for full-disk
+  encryption.
 
 ## Hardening applied
 
@@ -52,8 +63,13 @@ independent penetration test or certification**.
 | Boot/recovery behavior | Installed GRUB menu gains a generated single-user recovery shell entry only when `/etc/fstab` has a root UUID entry and a matching kernel/initramfs pair exists; `astra-ctl boot-status` reports systemd degraded/failed units, boot artifact/root-UUID/fstab checks, root mount state and current/previous-boot error journal entries. The recovery entry is covered by the signed GRUB chain on Secure Boot systems and boots the installed kernel/initramfs | `41_astra_recovery`, `astra-ctl` |
 | Installer confirmation and target validation | Whole-disk erase requires `--defaultno` whiptail confirmation plus typing the exact disk path; unattended mode requires `--unattended` and `--yes`; live-source disk rejected; mounted partitions block both wipe and free-space writes; target must be a whole disk (LV/partition rejected); immediately before formatting the installer re-validates device identity/size/live/mount state and (free mode) unchanged layout/ESP, logging `Pre-write validation OK` | `astra-installer` |
 | Boot-repair validation | `--root` must be a partition whose filesystem is an Astra OS root; an ESP referenced by installed fstab must belong to the target disk and be vfat; missing kernel/initramfs are restored only from the matching live system; ambiguous/cross-disk layouts fail safely | `astra-boot-repair` |
-| Running services | Explicit minimal package set with no X11/Wayland and no SSH server; periodic APT/man-db/dpkg timers disabled, NetworkManager-wait-online/`systemd-networkd` service,socket,wait-online/e2scrub/ModemManager masked or disabled (`astra-loopback.service` brings up loopback); journald capped (64 MiB system, 32 MiB runtime) | package list, presets, hooks |
-| Destructive actions in TUI | Package removal, service stop/disable, reboot/poweroff, package upgrade/autoremove/repair, process kill (protects PID 1 and the TUI process), user deletion (protects root and the logged-in account), and filesystem unmount (protects `/`, `/boot`, `/boot/efi` and live mounts) require confirmation; mounted/unmounted device operations use explicit tools (`mount`, `umount`) | `astra-tui` |
+| Running services | Explicit minimal package set with no X11/Wayland and no SSH server; periodic APT/man-db/dpkg timers disabled, NetworkManager-wait-online/`systemd-networkd` service,socket,wait-online/e2scrub/ModemManager/LVM monitoring units masked or disabled (`astra-loopback.service` brings up loopback); journald capped (64 MiB system, 32 MiB runtime) | package list, presets, hooks |
+| Storage mutation guards | `astra-ctl storage` is root-only for mutations; validates device paths (no option-like/control/whitespace paths), resolves `/dev` block devices, rechecks device identity before destructive mkfs/LUKS/partition actions, refuses the running root/boot/EFI device (`storage_is_system_device`), refuses system disks for partition-table edits, refuses mounted filesystems/active swap, refuses whole disks with partitions for mkfs, previews changes and requires `--yes`/interactive confirmation; partition changes warn about other-OS partitions and never silently select a disk | `storage-lib.sh`, `core-lib.sh` |
+| fstab integrity | Structured read-only validation (six fields, identifiers, duplicate mountpoints/sources, absolute/existing mountpoints, permissions, known/kernel-supported types, type mismatch, mount option syntax/conflicts, swap sources/files, USB `nofail`, read-only root). `add`/`remove`/`restore` back up `/etc/fstab` first to root-only mode-0700 `/var/backups/astra/fstab` (files 0600, `latest` symlink), validate the proposal, preserve owner/mode, replace atomically with `mktemp` in `/etc` + `mv`, verify hash and post-apply validation, and roll back from the backup on failure; invalid proposals never replace a valid fstab | `storage-lib.sh`, `core-lib.sh`, `astra-ctl` |
+| Filesystem checking/repair | Filesystem type detected via `blkid`/`lsblk` before choosing `e2fsck`/`fsck.vfat`/`xfs_repair`/`btrfs`; missing utilities and unsupported types reported; diagnostic checks are read-only; repair is refused on mounted filesystems, requires `--repair --yes`, captures exit code/output, and is followed by a read-only verification check; root repair prints the offline live-medium command and explains why mounted root cannot be repaired safely | `storage-lib.sh`, `core-lib.sh` |
+| LUKS/LVM/RAID handling | LUKS2 uses `cryptsetup --key-file FILE` only (key contents never pass through argv, environment or output; mode-0600 warning); mapping names restricted; close refuses mounted/active-swap mappings; format/open/close verify resulting type/device/status. LVM commands use `lvm2` with full-device scanning and verify LV active state plus `/dev/mapper` nodes; missing targets/tools fail clearly. RAID is read-only diagnostics (`/proc/mdstat`, `lsblk`, optional `mdadm --detail --scan`) with `mdadm` not shipped. `lvm2`/`cryptsetup-bin` added but LVM monitoring services disabled | `storage-lib.sh`, package list, preset, hook |
+| Account database recovery | Backups validate ownership/permissions (passwd/group root:root 0644; shadow/gshadow root:shadow/root 0640/0600, not group/world-writable, shadow not world-readable), create root-only 0700 dirs/mode-0600 files with `sha256sum` manifest, refuse symlinks/non-regular files, verify checksums and content audit, never print password hashes, refuse overwriting valid differing data without `--force`, take `/etc/.pwd.lock` via `flock`, stage temp files in `/etc` with safe owner/mode, atomically replace, verify metadata/content/equality, keep a pre-restore safety backup and roll back on failure; no valid backup prints a safe manual path and leaves files untouched | `storage-lib.sh`, `core-lib.sh`, `astra-ctl` |
+| Destructive actions in TUI | Package removal, service stop/disable, reboot/poweroff, package upgrade/autoremove/repair, process kill (protects PID 1 and the TUI process), user deletion (protects root and the logged-in account), filesystem unmount (protects `/`, `/boot`, `/boot/efi` and live mounts), filesystem repair (offers confirmation for unmounted supported filesystems; mounted devices show guidance), swap enable/disable (confirmation), and account backup (root job) require explicit action; all storage/fstab/fsck/status/swap jobs execute real `astra-ctl`/system tools non-blockingly | `astra-tui`, `astra-ctl` |
 | Installer recovery | SIGINT/SIGTERM/ERR traps retain the log on the target when possible, unmount recursively and print concrete recovery guidance without claiming data preservation in wipe mode | `astra-installer` |
 | First boot | One-time marker created by the installer; wizard and unattended validation use the same root-only validation path; `--check` is available to the narrow sudo rule | `astra-firstboot` |
 | Embedded terminal | Real Bash runs on a pseudo-terminal owned by `astra-tui` (`portable-pty`); when the TUI runs as root via `sudo`, the shell drops to the invoking account with `setpriv --init-groups`; terminal close attempts graceful exit, then SIGHUP, then kill/wait/reap to avoid leftover shells | `astra-tui/src/terminal.rs` |
@@ -163,6 +179,110 @@ Reviewed accepted risks from Cycle 3 and concrete changes made:
   background job. Network `h` (DHCP restore) and `R` (NetworkManager restart)
   require confirmation.
 
+## Cycle 6 security review notes
+
+- **Storage command argument and device validation:** destructive storage
+  commands accept an explicit device/partition and reject empty, option-like
+  (`-…`), whitespace, newline or non-block paths. Paths are resolved with
+  `readlink -f` and must resolve under `/dev`; resolution is repeated and
+  `lsblk` identity (MAJ:MIN/SIZE/MODEL) is compared immediately before
+  mkfs/LUKS/partition operations. A residual TOCTOU window remains between the
+  identity check and the native tool invocation (and udev names can be reused
+  during hotplug); the preview/confirmation displays the resolved path and
+  size, and ATA/NVMe hotplug races are not eliminated. Because commands use
+  argv arrays/quoting (no `eval` or shell expansion of user input), metacharacter
+  injection is avoided.
+- **System-disk and mount-state protection:** mkfs/LUKS/fsck refuse the running
+  root/boot/EFI device; partition create/delete refuse any disk hosting the
+  running root/boot/EFI, any disk with mounted partitions or active swap, and
+  mounted/active-swap target partitions. Other-OS partitions are reported as
+  warnings before partition edits but are not individually locked; on a system
+  disk partition changes are refused entirely. Root fsck repair is refused while
+  mounted and prints the live-medium offline command. Mounted-state checks are
+  snapshots and a concurrent mount/swap activation can race a subsequent
+  destructive command; operators should not concurrently modify the same disk.
+- **fstab replacement and rollback:** the original is saved in a root-only
+  0700 directory (mode-0600 files, `latest` symlink), validation happens on a
+  temporary file in `/etc`, owner/mode are copied from `/etc/fstab`, and the
+  replacement is one same-filesystem `rename`. Post-apply hash/validation
+  failures restore the backup atomically and emit a rollback marker. Residual:
+  validation checks syntax/options, known filesystem types, device/UUID
+  availability, mountpoint directories/permissions and simple type mismatch;
+  it cannot verify every per-filesystem option semantically or guarantee a
+  future boot when a device is later removed. A crash or power loss at the
+  wrong instant can leave only the last complete file (or temp file in `/etc`);
+  the backup directory remains intact. `storage fstab restore` accepts any
+  readable backup path chosen by root and validates it before replacement.
+- **Filesystem repair data-loss risk:** `fsck --repair --yes` invokes the
+  native checker with its auto-repair defaults (`e2fsck -f -y`, `fsck.vfat
+  -a`, `xfs_repair`, `btrfs check --repair`). Native repair can discard
+  unrecoverable data; Astra verifies the resulting read-only check but cannot
+  recover data lost by the checker. Repair on mounted filesystems is refused;
+  diagnostic checks on mounted filesystems can report transient inconsistencies
+  due to live writes and do not modify data.
+- **LUKS secret handling:** only the key-file path is passed to `cryptsetup`
+  (`--key-file "$keyfile"`) and printed in warnings/previews; the file content
+  is never read into command arguments or output. The key file path is still
+  visible to processes/root logs, and an attacker with access to the key file
+  can unlock the volume; key-file permissions weaker than 0600 produce a
+  warning, and key content is not zeroized after use (filesystem/OS limits).
+  A key-file path is not validated to be outside world-readable locations
+  beyond the mode warning. LUKS open does not mount or write fstab, and close
+  refuses mappings that are mounted or active swap. No automatic unlock,
+  keyslot rotation, header backup or passphrase UI is implemented.
+- **LVM/RAID boundaries:** LVM commands run as root with `--config 'devices {
+  use_devicesfile = 0 }'` so all block devices are scanned; this is deliberate
+  for removable/imported disks but means LVM metadata scans every block device
+  (an untrusted block device could influence LVM metadata parsing; native LVM
+  is trusted). Only status and existing VG/LV activation/deactivation are
+  implemented; creation/resize/move/repair are not. `lvm2` and
+  `cryptsetup-bin` add packages but no running daemon; LVM monitoring units are
+  disabled to preserve the lean boot profile. RAID status is read-only;
+  `mdadm` is not shipped, so RAID creation/assembly is not claimed.
+- **Account database recovery:** backups are root-only (0700/0600) because
+  `/etc/shadow` contents are copied; output shows paths/labels only, never
+  hashes. Restore validates backup ownership/private modes, regular files
+  (symlinks rejected), manifest entries/checksums and content audit; it takes
+  `/etc/.pwd.lock` with `flock`, keeps a pre-restore safety backup, installs
+  staged files with explicit `root:root` 0644 or `root:shadow` 0640
+  ownership/modes, verifies after replacement and rolls back if validation or
+  equality fails. It refuses to overwrite a valid differing database without
+  `--force`. Residual: other tools that modify accounts without taking
+  `/etc/.pwd.lock` can race; manual edits outside the tool are the operator's
+  responsibility; a restored backup can be older than recent legitimate
+  account/password changes (the `--force` guard makes that deliberate); no
+  backup encryption is provided beyond root-only filesystem permissions.
+- **GRUB recovery entry security implications:** the entry is a deliberate
+  passwordless physical-console root path (`init=/bin/bash`, rw root) needed
+  because root login is locked. It does not weaken Secure Boot: the same
+  signed GRUB chain loads the same installed kernel/initramfs and Secure Boot
+  enforcement remains on; kernel lockdown is not enabled by Astra, so a
+  console user with recovery access has full root. Physical-access assumptions:
+  anyone with keyboard/console access can select recovery or edit boot entries
+  unless GRUB is password-protected; firmware/BIOS passwords and GRUB
+  superuser/password_pbkdf2 protection are practical optional hardening
+  (documented in the User Guide/Security review) but not enabled by default,
+  and a GRUB password does not protect data on a removed disk. The entry is
+  QEMU-verified through `grub-reboot` next-entry selection, marker persistence
+  and normal systemd boot recovery; Secure Boot enforcement was exercised on
+  the ordinary signed install path and the entry uses the same chain, not a
+  separate Secure Boot-enforced recovery-selection run. Prerequisite-missing
+  behavior (no root UUID, missing initrd, missing fstab) skips the entry
+  cleanly and is unit/guest tested.
+- **TUI integration:** storage actions run through background jobs using
+  `astra-ctl` with fixed argument arrays (`astra-ctl storage status|fstab
+  check|fsck DEVICE [--repair --yes]|swap enable|disable PATH --yes`); no
+  user-provided shell is constructed, device paths come from `lsblk` and are
+  rechecked for `/dev/` safety, repair/swap require confirmations, mounted
+  repair shows guidance instead of running, and fstab validation/status/swap
+  status are read-only jobs. LUKS key-file operations and partition changes
+  remain CLI-driven so secrets are never typed into a TUI input or displayed.
+- **Package/service overhead:** `lvm2` and `cryptsetup-bin` are the only new
+  package dependencies; they are used on demand and all LVM
+  monitoring/polling services/sockets are disabled in preset and chroot hook.
+  No storage daemon or timer runs at boot; QEMU checks assert those units are
+  not active/enabled at boot and record package installed sizes.
+
 ## Verified checks
 
 The following are exercised automatically in CI/QEMU:
@@ -173,19 +293,25 @@ The following are exercised automatically in CI/QEMU:
   `NOPASSWD` sudoers rules (no `ALL` wildcard), installer root-password lock
   and verification, HTTPS-only APT sources with mandatory signatures (no
   `trusted=yes`), explicit HTTPS peer/host verification, kernel/fs hardening
-  sysctls, absence of SSH server/graphical stack packages, networkd disabled
-  in preset, `umask 077` report handling, mktemp use in health tooling, hwinfo
-  redaction/no credential files, PTY privilege drop (`setpriv`, `SUDO_*`
-  scrubbing, `initgroups`), Wi-Fi password stdin handling, installer
-  `--password-file`/pre-write validation/whole-disk checks, boot-repair
-  device-ownership checks, no world-writable files in package rootfs, no SSH
-  listener expectation/checks, benchmark/recovery regression assertions, and
-  release workflow ISO artifact globs.
+  sysctls, absence of SSH server/graphical stack packages, networkd and LVM
+  monitoring units disabled in preset, `umask 077` report handling, mktemp use
+  in health tooling, hwinfo redaction/no credential files, PTY privilege drop
+  (`setpriv`, `SUDO_*` scrubbing, `initgroups`), Wi-Fi password stdin handling,
+  installer `--password-file`/pre-write validation/whole-disk checks,
+  boot-repair device-ownership checks, storage safety guards (device
+  resolution/identity, system-disk/mounted/active-swap refusals, root fsck
+  offline guidance, fstab atomic rollback/backup metadata, LUKS key-file-only
+  and mode warning, account DB lock/checksums/force guard/mode 0600),
+  `lvm2-monitor.service` disabled, no world-writable files in package rootfs,
+  no SSH listener expectation/checks, benchmark/recovery regression assertions,
+  release workflow ISO artifact globs, and storage/recovery QEMU job wiring.
 - `tests/unit/test-installer.sh` covers validation helpers and
   `read_password_file` behavior.
-- `tests/unit/test-core.sh` covers validation, permission-bit checks, shadow
-  lock-state parsing (without hash output), userdb/fstab/GRUB audits, real
-  flock lock detection and recovery menuentry generation.
+- `tests/unit/test-core.sh` covers validation, permission-bit checks, account
+  database metadata ownership/mode audit, shadow lock-state parsing (without
+  hash output), userdb/fstab/GRUB audits, fstab entry audit/add-remove
+  rendering, fsck tool and argument mapping, parted free-region/partition-path
+  helpers, real flock lock detection and recovery menuentry generation.
 - `astra-selftest` checks release identity, package integrity (`dpkg --audit`),
   presence of admin/installer tools, systemd as PID 1, NetworkManager active,
   loopback networking, writable runtime storage, and absence of any display
@@ -210,6 +336,32 @@ The following are exercised automatically in CI/QEMU:
   launch the Control Center, use the embedded PTY
   terminal with job control and F10 cleanup, and open the full-screen Bash
   hand-off.
+- QEMU storage safety tests (`storage-amd64`, disposable `/dev/vdb` and loop
+  devices only) verify the safety guarantees on real booted systems: invalid
+  fstab fixtures and atomic add/remove/restore/rollback with backup metadata
+  and unchanged hash on rejected proposals; mounted ext4/vfat fsck diagnostics
+  and repair refusal; root repair offline guidance; ext4 and vfat corruption
+  detection, non-modification in read-only mode and verified repair; mkfs
+  system/mounted/whole-disk guards and type/label verification; GPT/MS-DOS
+  partition create/delete with system-disk/mounted/active-swap guards; swap
+  partition/file enable/disable, signature checks, disk-full precheck and
+  cleanup after interrupted swap-file creation; LUKS wrong-key failure,
+  mounting close refusal, mapping/type verification and no key material in
+  output; missing utility reporting; loop-device disappearance; account DB
+  metadata tamper, checksum tamper, force guard, corrupt-current restore,
+  metadata restoration and rollback; LVM fixture status/activate/deactivate
+  with mapper verification.
+- QEMU GRUB recovery-entry boot selection (`recovery-entry-amd64`) verifies
+  normal boot, installed kernel/initramfs, recovery entry text, signed EFI
+  files, prerequisite-missing generator behavior, `grub-reboot` arming,
+  recovery boot through fresh UEFI NVRAM (`bash` PID 1, `init=/bin/bash`
+  cmdline, rw ext4 root, boot files), persistent marker write, and the
+  following normal systemd boot with marker verification and consumed
+  `next_entry`.
+- QEMU LVM fixture tests verify preserved PV bytes and now `astra-ctl storage
+  lvm` activation/deactivation with `/dev/mapper` checks and invalid/missing
+  target failures; LUKS/RAID and xfs/btrfs checks remain scoped as described
+  above (xfs/btrfs utility-gated, RAID diagnostics only).
 - QEMU live tests verify the machine-readable hwinfo check and MAC redaction
   inside the live system before running the full selftest.
 - QEMU portable USB tests boot with fresh NVRAM via the removable fallback
@@ -243,8 +395,24 @@ The following are exercised automatically in CI/QEMU:
 - Physical access to an installed system or its disk is not protected beyond
   account passwords (no disk encryption is configured by default). The GRUB
   recovery shell entry is intentionally passwordless on the physical console;
-  secure console access requires a bootloader password configured separately.
-  Booting the recovery entry itself is config-verified, not QEMU-boot-tested.
+  secure console access requires a bootloader/firmware password configured
+  separately. Its boot selection is QEMU-verified; Secure Boot-enforced
+  selection of the recovery entry itself is not separately run, though it uses
+  the same signed boot chain as the normal entry.
+- Storage management scope: fstab validation is structural/syntactic and
+  device-availability based, not a full per-filesystem option verifier;
+  partition resize, LVM VG/LV creation/resize, RAID array management/`mdadm`,
+  LUKS auto-unlock/header backup/keyslot management and root-on-LUKS/LVM
+  installation are not implemented. Destructive storage operations are
+  QEMU-verified only on amd64 with disposable disk/loop images; xfs/btrfs
+  checkers are utility-gated and untested, arm64 destructive fixtures are not
+  run, and physical storage/controller/NVMe/USB/LUKS/RAID behavior remains
+  unverified. Native tools can lose data on repair/format/partition changes;
+  backups are the operator's responsibility.
+- Tools that edit `/etc/passwd`/`group`/`shadow` without `/etc/.pwd.lock` can
+  race `astra-ctl user restore`; account backups are root-only files on the
+  same filesystem (not encrypted) and restoring older data requires deliberate
+  `--force` when current data is valid.
 - The live user has passwordless sudo by design; do not treat a booted live
   session as a security boundary.
 - `--password` remains available for compatibility; values supplied that way
