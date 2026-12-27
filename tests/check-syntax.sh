@@ -14,4 +14,8 @@ done < <(
 if ! sh -n packages/astra-base-files/rootfs/etc/profile.d/astra-tui.sh; then
   echo "SYNTAX ERROR: profile.d/astra-tui.sh" >&2; failed=1
 fi
+# The GRUB recovery menuentry generator is a POSIX sh script run by update-grub.
+if ! sh -n packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery; then
+  echo "SYNTAX ERROR: etc/grub.d/41_astra_recovery" >&2; failed=1
+fi
 if [ "$failed" -eq 0 ]; then echo "check-syntax: PASS"; else exit 1; fi

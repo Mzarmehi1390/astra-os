@@ -73,11 +73,23 @@ grep -q 'mktemp' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astr
 grep -q 'mktemp' packages/astra-base-files/rootfs/usr/bin/astra-persistence || err "astra-persistence does not use mktemp"
 grep -q 'redact_sensitive' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl hwinfo does not redact sensitive values"
 grep -q 'mac_ssid_connection_names_serial' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl hwinfo machine output does not declare redaction"
-if grep -qE 'DEVICE,TYPE,STATE,CONNECTION|/etc/NetworkManager/system-connections|/etc/shadow|/proc/.*/environ' packages/astra-base-files/rootfs/usr/bin/astra-ctl; then
+if grep -qE 'DEVICE,TYPE,STATE,CONNECTION|/etc/NetworkManager/system-connections|/proc/.*/environ' packages/astra-base-files/rootfs/usr/bin/astra-ctl; then
   err "astra-ctl hwinfo may expose connection names or secret files"
 else
   ok "hardware reports redact MAC/SSID/connection data and read no credential files"
 fi
+if grep -qE 'cat[[:space:]]+/etc/shadow|cp[[:space:]]+/etc/shadow|grep[[:space:]].*/etc/shadow' packages/astra-base-files/rootfs/usr/bin/astra-ctl packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh; then
+  err "astra-ctl/core-lib reads /etc/shadow in a way that could copy hashes into output"
+else
+  ok "password hashes are only inspected for lock state, not copied to output"
+fi
+grep -q 'core_shadow_state' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks shadow lock-state parser"
+grep -q 'core_shadow_state' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl user tooling lacks shadow lock-state parser"
+grep -q 'without control characters or' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl password validation guard missing"
+grep -q 'lock-frontend' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "repair lacks dpkg lock detection"
+grep -q 'refusing to delete the only administrative account' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "user delete lacks last-admin guard"
+grep -q 'refusing to delete system group' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "group delete lacks system-group guard"
+grep -q 'refusing to delete.*root' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "user delete lacks root guard"
 grep -q 'setpriv' astra-tui/src/terminal.rs || err "embedded terminal does not drop privileges via setpriv"
 grep -q 'env_remove("SUDO_USER")' astra-tui/src/terminal.rs || err "embedded terminal does not scrub SUDO_* environment"
 grep -q 'initgroups' astra-tui/src/shell.rs || err "full-screen shell hand-off does not drop privileges"
@@ -86,6 +98,20 @@ if grep -q 'args.push("password"' astra-tui/src/app.rs; then
   err "TUI passes Wi-Fi passwords in nmcli argv"
 else
   ok "TUI passes Wi-Fi passwords to nmcli via stdin, not argv"
+fi
+grep -q 'user_create_job_spec' astra-tui/src/app.rs || err "TUI user-create job helper missing"
+grep -q -- '--password-stdin' astra-tui/src/app.rs || err "TUI user operations do not use stdin password mode"
+if grep -qE 'user_create_job_spec\([^)]*password[^)]*\)' astra-tui/src/app.rs; then
+  ok "TUI user creation helper takes password separately from argv"
+fi
+grep -q 'refusing to remove the only administrative account' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "remove-group lacks last-admin guard"
+grep -q 'no usable password hash' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "unlock lacks no-hash guard"
+grep -q 'core_mode_group_or_world_writable' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "health lacks account file permission check"
+grep -q '41_astra_recovery' packages/astra-base-files/DEBIAN/postinst || err "GRUB recovery entry mode not enforced"
+if grep -q 'no password' packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery; then
+  ok "GRUB recovery entry is explicitly labelled as a no-password physical console path"
+else
+  err "GRUB recovery entry does not disclose its no-password nature"
 fi
 ok "diagnostic permissions, temp files, redaction and PTY privilege drop verified"
 

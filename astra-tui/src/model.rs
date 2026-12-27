@@ -881,6 +881,20 @@ pub fn group_exists_in_group_file(text: &str, name: &str) -> bool {
     text.lines().any(|line| line.split(':').next() == Some(name))
 }
 
+/// True when a local account belongs to a local group either as its primary
+/// GID or as a listed supplementary member.
+pub fn user_in_group_in_files(passwd_text: &str, group_text: &str, user: &str, group: &str) -> bool {
+    let passwd = parse_passwd(passwd_text);
+    let Some(account) = passwd.iter().find(|p| p.name == user) else {
+        return false;
+    };
+    let groups = parse_groups(group_text);
+    let Some(record) = groups.iter().find(|g| g.name == group) else {
+        return false;
+    };
+    record.gid == account.gid || record.members.iter().any(|m| m == user)
+}
+
 /// Validate a package name for apt-get.
 pub fn validate_package_name(name: &str) -> Result<(), String> {
     let name = name.trim();
@@ -1071,6 +1085,11 @@ mod tests {
         assert!(!account_exists_in_passwd(passwd, "nobody"));
         assert!(group_exists_in_group_file(groups, "sudo"));
         assert!(!group_exists_in_group_file(groups, "docker"));
+        assert!(user_in_group_in_files(passwd, groups, "astra", "sudo"));
+        assert!(user_in_group_in_files(passwd, groups, "astra", "astra"));
+        assert!(!user_in_group_in_files(passwd, groups, "root", "sudo"));
+        assert!(!user_in_group_in_files(passwd, groups, "missing", "sudo"));
+        assert!(!user_in_group_in_files(passwd, groups, "astra", "docker"));
     }
 
     #[test]

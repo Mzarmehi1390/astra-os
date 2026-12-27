@@ -12,6 +12,7 @@ Usage: installed-login.py <transcript-file> -- <qemu command...>
 import base64
 import os
 import sys
+import time
 
 import pexpect
 
@@ -147,6 +148,124 @@ def write_remote_file(child, path, content):
 def run_tool_tests(child):
     cache_sudo(child)
     sh(child, "astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
+    sh(child, "sudo -n test -x /etc/grub.d/41_astra_recovery")
+    sh(child, "sudo -n grep -q 'Astra OS (recovery shell - single user, no password)' /boot/grub/grub.cfg")
+
+    # Core network/storage/boot diagnostics and their failure paths.
+    sh(child, "astra-ctl network status > /tmp/astra-network-status.txt")
+    sh(child, "grep -q 'ASTRA-NETWORK-STATUS: PASS' /tmp/astra-network-status.txt")
+    if sh_rc(child, "astra-ctl network bogus >/dev/null 2>&1") != 2:
+        fail("astra-ctl network invalid subcommand did not return exit code 2")
+    if sh_rc(child, "astra-ctl network repair > /tmp/network-denied.txt 2>&1") != 1:
+        fail("astra-ctl network repair as non-root did not fail with permission error")
+    sh(child, "grep -q 'must run as root' /tmp/network-denied.txt")
+
+    sh(child, "astra-ctl storage > /tmp/astra-storage.txt")
+    sh(child, "grep -q 'Filesystem table and mount checks' /tmp/astra-storage.txt")
+    sh(child, "grep -q 'Summary: 0 failure' /tmp/astra-storage.txt")
+    if sh_rc(child, "astra-ctl storage bogus >/dev/null 2>&1") != 2:
+        fail("astra-ctl storage invalid subcommand did not return exit code 2")
+    sh(child, "sudo -n cat /etc/fstab > /tmp/astra-fstab.bak")
+    sh(
+        child,
+        "printf 'broken fstab line\\n"
+        "UUID=00000000-0000-0000-0000-000000000000 /mnt/astra-missing ext4 defaults 0 2\\n' "
+        "| sudo -n tee -a /etc/fstab >/dev/null",
+    )
+    if sh_rc(child, "astra-ctl storage > /tmp/astra-storage-bad.txt 2>&1") != 1:
+        fail("astra-ctl storage did not fail on invalid/unavailable fstab entries")
+    sh(child, "grep -q 'FAIL fstab line' /tmp/astra-storage-bad.txt")
+    sh(child, "grep -q 'FAIL fstab entry for /mnt/astra-missing' /tmp/astra-storage-bad.txt")
+    sh(child, "sudo -n cp /tmp/astra-fstab.bak /etc/fstab")
+    sh(child, "astra-ctl storage > /tmp/astra-storage-ok.txt")
+    sh(child, "grep -q 'Summary: 0 failure' /tmp/astra-storage-ok.txt")
+
+    sh(child, "astra-ctl boot-status > /tmp/astra-boot-status.txt")
+    sh(child, "grep -q 'Astra OS boot status' /tmp/astra-boot-status.txt")
+    sh(child, "grep -q 'systemd state is running' /tmp/astra-boot-status.txt")
+    sh(child, "grep -q 'Summary: 0 failure' /tmp/astra-boot-status.txt")
+    if sh_rc(child, "astra-ctl boot-status extra-arg >/dev/null 2>&1") != 2:
+        fail("astra-ctl boot-status accepted an unexpected argument")
+    sh(child, "sudo -n systemctl reset-failed astra-cycle5-fail.service 2>/dev/null || true")
+    if sh_rc(
+        child,
+        "sudo -n systemd-run --quiet --unit=astra-cycle5-fail /bin/false "
+        "> /tmp/astra-fail-unit.txt 2>&1",
+        timeout=max(step_timeout, 120),
+    ) != 0:
+        fail("could not start transient failing systemd unit")
+    sh(
+        child,
+        "_ok=0; for i in $(seq 1 40); do "
+        "if systemctl is-failed --quiet astra-cycle5-fail.service; then _ok=1; break; fi; "
+        "sleep 0.25; done; [ \"$_ok\" = 1 ]",
+    )
+    if sh_rc(child, "astra-ctl boot-status > /tmp/astra-boot-failed.txt 2>&1") != 1:
+        fail("astra-ctl boot-status did not fail while a systemd unit was failed")
+    sh(child, "grep -q 'astra-cycle5-fail.service' /tmp/astra-boot-failed.txt")
+    sh(child, "grep -q 'degraded' /tmp/astra-boot-failed.txt")
+    sh(child, "sudo -n systemctl reset-failed astra-cycle5-fail.service")
+    sh(child, "astra-ctl boot-status > /tmp/astra-boot-recovered.txt")
+    sh(child, "grep -q 'Summary: 0 failure' /tmp/astra-boot-recovered.txt")
+
+    # Local user/group lifecycle through astra-ctl user (create, password,
+    # lock/unlock, groups, guards, delete, consistency audit).
+    sh(child, "sudo -n astra-ctl user check > /tmp/astra-user-check.txt")
+    sh(child, "grep -q 'USER-CHECK: PASS' /tmp/astra-user-check.txt")
+    sh(child, "sudo -n astra-ctl user list | grep -q 'user=astra uid='")
+    if sh_rc(child, "astra-ctl user bogus >/dev/null 2>&1") != 2:
+        fail("astra-ctl user invalid subcommand did not return exit code 2")
+    if sh_rc(child, "printf 'secret1\\n' | astra-ctl user add cycle5nobody --fullname X --password-stdin > /tmp/user-denied.txt 2>&1") != 1:
+        fail("astra-ctl user add as non-root did not fail with permission error")
+    sh(child, "grep -q 'must run as root' /tmp/user-denied.txt")
+    sh(child, "sudo -n astra-ctl user create-group astra-cycle5-grp")
+    sh(child, "getent group astra-cycle5-grp >/dev/null")
+    if sh_rc(child, "sudo -n astra-ctl user create-group astra-cycle5-grp > /tmp/group-dup.txt 2>&1") != 1:
+        fail("creating a duplicate group unexpectedly succeeded")
+    if sh_rc(child, "sudo -n astra-ctl user delete-group sudo > /tmp/group-prot.txt 2>&1") != 1:
+        fail("deleting the sudo system group unexpectedly succeeded")
+    sh(child, "grep -q 'system group' /tmp/group-prot.txt")
+    sh(child, "printf 'short\\n' > /tmp/cycle5-bad.pw")
+    if sh_rc(child, "sudo -n astra-ctl user add cycle5bad --fullname 'Bad User' --password-file /tmp/cycle5-bad.pw > /tmp/user-bad.txt 2>&1") == 0:
+        fail("astra-ctl user add accepted a too-short password")
+    if sh_rc(child, "id cycle5bad >/dev/null 2>&1") == 0:
+        fail("failed user creation left an account behind")
+    sh(child, "printf 'cycle5-test-pass\\n' > /tmp/cycle5-user.pw && chmod 600 /tmp/cycle5-user.pw")
+    sh(
+        child,
+        "sudo -n astra-ctl user add cycle5user --fullname 'Cycle Five' --password-file /tmp/cycle5-user.pw",
+        timeout=max(step_timeout, 120),
+    )
+    sh(child, "id cycle5user >/dev/null && test -d /home/cycle5user")
+    sh(child, "sudo -n passwd -S cycle5user | awk '{print $2}' | grep -q '^P$'")
+    sh(child, "sudo -n astra-ctl user lock cycle5user")
+    sh(child, "sudo -n passwd -S cycle5user | awk '{print $2}' | grep -q '^L'")
+    sh(child, "sudo -n astra-ctl user unlock cycle5user")
+    sh(child, "sudo -n passwd -S cycle5user | awk '{print $2}' | grep -q '^P$'")
+    sh(child, "sudo -n astra-ctl user add-group cycle5user astra-cycle5-grp")
+    sh(child, "id -nG cycle5user | grep -qw astra-cycle5-grp")
+    if sh_rc(child, "sudo -n astra-ctl user remove-group cycle5user cycle5user > /tmp/rmgroup-primary.txt 2>&1") != 1:
+        fail("removing a user's primary group unexpectedly succeeded")
+    sh(child, "grep -q 'primary group' /tmp/rmgroup-primary.txt")
+    if sh_rc(child, "sudo -n astra-ctl user delete-group astra-cycle5-grp > /tmp/delgroup-members.txt 2>&1") != 1:
+        fail("deleting a group with members unexpectedly succeeded")
+    sh(child, "grep -q 'still has members' /tmp/delgroup-members.txt")
+    sh(child, "sudo -n astra-ctl user remove-group cycle5user astra-cycle5-grp")
+    if sh_rc(child, "id -nG cycle5user | grep -qw astra-cycle5-grp") == 0:
+        fail("user still belongs to removed group")
+    if sh_rc(child, "sudo -n astra-ctl user delete root > /tmp/user-delroot.txt 2>&1") != 1:
+        fail("deleting root unexpectedly succeeded")
+    sh(child, "grep -q 'refusing to delete root' /tmp/user-delroot.txt")
+    sh(child, "sudo -n astra-ctl user delete cycle5user")
+    if sh_rc(child, "id cycle5user >/dev/null 2>&1") == 0:
+        fail("deleted user still exists")
+    sh(child, "test ! -e /home/cycle5user")
+    sh(child, "sudo -n astra-ctl user delete-group astra-cycle5-grp")
+    sh(child, "sudo -n astra-ctl user check > /tmp/astra-user-check-after.txt")
+    sh(child, "grep -q 'USER-CHECK: PASS' /tmp/astra-user-check-after.txt")
+    if sh_rc(child, "grep -q 'cycle5user' /tmp/astra-user-check-after.txt") == 0:
+        fail("user consistency audit references deleted user")
+
     sh(child, "astra-ctl report /tmp/astra-report.txt", timeout=max(step_timeout, 180))
     sh(child, "test \"$(stat -c '%a' /tmp/astra-report.txt)\" = 600")
     sh(child, "grep -q 'Astra OS diagnostic report' /tmp/astra-report.txt")
@@ -155,6 +274,22 @@ def run_tool_tests(child):
     sh(child, "astra-ctl report | grep -q 'End of Astra OS diagnostic report'", timeout=max(step_timeout, 180))
     if sh_rc(child, "astra-ctl report /nonexistent/dir/report.txt >/dev/null 2>&1") == 0:
         fail("astra-ctl report accepted an unwritable path")
+
+    # Hold the dpkg lock briefly: repair must fail clearly instead of racing
+    # another package manager, then clean up normally once the lock is free.
+    sh(child, "sudo -n touch /var/lib/dpkg/lock-frontend")
+    sh(child, "sudo -n setsid -f flock /var/lib/dpkg/lock-frontend sleep 3 >/dev/null 2>&1 </dev/null")
+    time.sleep(0.6)
+    if sh_rc(child, "sudo -n astra-ctl repair > /tmp/repair-lock.txt 2>&1") != 1:
+        fail("astra-ctl repair did not fail while the dpkg lock was held")
+    sh(child, "grep -q 'another package manager is running' /tmp/repair-lock.txt")
+    sh(
+        child,
+        "_free=0; for i in $(seq 1 40); do "
+        "if sudo -n flock -n /var/lib/dpkg/lock-frontend true 2>/dev/null; then _free=1; break; fi; "
+        "sleep 0.25; done; [ \"$_free\" = 1 ]",
+        timeout=max(step_timeout, 120),
+    )
     if sh_rc(child, "sudo -n astra-ctl logs 50 > /tmp/astra-logs.txt 2>&1") != 0:
         fail("astra-ctl logs failed as root")
     sh(child, "test -s /tmp/astra-logs.txt")
@@ -273,7 +408,8 @@ def run_tool_tests(child):
     sh(child, "astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
     sh(child, "sudo -n rm -rf /tmp/astra-repair-pkg /tmp/astra-repair-test.deb /tmp/astra-repair-install.txt /tmp/astra-repair-retry-marker")
     sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt /tmp/astra-hwinfo.txt /tmp/astra-hwinfo-machine.txt")
-    print("installed-login: astra-ctl health/logs/report/repair, interrupted-package recovery, permissions, persistence and invalid-input checks passed", flush=True)
+    sh(child, "rm -f /tmp/astra-network-status.txt /tmp/network-denied.txt /tmp/astra-storage.txt /tmp/astra-storage-bad.txt /tmp/astra-storage-ok.txt /tmp/astra-fstab.bak /tmp/astra-boot-status.txt /tmp/astra-boot-failed.txt /tmp/astra-boot-recovered.txt /tmp/astra-fail-unit.txt /tmp/astra-user-check.txt /tmp/astra-user-check-after.txt /tmp/user-denied.txt /tmp/group-dup.txt /tmp/group-prot.txt /tmp/user-bad.txt /tmp/rmgroup-primary.txt /tmp/delgroup-members.txt /tmp/user-delroot.txt /tmp/cycle5-bad.pw /tmp/cycle5-user.pw /tmp/repair-lock.txt")
+    print("installed-login: astra-ctl health/logs/report/repair/hwinfo, boot/user/network/storage checks, interrupted-package and lock recovery, permissions, persistence and invalid-input checks passed", flush=True)
 
 
 def run_interactive_firstboot(child):

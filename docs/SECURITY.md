@@ -2,7 +2,7 @@
 
 This document records the security review of Astra OS defaults, the concrete
 hardening measures applied, the limits of what has been verified, and the
-residual risks accepted after Cycle 4. It is an engineering review, **not an
+residual risks accepted after Cycle 5. It is an engineering review, **not an
 independent penetration test or certification**.
 
 ## Trust model
@@ -30,7 +30,12 @@ independent penetration test or certification**.
   chain. See [SECURE-BOOT.md](SECURE-BOOT.md).
 - **Physical access**: direct access to an installed disk or a booted live
   session is outside the OS's protection boundary (no default disk encryption,
-  no BIOS password management).
+  no BIOS password management). The installed GRUB menu also includes a
+  single-user recovery shell entry (`init=/bin/bash`) that gives a root shell
+  on the physical console without a password; it does not weaken remote login,
+  but anyone with physical console access can already edit kernel command
+  lines unless GRUB itself is password-protected. The entry is explicitly
+  labelled "no password" in the boot menu and documented in the User Guide.
 
 ## Hardening applied
 
@@ -41,7 +46,10 @@ independent penetration test or certification**.
 | Kernel hardening | `kernel.kptr_restrict=2`, `kernel.dmesg_restrict=1`; protected hardlinks, symlinks, FIFOs and regular files | `/etc/sysctl.d/90-astra.conf` |
 | Root account | Installer locks root password login (`passwd -l root`) and verifies state `L`/`LK`; admin uses a named account with `sudo` | `astra-installer` |
 | Privilege escalation | Passwordless sudo limited to `/usr/bin/astra-tui` and `/usr/bin/astra-firstboot` for `%astra-tui`; file owned `root:root`, mode `0440`, validated with `visudo -cf` in package postinst and target verification | `astra-base-files`, installer |
-| Password handling | TUI and first-boot validation keep passwords out of argv and logs; user creation/password changes pass credentials to `chpasswd` via stdin; unattended installer supports `--password-file` (first line read; mode 0600 file recommended) and QEMU automation uses a mode-0600 temp file; TUI Wi-Fi connect passes the secret to `nmcli --ask` via stdin instead of argv | `astra-tui`, `astra-installer`, `astra-autotest` |
+| Password handling | TUI and first-boot validation keep passwords out of argv and logs; user creation/password changes and `astra-ctl user` pass credentials to `chpasswd` via stdin (`--password-stdin` or mode-0600 `--password-file`); unattended installer supports `--password-file` (first line read; mode 0600 file recommended) and QEMU automation uses a mode-0600 temp file; TUI Wi-Fi connect passes the secret to `nmcli --ask` via stdin instead of argv | `astra-ctl`, `astra-tui`, `astra-installer`, `astra-autotest` |
+| Account and group safety | `astra-ctl user` validates login/group names, full names and passwords; refuses deleting root, logged-in accounts and the only administrative account; refuses removing the only administrator from its last administrative group; refuses deleting system groups (GID <1000 or 65534), primary groups and groups that still have members; refuses unlocking accounts without a usable password hash; rolls back a newly created account if `chpasswd` fails; never prints password hashes (`core_shadow_state` returns only a lock-state token). `astra-ctl health` checks account/group/shadow consistency, missing primary groups, orphan memberships and group/world-writable passwd/group/shadow/sudoers files | `astra-ctl`, `core-lib.sh`, `astra-tui` |
+| Package repair safety | `astra-ctl repair` detects held dpkg/apt locks with `flock -n` and fails clearly instead of racing another package manager; it requires a readable dpkg status database and verifies `dpkg --audit` is empty after `dpkg --configure -a`, `apt-get -f install -y` and `apt-get check` | `astra-ctl`, `core-lib.sh` |
+| Boot/recovery behavior | Installed GRUB menu gains a generated single-user recovery shell entry only when `/etc/fstab` has a root UUID entry and a matching kernel/initramfs pair exists; `astra-ctl boot-status` reports systemd degraded/failed units, boot artifact/root-UUID/fstab checks, root mount state and current/previous-boot error journal entries. The recovery entry is covered by the signed GRUB chain on Secure Boot systems and boots the installed kernel/initramfs | `41_astra_recovery`, `astra-ctl` |
 | Installer confirmation and target validation | Whole-disk erase requires `--defaultno` whiptail confirmation plus typing the exact disk path; unattended mode requires `--unattended` and `--yes`; live-source disk rejected; mounted partitions block both wipe and free-space writes; target must be a whole disk (LV/partition rejected); immediately before formatting the installer re-validates device identity/size/live/mount state and (free mode) unchanged layout/ESP, logging `Pre-write validation OK` | `astra-installer` |
 | Boot-repair validation | `--root` must be a partition whose filesystem is an Astra OS root; an ESP referenced by installed fstab must belong to the target disk and be vfat; missing kernel/initramfs are restored only from the matching live system; ambiguous/cross-disk layouts fail safely | `astra-boot-repair` |
 | Running services | Explicit minimal package set with no X11/Wayland and no SSH server; periodic APT/man-db/dpkg timers disabled, NetworkManager-wait-online/`systemd-networkd` service,socket,wait-online/e2scrub/ModemManager masked or disabled (`astra-loopback.service` brings up loopback); journald capped (64 MiB system, 32 MiB runtime) | package list, presets, hooks |
@@ -108,6 +116,53 @@ Reviewed accepted risks from Cycle 3 and concrete changes made:
 - No formal penetration test was performed; findings are engineering review
   results with automated regression coverage where practical.
 
+## Cycle 5 security review notes
+
+- **User/group management boundary**: the CLI and TUI share `astra-ctl user`
+  for local account changes. Inputs are validated before calling `adduser`,
+  `chpasswd`, `userdel`, `usermod`, `gpasswd`, `groupadd` and `groupdel`;
+  passwords travel via stdin or a readable password file and are never placed
+  in argv/display strings (Rust unit tests assert this for the TUI job specs).
+  Deletion/removal guards prevent accidentally deleting root, the active
+  account or the only administrative account, and prevent deleting system or
+  non-empty groups. Residual: a privileged operator can still use standard
+  `usermod`/`passwd` commands directly; file locking during manual edits of
+  `/etc/passwd` remains the operator's responsibility.
+- **GRUB recovery shell**: the installed menu has a single-user
+  `init=/bin/bash` entry for recovery when the locked root password would
+  otherwise block systemd rescue mode. It requires no password on the physical
+  console. This is a deliberate physical-access recovery path, not a network
+  exposure; systems needing console security should set a GRUB password at
+  firmware/bootloader level. The generator is conservative (skips without a
+  root UUID and matching kernel/initramfs pair) and is unit-tested; booting the
+  entry itself is not automated in QEMU (the kernel/initramfs pair is the same
+  one used by the normal entry, and recovery from bootloader damage remains
+  covered by `astra-boot-repair` tests).
+- **Package lock and repair safety**: `astra-ctl repair` now checks
+  `/var/lib/dpkg/lock-frontend`, `/var/lib/dpkg/lock` and
+  `/var/lib/apt/lists/lock` before modifying package state, and verifies
+  `dpkg --audit` is clean afterward. The failure path (lock held) is exercised
+  in the installed QEMU test.
+- **Password hash privacy**: new `core-lib.sh` shadow helpers inspect only the
+  lock-state shape of the password field and return tokens such as `locked`,
+  `unlocked`, `no-password` or `locked-no-hash`; they never emit a hash.
+  `tests/security-audit.sh` guards against shell commands that could copy
+  `/etc/shadow` into output, and `tests/unit/test-core.sh` checks the parser
+  output contains no hash text.
+- **Validation/health changes**: `astra-ctl health` now also checks
+  passwd/group/shadow consistency, primary-group existence, orphan group
+  memberships, fstab syntax/device availability/mountpoint directories, root
+  mount read-only state, GRUB root UUID/kernel/initramfs references, account
+  file group/world-writability, journal persistence directory, root lock state
+  (root caller) and filesystem I/O errors (root caller). These checks are
+  read-only; warnings do not fail health, failures do.
+- **TUI**: package search no longer blocks the UI thread on `apt-cache`; it
+  runs as a background job with streamed output and populates results on
+  success. User TUI actions delegate to `astra-ctl user`; group removal
+  validates membership before confirmation; service `v` status/journal uses a
+  background job. Network `h` (DHCP restore) and `R` (NetworkManager restart)
+  require confirmation.
+
 ## Verified checks
 
 The following are exercised automatically in CI/QEMU:
@@ -128,6 +183,9 @@ The following are exercised automatically in CI/QEMU:
   release workflow ISO artifact globs.
 - `tests/unit/test-installer.sh` covers validation helpers and
   `read_password_file` behavior.
+- `tests/unit/test-core.sh` covers validation, permission-bit checks, shadow
+  lock-state parsing (without hash output), userdb/fstab/GRUB audits, real
+  flock lock detection and recovery menuentry generation.
 - `astra-selftest` checks release identity, package integrity (`dpkg --audit`),
   presence of admin/installer tools, systemd as PID 1, NetworkManager active,
   loopback networking, writable runtime storage, and absence of any display
@@ -144,7 +202,12 @@ The following are exercised automatically in CI/QEMU:
   `astra-ctl health/logs/report/repair/hwinfo` (both human and `--machine`,
   mode 0600, redaction of raw MACs, new required keys, invalid option, no SSH
   port 22 listener) including unwritable-path, missing journalctl and
-  invalid-command failures, launch the Control Center, use the embedded PTY
+  invalid-command failures, exercise `astra-ctl storage`, `network status`,
+  `boot-status` (including a transient failed unit and recovery) and the
+  `astra-ctl user` create/password/lock/unlock/group/delete lifecycle with
+  guard failures and consistency audit, confirm the GRUB recovery shell entry
+  exists, exercise the dpkg-lock failure path and interrupted-package repair,
+  launch the Control Center, use the embedded PTY
   terminal with job control and F10 cleanup, and open the full-screen Bash
   hand-off.
 - QEMU live tests verify the machine-readable hwinfo check and MAC redaction
@@ -163,9 +226,12 @@ The following are exercised automatically in CI/QEMU:
   installed enforcement, signed kernel update/reinstall, portable USB fallback
   and corrupted-fallback negative behavior; boot-repair recovery tests assert
   `chain=signed` on UEFI repairs.
-- `astra-ctl health` validates sudoers syntax as root, package database
-  consistency, root filesystem usage, kernel/initramfs presence, GRUB files,
-  APT sources and NTP status.
+- `astra-ctl health` validates sudoers syntax as root, package/dpkg database
+  consistency, user/group/shadow consistency, account/sudo file permissions,
+  fstab syntax/device availability, root mount state, kernel/initramfs/GRUB
+  references and root UUID, root filesystem usage, GRUB files, journal
+  persistence, package locks (root), root lock state (root), filesystem I/O
+  errors (root), APT sources and NTP status.
 
 ## Known limitations
 
@@ -175,7 +241,10 @@ The following are exercised automatically in CI/QEMU:
   Astra signing workflow for custom kernels/GRUB. Existing Debian dual-boot
   preservation of `/EFI/debian/grub.cfg` uses an unsigned fallback chain.
 - Physical access to an installed system or its disk is not protected beyond
-  account passwords (no disk encryption is configured by default).
+  account passwords (no disk encryption is configured by default). The GRUB
+  recovery shell entry is intentionally passwordless on the physical console;
+  secure console access requires a bootloader password configured separately.
+  Booting the recovery entry itself is config-verified, not QEMU-boot-tested.
 - The live user has passwordless sudo by design; do not treat a booted live
   session as a security boundary.
 - `--password` remains available for compatibility; values supplied that way

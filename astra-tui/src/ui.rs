@@ -907,7 +907,7 @@ fn render_settings(frame: &mut Frame, app: &App, area: Rect) {
 fn render_users_view(frame: &mut Frame, app: &App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(0), Constraint::Length(2)])
+        .constraints([Constraint::Length(1), Constraint::Min(0), Constraint::Length(3)])
         .split(area);
     let summary = format!(
         "Users and permissions   Accounts: {}   (Esc returns to settings)",
@@ -984,7 +984,8 @@ fn render_users_view(frame: &mut Frame, app: &App, area: Rect) {
         .style(Style::default().fg(Color::Gray));
     frame.render_stateful_widget(table, chunks[1], &mut state);
     let note = vec![
-        Line::from(Span::styled("n new user · p set password · g add to group · x delete user · v details", label_style())),
+        Line::from(Span::styled("n new user · p password · g add group · R remove group · l lock · u unlock", label_style())),
+        Line::from(Span::styled("G new group · X delete group · x delete user · v details · Esc back", label_style())),
         Line::from(Span::styled("Privileges change only through explicit group membership (sudo / astra-tui).", dim_style())),
     ];
     frame.render_widget(Paragraph::new(note).wrap(Wrap { trim: true }), chunks[2]);
@@ -1060,18 +1061,18 @@ fn footer_hints(app: &App) -> String {
                 "↑↓ Select · / Filter · s Search · i Install · x Remove · v Details · u Update · U Upgrade · F1 Help · q Quit".to_string()
             }
         }
-        Module::Network => "↑↓ Select · c Connect · d Disconnect · s Scan · w Radio · i Info/DNS · g Ping gateway · a Static IPv4 · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Network => "↑↓ Select · c Connect · d Disconnect · s Scan · w Radio · i Info/DNS · g Ping · a Static IPv4 · h DHCP · R Repair · r Refresh · F1 Help · q Quit".to_string(),
         Module::Services => {
             if app.service_view == ServiceView::Processes {
                 "↑↓ Select · k Terminate · K Force kill · p Services view · r Refresh · F1 Help · q Quit".to_string()
             } else {
-                "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · p Processes · r Refresh · F1 Help · q Quit".to_string()
+                "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · v Status · p Processes · r Refresh · F1 Help · q Quit".to_string()
             }
         }
         Module::Storage => "↑↓ Select · m Mount · u Unmount · v Details · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
         Module::Settings => {
             if app.settings_view == SettingsView::Users {
-                "↑↓ Select · n New user · p Password · g Add group · x Delete · v Details · Esc Back · r Refresh · F1 Help · q Quit".to_string()
+                "↑↓ Select · n New · p Password · g Add group · R Remove group · l Lock · u Unlock · G New group · X Del group · x Delete · v Details · Esc Back".to_string()
             } else {
                 "↑↓ Select · Enter Edit · h Host · t Timezone · n NTP · k Keymap · l Locale · u Users · r Refresh · F1 Help · q Quit".to_string()
             }
@@ -1287,12 +1288,14 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from("             i install · x remove · u update lists · U upgrade"));
     lines.push(Line::from(" Network     c connect · d disconnect · s scan · w Wi-Fi radio"));
     lines.push(Line::from("             i diagnostics/DNS · g ping gateway · a static IPv4"));
+    lines.push(Line::from("             h restore DHCP · R repair NetworkManager (restart)"));
     lines.push(Line::from(" Services    s start · x stop · t restart · e enable · d disable"));
-    lines.push(Line::from("             / filter · p switch to running processes"));
+    lines.push(Line::from("             v status/journal · / filter · p switch to processes"));
     lines.push(Line::from(" Processes   k terminate · K force kill · p back to services"));
     lines.push(Line::from(" Storage     m mount · u unmount (confirm) · v details"));
     lines.push(Line::from(" Settings    Enter edit · h host · t zone · n NTP · k keymap · l locale"));
-    lines.push(Line::from("             u users: n new · p password · g groups · x delete · v info"));
+    lines.push(Line::from("             u users: n new · p password · g add group · R remove group"));
+    lines.push(Line::from("             l lock · u unlock · G new group · X delete group · x delete · v info"));
     lines.push(Line::from(" Maintenance Enter run selected action"));
     lines.push(Line::from(" Shell       Enter opens embedded PTY Bash; F10 closes; exit returns"));
     lines.push(Line::from("             h hands the real console to a full-screen Bash shell"));
@@ -1301,8 +1304,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from(" Wi-Fi passwords go to nmcli --ask via stdin, not argv/logs."));
     lines.push(Line::from(" Jobs stream real command output; press Enter on the result to refresh."));
     lines.push(Line::from(" Every control runs a real tool: apt-get, dpkg, systemctl, nmcli, kill,"));
-    lines.push(Line::from(" mount/umount, useradd/adduser, usermod, userdel, chpasswd, journalctl,"));
-    lines.push(Line::from(" fstrim, localectl, timedatectl, hostnamectl. Esc or F1 closes this help."));
+    lines.push(Line::from(" mount/umount, astra-ctl user/network/storage, journalctl, fstrim,"));
+    lines.push(Line::from(" localectl, timedatectl, hostnamectl. Esc or F1 closes this help."));
     let total = lines.len();
     let max_scroll = total.saturating_sub(chunks[0].height as usize);
     let effective = scroll.min(max_scroll) as u16;

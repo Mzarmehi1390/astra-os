@@ -26,11 +26,11 @@ and from normal getty logins on `tty2` and above.
 | Networking | `network-manager`, `wpasupplicant`, `iproute2` (Wi-Fi controls via `nmcli` with passwords via stdin; duplicate `systemd-networkd` disabled; `astra-loopback.service` sets up loopback; firmware packages cover Intel/Atheros/Broadcom/Realtek/free and MediaTek Wi-Fi) |
 | Live boot | `live-boot`, `live-config`; 5-second boot menu; persistence volume support |
 | Storage | `parted`, `gdisk`, `e2fsprogs`, `dosfstools`, `mtools`, `rsync`, `lsblk`; detects and preserves existing LVM PV/LUKS/RAID partitions without activating them |
-| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); signed Debian shim + signed GRUB Secure Boot chain in the live ISO and on installed/portable systems for amd64 and arm64 (QEMU-verified); removable fallback loader; existing-OS fallback preserved in free-space installs; `astra-boot-repair` recovery tool for UEFI and BIOS (including missing kernel/initramfs restoration) |
+| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); signed Debian shim + signed GRUB Secure Boot chain in the live ISO and on installed/portable systems for amd64 and arm64 (QEMU-verified); removable fallback loader; existing-OS fallback preserved in free-space installs; `astra-boot-repair` recovery tool for UEFI and BIOS (including missing kernel/initramfs restoration); installed GRUB menu includes a single-user recovery shell entry (`init=/bin/bash`, physical console, no password) |
 | Control Center | Rust + Ratatui + Crossterm (`astra-tui`), with an embedded PTY-backed Bash terminal (`portable-pty` + `vt100`) and full-screen Bash hand-off |
 | Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, whole-disk/LV safeguards, pre-write device/layout revalidation, dual-boot detection, LVM/LUKS preservation notes, portable USB installation, `--password-file` unattended credentials, and post-install verification |
-| Management CLI | `astra-ctl` (including redacted human and `--machine` `hwinfo` hardware reports), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench` (standardized multi-sample metrics with explicit boot-time status), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
-| First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks, diagnostic reports, package/boot repair, BIOS+UEFI recovery evidence, persistent logs and recovery guidance |
+| Management CLI | `astra-ctl` (including redacted human and `--machine` `hwinfo` hardware reports, `boot-status`, `storage`, `network status|repair`, local `user` management/audit and package repair with lock detection), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench` (standardized multi-sample metrics with explicit boot-time status), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
+| First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks and user/fstab/boot consistency audits, diagnostic reports, package/boot repair, installed GRUB single-user recovery shell entry, BIOS+UEFI recovery evidence, persistent logs and recovery guidance |
 | Packaging | Native `.deb` packages: `astra-base-files`, `astra-tui`, `astra-installer` |
 | Automation | GitHub Actions: unit tests, security audit, ShellCheck, amd64/arm64 ISO builds with `uefi_secure_boot=enabled` metadata, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM/Secure-Boot (amd64+arm64)/benchmark tests, and BIOS+UEFI bootloader recovery |
 
@@ -108,6 +108,7 @@ bash tests/check-syntax.sh
 bash tests/config-validate.sh
 bash tests/security-audit.sh
 bash tests/unit/test-installer.sh
+bash tests/unit/test-core.sh
 ```
 
 ## Status and verification

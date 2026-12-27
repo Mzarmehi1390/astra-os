@@ -14,8 +14,8 @@ branding/defaults, installer orchestration and test tooling).
 | Boot and firmware | `lb config --bootloaders`, packages, installer `grub-install` | BIOS/UEFI ISO boot; installed GRUB for `i386-pc`, `x86_64-efi` or `arm64-efi` |
 | Package configuration | `live-build/config/package-lists`, `live-build/packages/<arch>.list`, preseed | Explicit, minimal package set; no X11/Wayland; noninteractive build; stock Debian kernel/firmware packages (including `firmware-mediatek` for MediaTek Wi-Fi) and signed shim/GRUB packages on both architectures |
 | Astra packages | `packages/astra-*` | Real `.deb` packages built by `scripts/build-packages.sh` |
-| System utilities | `astra-base-files/rootfs/usr/bin` | `astra-ctl` (info/health/logs/report/hwinfo/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
-| System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, HTTPS APT sources, systemd presets, journald/sysctl/GRUB defaults, sudoers policy |
+| System utilities | `astra-base-files/rootfs/usr/bin` and `usr/lib/astra` | `astra-ctl` (info/health/boot-status/logs/report/hwinfo/storage/network/user/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test`, `astra-boot-repair`; shared pure audit helpers in `usr/lib/astra/core-lib.sh` |
+| System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, HTTPS APT sources, systemd presets, journald/sysctl/GRUB defaults, GRUB single-user recovery entry, sudoers policy |
 | Control Center | `astra-tui/` (Rust) | Text UI, system data collection, background jobs with stdin support, embedded PTY terminal, full-screen shell hand-off |
 | Installer | `packages/astra-installer` | Text UI and orchestration of parted/mkfs/rsync/chroot/grub with space validation, recovery logging and verification |
 | Build infrastructure | `scripts/`, `.github/workflows/` | Reproducible ISO/package builds, CI, QEMU verification, dual-boot fixture builder and benchmarks |
@@ -112,18 +112,23 @@ it uses only 16 ANSI colours for Linux virtual-console compatibility.
 
 - `model.rs` — data types and pure parsers for `os-release`, `/proc/stat`,
   `/proc/meminfo`, `df`, `dpkg-query`, `apt-cache search`, `nmcli`,
-  `systemctl`, `lsblk`, `ps`, `/etc/passwd` and `/etc/group`, `localectl`,
+  `systemctl`, `lsblk`, `ps`, `/etc/passwd` and `/etc/group` (including
+  primary/supplementary membership checks), `localectl`,
   `ip route`/`resolv.conf`, IPv4/CIDR validation and account/password
   validation; all covered by unit tests.
 - `system.rs` — read-only collectors reading real files/`/proc`/`/sys` or
   invoking real tools. Dynamic overview refresh only reads `/proc`.
 - `jobs.rs` — launches commands in a worker thread, streams stdout/stderr
-  lines over an `mpsc` channel, optionally feeds stdin (used for `chpasswd`),
-  and reports the exit status. Privileged jobs are prefixed with `sudo -n --`
-  when not already root.
+  lines over an `mpsc` channel, optionally feeds stdin (used for user
+  password operations and Wi-Fi), and reports the exit status. Privileged jobs
+  are prefixed with `sudo -n --` when not already root. Package search now runs
+  as a background job and populates the search view on success rather than
+  blocking the UI thread.
 - `app.rs` — state machine: 9 modules, sub-views for package search, running
   processes and user accounts, modal input/confirm/message/help/job/terminal
-  modes, validation, keybindings and action dispatch.
+  modes, validation, keybindings and action dispatch. User/group mutations go
+  through `astra-ctl user` with passwords on stdin; last-administrator and
+  root/current-login deletion guards are enforced in both layers.
 - `ui.rs` — rendering with a responsive layout (minimum 64×20; sidebar width
   24 at ≥100 columns, 22 at ≥80, 18 below; shared `main_content_size()` used
   by both rendering and PTY sizing), scrollable tables, dialogs,
@@ -146,16 +151,20 @@ it uses only 16 ANSI colours for Linux virtual-console compatibility.
 
 No simulated data or placeholder controls exist: unavailable commands are
 shown as errors; background jobs show real streaming output and exit status.
-System management covers packages (installed filter, repository search,
-install/remove/update/upgrade, policy/metadata details), networking (device
-and Wi-Fi status, connect/disconnect/scan/radio, interface/route/DNS
-diagnostics, gateway ping, static IPv4), services and processes (systemd
-start/stop/restart/enable/disable plus real `ps` listing and guarded
+System management covers packages (installed filter, non-blocking repository
+search, install/remove/update/upgrade, policy/metadata details), networking
+(device and Wi-Fi status, connect/disconnect/scan/radio, interface/route/DNS
+diagnostics, gateway ping, static IPv4, DHCP restore, NetworkManager repair),
+services and processes (systemd start/stop/restart/enable/disable, status and
+journal details via background job, real `ps` listing and guarded
 SIGTERM/SIGKILL), storage (mount/unmount/details with system-mount
 protection), settings (hostname, timezone, NTP, keyboard, locale), users and
-permissions (list, create, password, group membership, delete, id/stat
-details), maintenance (update, upgrade, clean, autoremove, package repair,
-log view, health check, diagnostic report, journal vacuum, fstrim, power).
+permissions (list, create, password, lock/unlock, add/remove group,
+create/delete group, delete with last-admin guard, id/stat/passwd details),
+maintenance (update, upgrade, clean, autoremove, package repair, boot/failure
+diagnostics, storage check, log view, health check, diagnostic report, journal
+vacuum, fstrim, power), and the embedded Bash terminal plus full-screen
+hand-off.
 
 ### Integrated terminal decision
 
@@ -212,9 +221,11 @@ filesystems, partitioning, bootloading or copying itself:
   (`passwd -l root`), bind-mounted `/dev /proc /run` and
   recursively bound `/sys` (so efivarfs is visible and `grub-install` can add
   an NVRAM boot entry), `update-initramfs`, `grub-install`, `update-grub`
-  (with `os-prober`), a UEFI fallback loader at `/EFI/BOOT/BOOTX64.EFI`
-  (amd64) or `BOOTAA64.EFI` (arm64) for whole-disk installs or when no
-  existing fallback exists, and the `/etc/astra/first-boot` marker.
+  (with `os-prober`, which also emits the packaged GRUB
+  `41_astra_recovery` single-user recovery entry), a UEFI fallback loader at
+  `/EFI/BOOT/BOOTX64.EFI` (amd64) or `BOOTAA64.EFI` (arm64) for whole-disk
+  installs or when no existing fallback exists, and the
+  `/etc/astra/first-boot` marker.
 - Secure Boot chain (amd64 and arm64): when signed packages are present and
   no other OS's `/EFI/debian/grub.cfg` exists, the installer installs Debian's
   Microsoft-signed shim and Debian-signed GRUB under `EFI/astra` and
@@ -294,11 +305,19 @@ publication.
   health without prompts and clears the marker; `--check` supports the narrow
   sudoers probe. Only `%astra-tui` members may run it as root through the
   explicit sudoers rule.
+- `41_astra_recovery` (installed under `/etc/grub.d`) adds the GRUB
+  single-user recovery shell entry when a valid root UUID in `/etc/fstab` and
+  a matching kernel/initramfs pair exist; it skips silently otherwise so
+  `update-grub` never fails because of the optional entry. Its mode is set by
+  the `astra-base-files` postinst and it has a POSIX-sh syntax check and unit
+  test coverage.
 - `astra-persistence status|verify|create` inspects persistence-labelled
   devices/mounts, verifies the live `/ union` configuration and can format an
   unmounted device as ext4 label `persistence` with `persistence.conf`.
-- `astra-ctl` provides `info`, `health`, `logs`, `report`, `hwinfo`, `repair`,
-  `mode`, `version`, `selftest` and `bench`; `astra-ctl hwinfo [--machine] [file]`
+- `astra-ctl` provides `info`, `health`, `boot-status`, `logs`, `report`,
+  `hwinfo`, `storage`, `network status|repair`, `user list|check|add|delete|passwd|lock|unlock|add-group|remove-group|create-group|delete-group`,
+  `repair`, `mode`, `version`, `selftest` and `bench`; `astra-ctl hwinfo
+  [--machine] [file]`
   collects firmware/SecureBoot/EFI-variable state, bootloader identification,
   CPU flags/virtualization, memory, DMI (no serials), PCI, USB, storage
   transport/partition table/filesystem/optional health, network interfaces
@@ -312,16 +331,34 @@ publication.
   (`boot_time_status=complete|incomplete|unavailable`; `boot_time_ms` numeric
   or `unavailable`), process/service counts, package/storage footprint, active
   memory during a headless TUI render, TUI startup/headless render time and
-  embedded PTY terminal startup/round-trip time. `astra-network-test` verifies
-  the NetworkManager DHCP/DNS/route/static/restore/restart path and absence of
+  embedded PTY terminal startup/round-trip time. `core-lib.sh` holds pure
+  audit/validation helpers shared with unit tests: account/group/shadow
+  consistency, fstab syntax, GRUB reference checks, file-write permission bits,
+  lock-file detection, name/password validation and shadow lock-state parsing
+  (without printing hashes). `astra-ctl health` and `boot-status` combine
+  those checks with real system state; `astra-ctl repair` refuses to race a
+  held dpkg/apt lock and verifies `dpkg --audit` is clean afterwards.
+  `astra-ctl user` is the shared validated implementation used by both the CLI
+  and the Control Center, and `astra-ctl network repair` restarts
+  NetworkManager with an active-state wait; `astra-ctl storage` reports block
+  devices and validates fstab/device availability and root mount state.
+  `astra-network-test` verifies
+  the NetworkManager DHCP/DNS/route/static/restore/restart path (including
+  `astra-ctl network status` and `network repair`) and absence of
   duplicate networkd units. `astra-boot-repair` restores GRUB
   configuration/loaders using the installed system's own tools and validates
   target/ESP ownership before writing.
 - Installed-system validation in `installed-login.py` drives the serial
   console through selftest, first boot (unattended and interactive whiptail),
-  `astra-ctl` end-to-end commands with error/permission/invalid-input cases,
-  `astra-persistence`, `astra-bench`, the embedded terminal and the Bash
-  hand-off.
+  `astra-ctl` end-to-end commands with error/permission/invalid-input cases
+  (including `boot-status` clean and transient failed-unit recovery, `storage`
+  clean/invalid-fstab failure and restore, `network status`/repair, `user`
+  create/password/lock/unlock/group/delete/guards/consistency audit and
+  dpkg-lock repair failure), `astra-persistence`, `astra-bench`, the embedded
+  terminal and the Bash hand-off, and asserts the GRUB recovery shell entry.
+  The interactive TUI's new user/group/network actions use the same `astra-ctl`
+  implementations and are covered by Rust unit tests and rendering tests;
+  their interactive keystroke flows are not separately serial-automated.
 
 ## Architecture support policy
 

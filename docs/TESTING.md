@@ -23,16 +23,17 @@ in OVMF/AAVMF; they do not prove physical hardware compatibility.
 
 | Suite | Command / CI | What it validates |
 |---|---|---|
-| Rust unit tests | `cargo test --manifest-path astra-tui/Cargo.toml` | Parsers, job streaming/stdin, TUI state/views, render of all modules/dialogs at 60×15/64×20/80×24/100×32/120×40, embedded PTY Bash integration, foreground-job close/reap, terminal benchmark, **Wi-Fi password stdin job (not argv/display)** |
-| Syntax | `bash tests/check-syntax.sh` | `bash -n` for scripts/hooks/Astra tools and `sh -n` for profile |
-| Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package policy (no X11/Wayland, `firmware-mediatek`, signed shim/GRUB lists), boot cmdline, `--uefi-secure-boot enable` + build assertion + `uefi_secure_boot=enabled`, installer pre-write/whole-disk/`--password-file`, hwinfo machine/redaction markers, boot-repair validation/kernel restore, autotest actions, benchmark status, HTTPS/peer verification/sysctls |
-| Security audit | `bash tests/security-audit.sh` | Command-specific NOPASSWD sudoers, root lock, HTTPS/APT signature + Verify-Peer/Host, hardening sysctls, no SSH/graphical stack, networkd disabled, diagnostic redaction/no credential files, mode 0600, PTY privilege drop/SUDO scrub, Wi-Fi stdin, installer password-file/pre-write/whole-disk, boot-repair ownership, no SSH listener, benchmark/recovery regression checks, no world-writable rootfs, release globs |
+| Rust unit tests | `cargo test --manifest-path astra-tui/Cargo.toml` | Parsers, job streaming/stdin, TUI state/views, render of all modules/dialogs at 60×15/64×20/80×24/100×32/120×40, embedded PTY Bash integration, unexpected child exit detection/output drain, foreground-job close/reap, terminal benchmark, **Wi-Fi and user password stdin job (not argv/display)**, non-blocking package-search job completion, group/user input validation, admin/lock/unlock/DHCP/repair flows |
+| Syntax | `bash tests/check-syntax.sh` | `bash -n` for scripts/hooks/Astra tools, `sh -n` for profile and GRUB recovery generator |
+| Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package policy (no X11/Wayland, `firmware-mediatek`, signed shim/GRUB lists), boot cmdline, `--uefi-secure-boot enable` + build assertion + `uefi_secure_boot=enabled`, installer pre-write/whole-disk/`--password-file`, hwinfo machine/redaction markers, boot-repair validation/kernel restore, autotest actions, benchmark status, HTTPS/peer verification/sysctls, Cycle 5 core-lib/audit/network/storage/user/boot-status/GRUB-recovery markers and QEMU test assertions |
+| Security audit | `bash tests/security-audit.sh` | Command-specific NOPASSWD sudoers, root lock, HTTPS/APT signature + Verify-Peer/Host, hardening sysctls, no SSH/graphical stack, networkd disabled, diagnostic redaction/no credential files/no shadow-hash copying, mode 0600, PTY privilege drop/SUDO scrub, Wi-Fi/user password stdin, installer password-file/pre-write/whole-disk, boot-repair ownership, no SSH listener, benchmark/recovery regression checks, last-admin/system-group/unlock/no-hash/lock guards, GRUB recovery no-password disclosure, no world-writable rootfs, release globs |
 | Installer helper unit tests | `bash tests/unit/test-installer.sh` | Username/hostname/password/fullname validation, `read_password_file` (first line, CR, empty/unreadable, special chars), partition paths, parted free-region/table parsing, required-space computation |
+| Core helper unit tests | `bash tests/unit/test-core.sh` | Name/group/fullname/password validation, writable permission bits, shadow lock-state parsing (no hash output), passwd/group/shadow consistency audit (duplicate names/UID 0/missing primary group/orphan members/shadow mismatch), fstab syntax audit, GRUB reference audit, real flock lock detection, GRUB recovery entry generation/skip cases |
 | ShellCheck | `shellcheck -x …` (CI) | Shell errors in scripts, tests, hooks and Astra utilities |
 | QEMU live boot | `tests/qemu/live-boot.sh` (CI amd64 BIOS/UEFI, arm64 UEFI) | Real ISO boots; live `astra-ctl hwinfo --machine` mode-0600/format/redaction check passes; `astra-selftest` passes |
 | QEMU persistence | `tests/qemu/persistence.sh` (CI) | `astra-persistence create`, marker write, power cycle, `verify` and identical token |
-| QEMU network | `tests/qemu/network.sh` + installed checks (CI) | No active `systemd-networkd`, loopback, DHCP/DNS/default route, static IPv4 via `nmcli`, DHCP restore, NetworkManager restart recovery on amd64 `e1000`; installed checks verify DHCP/DNS/route and inactive networkd |
-| QEMU install | `tests/qemu/install.sh` (CI amd64 BIOS/UEFI wipe/free, arm64 UEFI wipe/free) | Unattended install with `--password-file`, `Pre-write validation OK`, installed boot/login/selftest, unattended + serial interactive first-boot, `astra-ctl` health/logs/report/repair/hwinfo (human + `--machine`, redaction, no SSH port 22), `astra-bench` complete boot status, embedded PTY terminal/job control/F10 cleanup, Bash hand-off |
+| QEMU network | `tests/qemu/network.sh` + installed checks (CI) | No active `systemd-networkd`, loopback, DHCP/DNS/default route, static IPv4 via `nmcli`, DHCP restore, NetworkManager restart recovery through `astra-ctl network repair`, `astra-ctl network status` and invalid-subcommand failure on amd64 `e1000`; installed checks verify DHCP/DNS/route, inactive networkd, `network status` PASS and non-root repair denial |
+| QEMU install | `tests/qemu/install.sh` (CI amd64 BIOS/UEFI wipe/free, arm64 UEFI wipe/free) | Unattended install with `--password-file`, `Pre-write validation OK`, installed boot/login/selftest, unattended + serial interactive first-boot, `astra-ctl` health/logs/report/repair/hwinfo/storage/network/user (`USER-CHECK`, user/group create/lock/unlock/delete/guards), boot-status clean and transient failed-unit failure/recovery, invalid-fstab storage failure/restore, dpkg-lock repair failure/retry, GRUB recovery entry presence, no SSH port 22, `astra-bench` complete boot status, embedded PTY terminal/job control/F10 cleanup, Bash hand-off |
 | QEMU portable USB | `tests/qemu/portable.sh` (CI amd64+arm64; `SECUREBOOT=1` amd64+arm64) | USB install with host disk attached (SHA-256 unchanged), fresh-NVRAM fallback boot, staged package/user/group/config/token persistence on a second host layout, pre-write validation, signed chain under Secure Boot |
 | QEMU dual-boot (existing Debian) | `tests/qemu/dualboot.sh` (CI amd64 UEFI) | Real Debian OS disk fixture; free-space install preserves partitions/EFI files/fallback loader, GRUB detects Debian, installed Astra passes full validation, existing Debian still boots via preserved fallback loader |
 | QEMU Windows-like dual-boot | `tests/qemu/windows-dualboot.sh` (CI amd64 UEFI) | Windows-like GPT fixture (`EFI/Microsoft/Boot` placeholders, MSR, simulated Windows volume, BitLocker-style raw partition); all partitions/ESP files/fallback/raw bytes preserved; installed Astra passes full validation. Placeholder fixture only; not real Windows/BitLocker boot/decryption |
@@ -80,23 +81,29 @@ in OVMF/AAVMF; they do not prove physical hardware compatibility.
 
 ## Current status
 
-_Status is updated only from verified CI runs. Cycle 4 validation run
-`52029590147` for product-code commit `1aaac4f` passed all 16 validation jobs
-(unit/static, amd64/arm64 ISO builds, amd64 live/install/portable/dual-boot/
-Windows-like/LVM/Secure-Boot/UEFI-recovery/BIOS-recovery, arm64
-live+installed/portable/Secure-Boot, release-integrity) and skipped only the
-tag-triggered `release` job, as expected (no tag/release created). The
-documentation and test-assertion follow-up commit is validated by the same CI
-workflow in repository history. Physical hardware remains unverified._
+_Cycle 5 adds core-system auditing/management helpers (`core-lib.sh`,
+`astra-ctl boot-status/storage/network/user`), the GRUB single-user recovery
+entry, non-blocking TUI package search, expanded TUI user/group/lock and
+network recovery actions, package-lock-safe repair, new unit/QEMU failure-path
+tests, and the accompanying documentation. The Cycle 5 implementation commit's
+CI run is the validation record for these additions (unit/static, both
+architecture ISO builds, live/install/portable/dual-boot/Windows-like/LVM/
+Secure-Boot/UEFI+BIOS-recovery/arm64 QEMU jobs, release-integrity; the
+tag-only release job remains skipped without a release/tag). Cycle 4 validation
+run `52029590147` for product-code commit `1aaac4f` passed all 16 validation
+jobs and skipped only the tag-triggered `release` job, as expected (no
+tag/release created). The documentation and test-assertion follow-up commit
+is validated by the same CI workflow in repository history. Physical hardware
+remains unverified._
 
 | Area | amd64 | arm64 |
 |---|---|---|
-| Unit tests / static validation / security audit / ShellCheck | Passed in Cycle 4 unit job (including new Wi-Fi stdin Rust test and `read_password_file` unit tests) | n/a (shared) |
+| Unit tests / static validation / security audit / ShellCheck | Passed in Cycle 4 unit job; Cycle 5 unit job adds core-lib audit/lock/GRUB-recovery tests and new Rust TUI/terminal tests | n/a (shared) |
 | Packages + ISO built with signed Secure Boot chain | Built with `uefi_secure_boot=enabled`; live-build reported Secure Boot support enabled | Built with `uefi_secure_boot=enabled`; live-build reported Secure Boot support enabled |
 | Live boot/selftest + live hwinfo machine/redaction | QEMU-verified BIOS + UEFI; live hwinfo check passed | QEMU-verified UEFI; live hwinfo check passed |
 | Persistence across power cycle | QEMU-verified BIOS | QEMU-verified UEFI |
-| NetworkManager/networkd | QEMU-verified live + installed on `e1000` | Not exercised in QEMU (`-nic none`) |
-| Whole-disk/free-space install + installed validation | QEMU-verified BIOS + UEFI wipe/free; pre-write validation, password-file, hwinfo machine/redaction, boot-time status, terminal/shell checks | QEMU-verified UEFI wipe/free; same installed validation |
+| NetworkManager/networkd | QEMU-verified live + installed on `e1000`; Cycle 5 exercises `astra-ctl network status/repair` and invalid-subcommand failure | Not exercised in QEMU (`-nic none`); installed check covers `astra-ctl network status` with NetworkManager active |
+| Whole-disk/free-space install + installed validation | QEMU-verified in Cycle 4; Cycle 5 adds boot-status failed-unit failure/recovery, user/group lifecycle CLI, fstab storage failure/restore, dpkg lock repair failure and GRUB recovery entry assertions across installed runs | QEMU-verified UEFI wipe/free; same installed validation from Cycle 5 (no network test on arm64) |
 | Portable USB | QEMU-verified install/fallback/persistence; host SHA-256 unchanged; Secure Boot variant | QEMU-verified install/fallback/persistence; Secure Boot variant under AAVMF |
 | Existing Debian dual-boot | QEMU-verified real Debian fixture | Not covered |
 | Windows-like fixture | QEMU-verified preservation (not real Windows/BitLocker) | Not covered |
@@ -136,4 +143,14 @@ workflow in repository history. Physical hardware remains unverified._
   disabled under live-tools; the live initramfs is copied to the target and
   installed systems booted successfully in every tested QEMU installation.
 - The release publishing job is defined but has not yet run (no `v*` tag has
-  been pushed). No tag or GitHub release was created in Cycles 1–4.
+  been pushed). No tag or GitHub release was created in Cycles 1–5.
+- The GRUB single-user recovery shell entry is generated by `update-grub` and
+  its presence/executable generator are asserted in installed QEMU tests and
+  unit tests; the recovery entry itself is not selected interactively in QEMU
+  (it uses the same signed kernel/initramfs as the normal entry). Secure Boot
+  still validates the signed GRUB/kernel chain when it is selected.
+- Cycle 5 `astra-ctl user` and TUI user/network actions are unit-tested and the
+  CLI lifecycle/failure paths are exercised in installed QEMU; the new TUI
+  keys are compiled/rendered/unit-tested and delegate to the same tested CLI
+  helpers, but their interactive keystroke flows are not separately
+  serial-automated beyond the existing TUI terminal/hand-off test.

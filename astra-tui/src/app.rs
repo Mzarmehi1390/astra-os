@@ -117,6 +117,9 @@ pub enum InputPurpose {
     UserCreatePassword { username: String, fullname: String },
     UserPassword { username: String },
     UserAddGroup { username: String },
+    UserRemoveGroup { username: String },
+    GroupCreateName,
+    GroupDeleteName,
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +210,13 @@ pub enum ConfirmAction {
     UserDelete { username: String },
     UserPassword { username: String, password: String },
     UserAddGroup { username: String, group: String },
+    UserRemoveGroup { username: String, group: String },
+    UserLock { username: String },
+    UserUnlock { username: String },
+    GroupCreate { group: String },
+    GroupDelete { group: String },
+    NetworkDhcp { connection: String },
+    NetworkRepair,
     RepairPackages,
 }
 
@@ -226,6 +236,12 @@ pub struct MessageState {
     pub ok: bool,
 }
 
+#[derive(Clone, Debug)]
+pub enum JobSuccess {
+    None,
+    PackageSearch { term: String },
+}
+
 #[derive(Debug)]
 pub struct JobState {
     pub title: String,
@@ -233,6 +249,7 @@ pub struct JobState {
     pub lines: VecDeque<String>,
     pub rx: Receiver<JobEvent>,
     pub started: Instant,
+    pub success_action: JobSuccess,
 }
 
 #[derive(Debug)]
@@ -349,6 +366,64 @@ fn wifi_connect_job_spec(ssid: &str, password: Option<&str>) -> JobSpec {
         privileged: true,
         stdin: password.map(|value| format!("{value}\n")),
     }
+}
+
+fn start_package_search_job(term: &str) -> JobSpec {
+    JobSpec::new(
+        "Search packages",
+        format!("apt-cache search --names-only \"{term}\""),
+        "apt-cache",
+        &["search", "--names-only", term],
+        false,
+    )
+}
+
+pub fn package_search_results(lines: &[String]) -> (Vec<PackageRow>, usize) {
+    let text = lines.join("\n");
+    let mut results = parse_apt_search(&text);
+    let total = results.len();
+    if results.len() > 500 {
+        results.truncate(500);
+    }
+    (results, total)
+}
+
+fn user_create_job_spec(username: &str, fullname: &str, password: &str) -> JobSpec {
+    JobSpec::new(
+        format!("Create user {username}"),
+        format!(
+            "astra-ctl user add {username} --fullname \"{fullname}\" --password-stdin (password via stdin)"
+        ),
+        "astra-ctl",
+        &["user", "add", username, "--fullname", fullname, "--password-stdin"],
+        true,
+    )
+    .with_stdin(format!("{password}\n"))
+}
+
+fn user_password_job_spec(username: &str, password: &str) -> JobSpec {
+    JobSpec::new(
+        format!("Set password for {username}"),
+        "astra-ctl user passwd (password supplied via stdin)",
+        "astra-ctl",
+        &["user", "passwd", username, "--password-stdin"],
+        true,
+    )
+    .with_stdin(format!("{password}\n"))
+}
+
+fn dhcp_restore_job_spec(connection: &str) -> JobSpec {
+    let script = "set -e; nmcli connection modify \"$1\" ipv4.method auto ipv4.addresses \"\" ipv4.gateway \"\" ipv4.dns \"\"; nmcli connection up \"$1\"";
+    let args = ["-c", script, "_", connection];
+    JobSpec::new(
+        format!("Use automatic DHCP on {connection}"),
+        format!(
+            "nmcli connection modify \"{connection}\" ipv4.method auto ipv4.addresses \"\" ipv4.gateway \"\" ipv4.dns \"\" && nmcli connection up \"{connection}\""
+        ),
+        "sh",
+        &args,
+        true,
+    )
 }
 
 fn move_index(current: usize, delta: isize, len: usize) -> usize {
@@ -633,6 +708,10 @@ impl App {
     // ---------------------------------------------------------------- jobs
 
     fn start_job(&mut self, spec: JobSpec) {
+        self.start_job_with(spec, JobSuccess::None);
+    }
+
+    fn start_job_with(&mut self, spec: JobSpec, success_action: JobSuccess) {
         let title = spec.title.clone();
         let display = spec.display.clone();
         match spawn_job(spec) {
@@ -643,6 +722,7 @@ impl App {
                     lines: VecDeque::new(),
                     rx,
                     started: Instant::now(),
+                    success_action,
                 });
                 self.mode = Mode::Job;
                 self.clear_status();
@@ -698,32 +778,18 @@ impl App {
     }
 
     fn start_chpasswd_job(&mut self, username: &str, password: &str) {
-        let spec = JobSpec::new(
-            format!("Set password for {username}"),
-            "chpasswd (password supplied via stdin)",
-            "chpasswd",
-            &[],
-            true,
-        )
-        .with_stdin(format!("{username}:{password}\n"));
-        self.start_job(spec);
+        self.start_job(user_password_job_spec(username, password));
     }
 
     fn start_create_user_job(&mut self, username: &str, fullname: &str, password: &str) {
-        let script = "set -e; IFS= read -r cred; adduser --disabled-password --gecos \"$2\" \"$1\"; printf '%s\\n' \"$cred\" | chpasswd";
-        let args = ["-c", script, "_", username, fullname];
-        let display = format!(
-            "adduser --disabled-password --gecos \"{fullname}\" {username} && chpasswd (password via stdin)"
+        self.start_job(user_create_job_spec(username, fullname, password));
+    }
+
+    fn start_package_search(&mut self, term: &str) {
+        self.start_job_with(
+            start_package_search_job(term),
+            JobSuccess::PackageSearch { term: term.to_string() },
         );
-        let spec = JobSpec::new(
-            format!("Create user {username}"),
-            display,
-            "sh",
-            &args,
-            true,
-        )
-        .with_stdin(format!("{username}:{password}\n"));
-        self.start_job(spec);
     }
 
     fn start_static_ipv4_job(&mut self, connection: &str, cidr: &str, gateway: &str) {
@@ -777,36 +843,8 @@ impl App {
                 {
                     return Err("Use letters, digits, spaces and '+', '-', '.', '_' in search terms.".into());
                 }
-                match run_capture("apt-cache", &["search", "--names-only", &term]) {
-                    Ok(text) => {
-                        let mut results = parse_apt_search(&text);
-                        let total = results.len();
-                        if results.len() > 500 {
-                            results.truncate(500);
-                        }
-                        self.package_view = PackageView::Search;
-                        self.package_search_term = term;
-                        self.package_search = results;
-                        self.package_search_selected = 0;
-                        self.package_search_error = None;
-                        self.mode = Mode::Normal;
-                        if total > 500 {
-                            self.set_status(format!("Showing the first 500 of {total} matching packages."), StatusKind::Info);
-                        } else {
-                            self.set_status(format!("{total} available package(s) match the search."), StatusKind::Info);
-                        }
-                        Ok(())
-                    }
-                    Err(e) => {
-                        self.package_view = PackageView::Search;
-                        self.package_search_term = term;
-                        self.package_search.clear();
-                        self.package_search_selected = 0;
-                        self.package_search_error = Some(e);
-                        self.mode = Mode::Normal;
-                        Ok(())
-                    }
-                }
+                self.start_package_search(&term);
+                Ok(())
             }
             InputPurpose::ServiceFilter => {
                 self.service_filter = value.trim().to_string();
@@ -973,6 +1011,55 @@ impl App {
                 });
                 Ok(())
             }
+            InputPurpose::UserRemoveGroup { username } => {
+                let group = value.trim().to_string();
+                validate_group_name(&group)?;
+                if !existing_group(&group) {
+                    return Err(format!("Group '{group}' does not exist on this system."));
+                }
+                if !user_in_group(&username, &group) {
+                    return Err(format!("'{username}' is not a member of group '{group}'."));
+                }
+                let warning = if group == "sudo" || group == "astra-tui" {
+                    "\n\nRemoving an administrative group may reduce this account's privileges."
+                } else {
+                    ""
+                };
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Remove user from group".to_string(),
+                    body: format!("Remove '{username}' from group '{group}'?{warning}"),
+                    action: ConfirmAction::UserRemoveGroup { username, group },
+                });
+                Ok(())
+            }
+            InputPurpose::GroupCreateName => {
+                let group = value.trim().to_string();
+                validate_group_name(&group)?;
+                if existing_group(&group) {
+                    return Err(format!("Group '{group}' already exists on this system."));
+                }
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Create group".to_string(),
+                    body: format!("Create supplementary group '{group}' with the next available GID?"),
+                    action: ConfirmAction::GroupCreate { group },
+                });
+                Ok(())
+            }
+            InputPurpose::GroupDeleteName => {
+                let group = value.trim().to_string();
+                validate_group_name(&group)?;
+                if !existing_group(&group) {
+                    return Err(format!("Group '{group}' does not exist on this system."));
+                }
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Delete group".to_string(),
+                    body: format!(
+                        "Delete group '{group}'?\n\nOnly empty non-system groups can be deleted; system groups (GID < 1000), protected groups and groups used as a primary group or with members are refused."
+                    ),
+                    action: ConfirmAction::GroupDelete { group },
+                });
+                Ok(())
+            }
         }
     }
 
@@ -1020,14 +1107,40 @@ impl App {
             }
             ConfirmAction::UserDelete { username } => {
                 let title = format!("Delete user {username}");
-                self.run_job(&title, "userdel", &["-r", &username], true);
+                self.run_job(&title, "astra-ctl", &["user", "delete", &username], true);
             }
             ConfirmAction::UserPassword { username, password } => {
                 self.start_chpasswd_job(&username, &password);
             }
             ConfirmAction::UserAddGroup { username, group } => {
                 let title = format!("Add {username} to {group}");
-                self.run_job(&title, "usermod", &["-aG", &group, &username], true);
+                self.run_job(&title, "astra-ctl", &["user", "add-group", &username, &group], true);
+            }
+            ConfirmAction::UserRemoveGroup { username, group } => {
+                let title = format!("Remove {username} from {group}");
+                self.run_job(&title, "astra-ctl", &["user", "remove-group", &username, &group], true);
+            }
+            ConfirmAction::UserLock { username } => {
+                let title = format!("Lock password for {username}");
+                self.run_job(&title, "astra-ctl", &["user", "lock", &username], true);
+            }
+            ConfirmAction::UserUnlock { username } => {
+                let title = format!("Unlock password for {username}");
+                self.run_job(&title, "astra-ctl", &["user", "unlock", &username], true);
+            }
+            ConfirmAction::GroupCreate { group } => {
+                let title = format!("Create group {group}");
+                self.run_job(&title, "astra-ctl", &["user", "create-group", &group], true);
+            }
+            ConfirmAction::GroupDelete { group } => {
+                let title = format!("Delete group {group}");
+                self.run_job(&title, "astra-ctl", &["user", "delete-group", &group], true);
+            }
+            ConfirmAction::NetworkDhcp { connection } => {
+                self.start_job(dhcp_restore_job_spec(&connection));
+            }
+            ConfirmAction::NetworkRepair => {
+                self.run_job("Repair NetworkManager", "astra-ctl", &["network", "repair"], true);
             }
             ConfirmAction::RepairPackages => {
                 self.run_job("Repair package state", "astra-ctl", &["repair"], true);
@@ -1787,6 +1900,25 @@ impl App {
                 ),
                 None => self.set_status("Connect a network first (or configure it with nmcli in Shell).", StatusKind::Info),
             },
+            KeyCode::Char('h') => match self.network.active_connection() {
+                Some((_dev, connection)) => {
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Restore automatic DHCP".to_string(),
+                        body: format!(
+                            "Reset IPv4 settings on connection “{connection}” to automatic DHCP and bring it up?\n\nThis clears manual addresses, gateway and DNS overrides on that connection and reconnects it."
+                        ),
+                        action: ConfirmAction::NetworkDhcp { connection },
+                    });
+                }
+                None => self.set_status("No active connection is available for DHCP reset.", StatusKind::Info),
+            },
+            KeyCode::Char('R') => {
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Repair NetworkManager".to_string(),
+                    body: "Restart NetworkManager.service and wait until it is active?\n\nAll network connections are interrupted briefly and brought back by NetworkManager. Use this to recover from a stuck networking service.".to_string(),
+                    action: ConfirmAction::NetworkRepair,
+                });
+            }
             _ => {}
         }
     }
@@ -1886,6 +2018,13 @@ impl App {
                             action: ConfirmAction::ServiceDisable(svc.unit),
                         });
                     }
+                }
+                None => self.set_status("No service selected.", StatusKind::Info),
+            },
+            KeyCode::Char('v') => match self.selected_service() {
+                Some(svc) => {
+                    let title = format!("Service status: {}", svc.unit);
+                    self.run_job(&title, "systemctl", &["status", "--no-pager", "--full", &svc.unit], false);
                 }
                 None => self.set_status("No service selected.", StatusKind::Info),
             },
@@ -2060,6 +2199,16 @@ impl App {
             Ok(text) => lines.extend(text.lines().map(|l| l.to_string())),
             Err(e) => lines.push(format!("stat failed: {e}")),
         }
+        lines.push(String::new());
+        lines.push("Password status (passwd -S):".to_string());
+        if euid() == 0 {
+            match run_capture("passwd", &["-S", &user.name]) {
+                Ok(text) => lines.extend(text.lines().map(|l| l.to_string())),
+                Err(e) => lines.push(format!("passwd -S failed: {e}")),
+            }
+        } else {
+            lines.push("Run the Control Center as root to inspect password lock state.".to_string());
+        }
         self.mode = Mode::Message(MessageState {
             title: format!("User details: {}", user.name),
             lines,
@@ -2087,9 +2236,14 @@ impl App {
             ),
             KeyCode::Char('p') => match self.selected_user() {
                 Some(user) => {
+                    let root_warning = if user.uid == 0 {
+                        "\n\nRoot login is locked by default; setting a password enables direct root console login."
+                    } else {
+                        ""
+                    };
                     self.open_input(
                         "Set user password",
-                        &format!("New password for '{}' (at least 6 characters; entered masked):", user.name),
+                        &format!("New password for '{}' (at least 6 characters; entered masked):{root_warning}", user.name),
                         "",
                         true,
                         InputPurpose::UserPassword { username: user.name },
@@ -2109,12 +2263,80 @@ impl App {
                 }
                 None => self.set_status("No user selected.", StatusKind::Info),
             },
+            KeyCode::Char('R') => match self.selected_user() {
+                Some(user) => {
+                    self.open_input(
+                        "Remove user from group",
+                        &format!("Existing group name to remove '{}' from:", user.name),
+                        "",
+                        false,
+                        InputPurpose::UserRemoveGroup { username: user.name },
+                    );
+                }
+                None => self.set_status("No user selected.", StatusKind::Info),
+            },
+            KeyCode::Char('l') => match self.selected_user() {
+                Some(user) => {
+                    let own_warning = if current_login_user().as_deref() == Some(user.name.as_str()) {
+                        "\n\nThis is the currently logged-in account; locking does not end the current session but blocks future password logins until unlocked."
+                    } else {
+                        ""
+                    };
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Lock password".to_string(),
+                        body: format!(
+                            "Lock password authentication for '{}' with usermod -L?{own_warning}\n\nThe account remains usable by SSH keys or existing sessions; use 'u' to unlock it.",
+                            user.name
+                        ),
+                        action: ConfirmAction::UserLock { username: user.name },
+                    });
+                }
+                None => self.set_status("No user selected.", StatusKind::Info),
+            },
+            KeyCode::Char('u') => match self.selected_user() {
+                Some(user) => {
+                    let root_warning = if user.uid == 0 {
+                        "\n\nIf root has a password hash, unlocking enables direct root console login."
+                    } else {
+                        ""
+                    };
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Unlock password".to_string(),
+                        body: format!(
+                            "Unlock password authentication for '{}' with usermod -U?{root_warning}\n\nAccounts with no usable password hash are refused; set a password first.",
+                            user.name
+                        ),
+                        action: ConfirmAction::UserUnlock { username: user.name },
+                    });
+                }
+                None => self.set_status("No user selected.", StatusKind::Info),
+            },
+            KeyCode::Char('G') => self.open_input(
+                "Create group",
+                "New supplementary group name (lowercase letters, digits, '_' or '-'; must not already exist):",
+                "",
+                false,
+                InputPurpose::GroupCreateName,
+            ),
+            KeyCode::Char('X') => self.open_input(
+                "Delete group",
+                "Existing empty non-system group name to delete:",
+                "",
+                false,
+                InputPurpose::GroupDeleteName,
+            ),
             KeyCode::Char('x') => match self.selected_user() {
                 Some(user) => {
+                    let admin_count = self.users.iter().filter(|u| u.admin && u.uid != 0).count();
                     if user.uid == 0 {
                         self.set_status("The root account cannot be deleted from here.", StatusKind::Error);
                     } else if current_login_user().as_deref() == Some(user.name.as_str()) {
                         self.set_status("The currently logged-in account cannot be deleted from here.", StatusKind::Error);
+                    } else if user.admin && admin_count <= 1 {
+                        self.set_status(
+                            "The only administrative account cannot be deleted; grant sudo/astra-tui to another account first.",
+                            StatusKind::Error,
+                        );
                     } else {
                         self.mode = Mode::Confirm(ConfirmState {
                             title: "Delete user".to_string(),
@@ -2164,6 +2386,8 @@ impl App {
                     action: ConfirmAction::RepairPackages,
                 });
             }
+            "boot" => self.run_job("Boot and failure diagnostics", "astra-ctl", &["boot-status"], false),
+            "storage" => self.run_job("Storage and filesystem check", "astra-ctl", &["storage"], false),
             "logs" => self.run_job(
                 "Recent system errors",
                 "astra-ctl",
@@ -2244,6 +2468,29 @@ impl App {
             if let Some(job) = self.job.take() {
                 let mut lines: Vec<String> = collected_lines.unwrap_or_default();
                 let elapsed = job.started.elapsed().as_secs();
+                if matches!(result, Ok(0)) {
+                    if let JobSuccess::PackageSearch { term } = &job.success_action {
+                        let (results, total) = package_search_results(&lines);
+                        self.package_view = PackageView::Search;
+                        self.package_search_term = term.clone();
+                        self.package_search = results;
+                        self.package_search_selected = 0;
+                        self.package_search_error = None;
+                        self.mode = Mode::Normal;
+                        if total > 500 {
+                            self.set_status(
+                                format!("Showing the first 500 of {total} matching packages."),
+                                StatusKind::Info,
+                            );
+                        } else {
+                            self.set_status(
+                                format!("{total} available package(s) match the search."),
+                                StatusKind::Info,
+                            );
+                        }
+                        return;
+                    }
+                }
                 let (title, ok) = match &result {
                     Ok(0) => (format!("{} — completed", job.title), true),
                     Ok(code) => (format!("{} — failed (exit status {code})", job.title), false),
@@ -2441,6 +2688,202 @@ mod tests {
         app.handle_settings_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.settings_view, SettingsView::Users);
         assert!(app.users_loaded);
+    }
+
+    #[test]
+    fn package_search_results_parse_and_limit() {
+        let mut lines = vec!["htop - interactive process viewer".to_string()];
+        for i in 0..505 {
+            lines.push(format!("pkg{i} - synthetic package {i}"));
+        }
+        let (rows, total) = package_search_results(&lines);
+        assert_eq!(total, 506);
+        assert_eq!(rows.len(), 500);
+        assert_eq!(rows[0].name, "htop");
+        assert_eq!(rows[0].summary, "interactive process viewer");
+    }
+
+    #[test]
+    fn package_search_job_completion_populates_results_without_modal() {
+        let mut app = App::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(JobEvent::Line("htop - interactive process viewer".into())).unwrap();
+        tx.send(JobEvent::Finished(Ok(0))).unwrap();
+        app.job = Some(JobState {
+            title: "Search packages".into(),
+            display: "apt-cache search --names-only \"htop\"".into(),
+            lines: VecDeque::new(),
+            rx,
+            started: Instant::now(),
+            success_action: JobSuccess::PackageSearch { term: "htop".into() },
+        });
+        app.mode = Mode::Job;
+        app.tick();
+        assert_eq!(app.package_view, PackageView::Search);
+        assert_eq!(app.package_search_term, "htop");
+        assert_eq!(app.package_search.len(), 1);
+        assert_eq!(app.package_search[0].name, "htop");
+        assert!(matches!(app.mode, Mode::Normal));
+        assert!(app.status.as_ref().map(|s| s.text.contains("1 available package")).unwrap_or(false));
+    }
+
+    #[test]
+    fn job_specs_keep_secrets_on_stdin_and_use_astra_ctl() {
+        let create = user_create_job_spec("alice", "Alice Example", "s3cret!");
+        assert_eq!(create.program, "astra-ctl");
+        assert_eq!(create.args[0], "user");
+        assert_eq!(create.args[1], "add");
+        assert_eq!(create.args[2], "alice");
+        assert!(create.args.iter().any(|a| a == "--password-stdin"));
+        assert!(!create.args.iter().any(|a| a.contains("s3cret")));
+        assert!(!create.display.contains("s3cret"));
+        assert_eq!(create.stdin.as_deref(), Some("s3cret!\n"));
+
+        let passwd = user_password_job_spec("alice", "n3w-pass");
+        assert_eq!(passwd.program, "astra-ctl");
+        assert_eq!(
+            passwd.args.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["user", "passwd", "alice", "--password-stdin"]
+        );
+        assert_eq!(passwd.stdin.as_deref(), Some("n3w-pass\n"));
+        assert!(!passwd.display.contains("n3w-pass"));
+
+        let search = start_package_search_job("htop");
+        assert_eq!(search.program, "apt-cache");
+        assert_eq!(
+            search.args.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["search", "--names-only", "htop"]
+        );
+        assert!(!search.privileged);
+
+        let dhcp = dhcp_restore_job_spec("Wired connection 1");
+        assert_eq!(dhcp.program, "sh");
+        assert!(dhcp.args.iter().any(|a| a == "Wired connection 1"));
+        assert!(dhcp.display.contains("ipv4.method auto"));
+        assert!(!dhcp.display.contains("password"));
+    }
+
+    #[test]
+    fn group_and_user_management_input_validation_flows() {
+        let mut app = App::new();
+        assert!(app.apply_input(InputPurpose::GroupCreateName, "Bad Group".into()).is_err());
+        assert!(app.apply_input(InputPurpose::GroupCreateName, "root".into()).is_err());
+        app.apply_input(InputPurpose::GroupCreateName, "astra-cycle5-unit-group".into()).unwrap();
+        match &app.mode {
+            Mode::Confirm(confirm) => match &confirm.action {
+                ConfirmAction::GroupCreate { group } => assert_eq!(group, "astra-cycle5-unit-group"),
+                _ => panic!("expected group create confirmation"),
+            },
+            _ => panic!("expected confirm mode"),
+        }
+        app.mode = Mode::Normal;
+        assert!(app.apply_input(InputPurpose::GroupDeleteName, "astra-definitely-missing-grp".into()).is_err());
+        app.apply_input(InputPurpose::GroupDeleteName, "root".into()).unwrap();
+        match &app.mode {
+            Mode::Confirm(confirm) => match &confirm.action {
+                ConfirmAction::GroupDelete { group } => assert_eq!(group, "root"),
+                _ => panic!("expected group delete confirmation"),
+            },
+            _ => panic!("expected confirm mode"),
+        }
+        app.mode = Mode::Normal;
+        assert!(app
+            .apply_input(InputPurpose::UserRemoveGroup { username: "root".into() }, "no such group".into())
+            .is_err());
+        app.apply_input(
+            InputPurpose::UserRemoveGroup { username: "root".into() },
+            "root".into(),
+        )
+        .unwrap();
+        match &app.mode {
+            Mode::Confirm(confirm) => match &confirm.action {
+                ConfirmAction::UserRemoveGroup { username, group } => {
+                    assert_eq!(username, "root");
+                    assert_eq!(group, "root");
+                }
+                _ => panic!("expected remove-group confirmation"),
+            },
+            _ => panic!("expected confirm mode"),
+        }
+    }
+
+    #[test]
+    fn admin_guard_and_password_lock_unlock_flows() {
+        let mut app = App::new();
+        let mk_user = |name: &str, uid: u32, admin: bool| UserRow {
+            name: name.into(),
+            uid,
+            gid: uid,
+            gecos: String::new(),
+            home: format!("/home/{name}"),
+            shell: "/bin/bash".into(),
+            groups: if admin { vec!["sudo".into(), "astra-tui".into()] } else { vec![name.into()] },
+            admin,
+        };
+        app.users = vec![mk_user("root", 0, false), mk_user("astra", 1000, true)];
+        app.users_selected = 1;
+        // Single administrative account cannot be deleted; env vars from the test
+        // runner are overridden for determinism by using a non-login user name.
+        app.handle_users_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        // Either the current-login guard or the last-admin guard is acceptable;
+        // ensure deletion is blocked without entering Confirm mode.
+        assert!(!matches!(app.mode, Mode::Confirm(_)));
+        assert!(app.status.is_some());
+        app.mode = Mode::Normal;
+        app.handle_users_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        match &app.mode {
+            Mode::Confirm(confirm) => match &confirm.action {
+                ConfirmAction::UserLock { username } => assert_eq!(username, "astra"),
+                _ => panic!("expected user lock confirmation"),
+            },
+            _ => panic!("expected confirm mode"),
+        }
+        app.mode = Mode::Normal;
+        app.handle_users_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        match &app.mode {
+            Mode::Confirm(confirm) => match &confirm.action {
+                ConfirmAction::UserUnlock { username } => assert_eq!(username, "astra"),
+                _ => panic!("expected user unlock confirmation"),
+            },
+            _ => panic!("expected confirm mode"),
+        }
+        app.mode = Mode::Normal;
+        app.handle_users_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Input(_)));
+        app.mode = Mode::Normal;
+        app.handle_users_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Input(_)));
+        app.mode = Mode::Normal;
+        app.handle_users_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Input(_)));
+    }
+
+    #[test]
+    fn network_dhcp_restore_and_repair_confirmation_flows() {
+        let mut app = App::new();
+        app.module = Module::Network;
+        app.network.devices = vec![NetDevice {
+            device: "eth0".into(),
+            kind: "ethernet".into(),
+            state: "connected".into(),
+            connection: "Wired connection 1".into(),
+        }];
+        app.handle_network_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        match &app.mode {
+            Mode::Confirm(confirm) => match &confirm.action {
+                ConfirmAction::NetworkDhcp { connection } => {
+                    assert_eq!(connection, "Wired connection 1");
+                }
+                _ => panic!("expected DHCP restore confirmation"),
+            },
+            _ => panic!("expected confirm mode"),
+        }
+        app.mode = Mode::Normal;
+        app.handle_network_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+        match &app.mode {
+            Mode::Confirm(confirm) => assert!(matches!(confirm.action, ConfirmAction::NetworkRepair)),
+            _ => panic!("expected confirm mode"),
+        }
     }
 
     impl App {

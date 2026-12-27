@@ -65,6 +65,18 @@ CONN="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | awk -F: -
 [ -n "$CONN" ] || fail "no active NetworkManager connection profile found for $DEV"
 ok "DHCP address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 and default route verified ($DEV/$CONN)"
 
+if ! /usr/bin/astra-ctl network status > /tmp/astra-network-status.txt 2>&1; then
+  cat /tmp/astra-network-status.txt
+  fail "astra-ctl network status failed while connected"
+fi
+grep -q 'ASTRA-NETWORK-STATUS: PASS NetworkManager=active' /tmp/astra-network-status.txt \
+  || fail "astra-ctl network status did not report PASS"
+rm -f /tmp/astra-network-status.txt
+ok "astra-ctl network status reports active NetworkManager and real device state"
+/usr/bin/astra-ctl network bogus >/dev/null 2>&1
+bogus_rc=$?
+[ "$bogus_rc" -eq 2 ] || fail "astra-ctl network unknown subcommand did not exit 2 (got $bogus_rc)"
+
 # Static IPv4 configuration via NetworkManager, then restore DHCP.
 nmcli connection modify "$CONN" ipv4.method manual ipv4.addresses 10.0.2.50/24 ipv4.gateway 10.0.2.2 ipv4.dns 10.0.2.3 \
   || fail "nmcli static IPv4 modification failed"
@@ -87,8 +99,14 @@ fi
 verify_dhcp_state || fail "DHCP state incomplete after restoring automatic configuration"
 ok "DHCP restored and verified"
 
-# NetworkManager restart recovery.
-systemctl restart NetworkManager >/dev/null 2>&1 || fail "NetworkManager restart failed"
+# NetworkManager restart recovery through the Astra network repair helper.
+if ! /usr/bin/astra-ctl network repair > /tmp/astra-network-repair.txt 2>&1; then
+  cat /tmp/astra-network-repair.txt
+  fail "astra-ctl network repair failed"
+fi
+grep -q 'ASTRA-NETWORK-REPAIR: PASS NetworkManager=active' /tmp/astra-network-repair.txt \
+  || fail "astra-ctl network repair did not report PASS"
+rm -f /tmp/astra-network-repair.txt
 if ! wait_for_dhcp; then
   fail "NetworkManager did not bring the connection back after restart"
 fi

@@ -8,6 +8,18 @@ Nothing is estimated or hard-coded in the product; `astra-bench` reads
 `/proc`, `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui`
 binary.
 
+## Cycle 5 changes
+
+Cycle 5 adds no background daemon, timer, service unit or package dependency.
+The additions are shell helpers (`core-lib.sh`, new `astra-ctl` subcommands),
+one GRUB configuration generator script (runs only during `update-grub`), and
+Rust code inside the existing `astra-tui` binary (non-blocking package search,
+extra user/network actions). Therefore live/installed RAM, idle CPU, running
+service count, boot-service count and package footprint are expected to stay
+within the Cycle 4 envelope; the binary size and TUI/terminal timings are
+measured in the Cycle 5 CI run for the implementation commit with the same
+`astra-bench` methodology. Physical-hardware measurements remain pending.
+
 ## Measurement environment (standardized)
 
 - **Host**: GitHub Actions Ubuntu runner, x86_64; QEMU 10.2.1 package;

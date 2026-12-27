@@ -1,0 +1,55 @@
+#!/bin/sh
+# 41_astra_recovery — add a single-user recovery shell entry to the GRUB menu.
+#
+# The installed Astra OS locks the root password for normal logins, so the
+# standard systemd rescue mode can require a root password that is not set.
+# This entry boots the installed kernel with init=/bin/bash directly, giving a
+# root shell on the physical console without starting systemd or a login
+# prompt. It requires no password and is therefore a physical-access recovery
+# path, documented in docs/USER-GUIDE.md.
+#
+# The script is intentionally conservative: if the installed root entry or a
+# matching kernel/initramfs pair cannot be found it prints nothing and exits 0
+# so update-grub never fails because of this optional entry.
+
+ROOT="${ASTRA_GRUB_ROOT:-}"
+FSTAB="$ROOT/etc/fstab"
+BOOTDIR="$ROOT/boot"
+
+[ -r "$FSTAB" ] || exit 0
+root_spec="$(awk '$1 !~ /^#/ && $2 == "/" { print $1; exit }' "$FSTAB" 2>/dev/null || true)"
+case "$root_spec" in
+  UUID=*) root_uuid="${root_spec#UUID=}" ;;
+  *) exit 0 ;;
+esac
+[ -n "$root_uuid" ] || exit 0
+
+version=""
+for candidate in $(printf '%s\n' "$BOOTDIR"/vmlinuz-* 2>/dev/null | sort -Vr); do
+  [ -e "$candidate" ] || continue
+  candidate_version="${candidate##*/vmlinuz-}"
+  if [ -s "$BOOTDIR/initrd.img-$candidate_version" ]; then
+    version="$candidate_version"
+    break
+  fi
+done
+[ -n "$version" ] || exit 0
+
+cmdline=""
+if [ -r "$ROOT/etc/default/grub" ]; then
+  # shellcheck disable=SC1090
+  . "$ROOT/etc/default/grub" || true
+  cmdline="${GRUB_CMDLINE_LINUX_DEFAULT:-}"
+fi
+[ -n "$cmdline" ] || cmdline="quiet console=tty0 console=ttyS0,115200n8"
+cmdline="$(printf '%s\n' "$cmdline" | sed -E 's/(^|[[:space:]])quiet([[:space:]]|$)/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//')"
+
+cat <<EOF
+menuentry 'Astra OS (recovery shell - single user, no password)' --class recovery --class gnu-linux {
+	search --no-floppy --fs-uuid --set=root $root_uuid
+	echo 'Loading Linux $version (recovery shell) ...'
+	linux /boot/vmlinuz-$version root=UUID=$root_uuid $cmdline rw init=/bin/bash
+	echo 'Loading initial ramdisk ...'
+	initrd /boot/initrd.img-$version
+}
+EOF

@@ -324,6 +324,18 @@ pub fn existing_account(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn user_in_group(user: &str, group: &str) -> bool {
+    let passwd = match fs::read_to_string("/etc/passwd") {
+        Ok(text) => text,
+        Err(_) => return false,
+    };
+    let groups = match fs::read_to_string("/etc/group") {
+        Ok(text) => text,
+        Err(_) => return false,
+    };
+    user_in_group_in_files(&passwd, &groups, user, group)
+}
+
 pub fn collect_services() -> Result<Vec<ServiceRow>, String> {
     let units = run_capture(
         "systemctl",

@@ -4,6 +4,22 @@ set -u
 
 VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
 CMD="${1:-help}"
+CORE_LIB="/usr/lib/astra/core-lib.sh"
+if [ -r "$CORE_LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$CORE_LIB"
+fi
+
+core_available() {
+  declare -F core_userdb_audit >/dev/null 2>&1
+}
+
+require_core_lib() {
+  if ! core_available; then
+    echo "astra-ctl: required helper library $CORE_LIB is missing" >&2
+    return 1
+  fi
+}
 
 astra_mode() {
   if grep -qE '(^| )boot=live( |$)' /proc/cmdline 2>/dev/null; then
@@ -89,15 +105,206 @@ cmd_info() {
   echo "  NetworkManager: $(systemctl is-active NetworkManager.service 2>/dev/null || true)"
 }
 
+fstab_spec_exists() {
+  local spec="$1" val
+  case "$spec" in
+    UUID=*)
+      val="${spec#UUID=}"
+      [ -e "/dev/disk/by-uuid/$val" ] && return 0
+      if command -v lsblk >/dev/null 2>&1 && lsblk -nrpo UUID 2>/dev/null | grep -qixF -- "$val"; then return 0; fi
+      if command -v blkid >/dev/null 2>&1 && [ -n "$(blkid -U "$val" 2>/dev/null || true)" ]; then return 0; fi
+      return 1
+      ;;
+    PARTUUID=*)
+      val="${spec#PARTUUID=}"
+      [ -e "/dev/disk/by-partuuid/$val" ] && return 0
+      if command -v lsblk >/dev/null 2>&1 && lsblk -nrpo PARTUUID 2>/dev/null | grep -qixF -- "$val"; then return 0; fi
+      if command -v blkid >/dev/null 2>&1 && [ -n "$(blkid -t "PARTUUID=$val" -o device 2>/dev/null | head -n 1 || true)" ]; then return 0; fi
+      return 1
+      ;;
+    LABEL=*)
+      val="${spec#LABEL=}"
+      if command -v lsblk >/dev/null 2>&1 && lsblk -nrpo LABEL 2>/dev/null | grep -qxF -- "$val"; then return 0; fi
+      if command -v blkid >/dev/null 2>&1 && [ -n "$(blkid -L "$val" 2>/dev/null || true)" ]; then return 0; fi
+      return 1
+      ;;
+    /dev/*) [ -b "$spec" ] ;;
+    *) return 0 ;;
+  esac
+}
+
+collect_userdb_issues() {
+  if ! core_available; then
+    echo "FAIL core helper library is missing ($CORE_LIB)"
+    return 0
+  fi
+  if [ ! -r /etc/passwd ] || [ ! -r /etc/group ]; then
+    echo "FAIL passwd or group database is unreadable"
+    return 0
+  fi
+  if [ "$(id -u)" -eq 0 ] && [ -r /etc/shadow ]; then
+    core_userdb_audit /etc/passwd /etc/group /etc/shadow
+  else
+    core_userdb_audit /etc/passwd /etc/group
+  fi
+}
+
+collect_fstab_issues() {
+  local mode spec mp type opts rest line root_line root_opts
+  mode="$(astra_mode)"
+  if ! core_available; then
+    echo "FAIL core helper library is missing ($CORE_LIB)"
+    return 0
+  fi
+  if [ ! -r /etc/fstab ]; then
+    if [ "$mode" = installed ]; then
+      echo "FAIL /etc/fstab is missing or unreadable"
+    else
+      echo "WARN /etc/fstab is not present on the live medium (expected)"
+    fi
+    return 0
+  fi
+  core_fstab_audit /etc/fstab
+  [ "$mode" = installed ] || return 0
+  root_line="$(awk '$1 !~ /^[[:space:]]*#/ && $2 == "/" { print; exit }' /etc/fstab 2>/dev/null || true)"
+  [ -n "$root_line" ] || echo "FAIL no root (/) entry in /etc/fstab"
+  while IFS= read -r line; do
+    read -r spec mp type opts rest <<< "$line" || true
+    [ -n "$spec" ] && [ -n "$mp" ] && [ -n "$type" ] && [ -n "$opts" ] || continue
+    if [ "$type" = "swap" ] || [ "$mp" = "none" ] || [ "$mp" = "swap" ]; then
+      continue
+    fi
+    case "$spec" in
+      UUID=*|PARTUUID=*|LABEL=*|/dev/*)
+        if ! fstab_spec_exists "$spec"; then
+          case ",$opts," in
+            *,nofail,*) echo "WARN fstab entry for $mp ($spec) is not currently available (nofail)" ;;
+            *) echo "FAIL fstab entry for $mp ($spec) is not available" ;;
+          esac
+        fi
+        ;;
+    esac
+    if [ "$mp" != "/" ] && [ ! -d "$mp" ]; then
+      case ",$opts," in
+        *,noauto,*|*,nofail,*) echo "WARN fstab mountpoint directory $mp is missing" ;;
+        *) echo "FAIL fstab mountpoint directory $mp is missing" ;;
+      esac
+    fi
+  done < <(awk '$1 !~ /^[[:space:]]*#/ && NF >= 4 { line = $0; sub(/#.*/, "", line); print line }' /etc/fstab)
+  root_opts="$(findmnt -n -o OPTIONS / 2>/dev/null || awk '$2 == "/" { print $4; exit }' /proc/mounts 2>/dev/null || true)"
+  case ",$root_opts," in
+    *,ro,*) echo "FAIL root filesystem is mounted read-only" ;;
+  esac
+}
+
+collect_boot_artifact_verdicts() {
+  local mode k v root_src root_uuid grub_issues issue
+  mode="$(astra_mode)"
+  if compgen -G "/boot/vmlinuz-*" >/dev/null 2>&1; then
+    echo "OK kernel image present in /boot"
+  else
+    echo "FAIL kernel image missing in /boot"
+  fi
+  if compgen -G "/boot/initrd.img-*" >/dev/null 2>&1; then
+    echo "OK initramfs image present in /boot"
+  else
+    echo "FAIL initramfs image missing in /boot"
+  fi
+  if [ "$mode" = installed ]; then
+    for k in /boot/vmlinuz-*; do
+      [ -e "$k" ] || continue
+      v="${k##*/vmlinuz-}"
+      if [ ! -s "/boot/initrd.img-$v" ]; then
+        echo "FAIL initramfs missing for kernel $v"
+      fi
+    done
+  fi
+  if [ -s /boot/grub/grub.cfg ]; then
+    echo "OK GRUB configuration present (/boot/grub/grub.cfg)"
+    if [ "$mode" = installed ]; then
+      if ! core_available; then
+        echo "FAIL core helper library is missing ($CORE_LIB)"
+      else
+        root_src="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
+        root_uuid="$(findmnt -n -o UUID / 2>/dev/null | tr -d '[:space:]' || true)"
+        if [ -z "$root_uuid" ] && [ -b "$root_src" ]; then
+          root_uuid="$(lsblk -dn -o UUID "$root_src" 2>/dev/null | tr -d '[:space:]' || true)"
+        fi
+        if [ -z "$root_uuid" ] && [ "$(id -u)" -eq 0 ] && command -v blkid >/dev/null 2>&1 && [ -b "$root_src" ]; then
+          root_uuid="$(blkid -s UUID -o value "$root_src" 2>/dev/null || true)"
+        fi
+        if [ -n "$root_uuid" ]; then
+          grub_issues="$(core_grub_audit /boot/grub/grub.cfg "$root_uuid")"
+          if [ -z "$grub_issues" ]; then
+            echo "OK GRUB configuration references the root filesystem UUID and a kernel/initramfs"
+          else
+            while IFS= read -r issue; do
+              [ -n "$issue" ] && echo "$issue"
+            done <<< "$grub_issues"
+          fi
+        else
+          echo "WARN cannot determine root filesystem UUID; GRUB root UUID check skipped"
+        fi
+      fi
+    fi
+  elif [ "$mode" = live ]; then
+    echo "WARN installed GRUB menu not present on the live medium (expected)"
+  else
+    echo "FAIL GRUB configuration missing (/boot/grub/grub.cfg)"
+  fi
+  if [ -d /sys/firmware/efi ]; then
+    if compgen -G "/boot/efi/EFI/astra/grub*.efi" >/dev/null 2>&1 || compgen -G "/boot/efi/EFI/BOOT/BOOT*.EFI" >/dev/null 2>&1; then
+      echo "OK UEFI GRUB/fallback loader files present"
+    elif [ "$mode" = live ]; then
+      echo "WARN UEFI files are on the live medium, not in /boot/efi"
+    else
+      echo "WARN no GRUB EFI files found under /boot/efi/EFI/{astra,BOOT}"
+    fi
+  fi
+}
+
 cmd_health() {
-  local failures=0 warnings=0 status
+  local failures=0 warnings=0 status issue kind msg
   ok()   { printf 'OK   %s\n' "$*"; }
   warn() { printf 'WARN %s\n' "$*"; warnings=$((warnings + 1)); }
   fail() { printf 'FAIL %s\n' "$*"; failures=$((failures + 1)); }
 
+  if ! core_available; then
+    fail "core helper library is missing ($CORE_LIB)"
+    echo "Summary: $failures failure(s), $warnings warning(s)"
+    return 1
+  fi
+
   if [ "$(ps -p 1 -o comm= 2>/dev/null | tr -d ' ')" = "systemd" ]; then ok "systemd is PID 1"; else fail "systemd is not PID 1"; fi
   if command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; then ok "APT and DPKG present"; else fail "APT/DPKG missing"; fi
+  if [ -r /var/lib/dpkg/status ]; then ok "dpkg status database is readable"; else fail "dpkg status database is missing or unreadable"; fi
   if [ -z "$(dpkg --audit 2>/dev/null || true)" ]; then ok "dpkg database consistent"; else fail "dpkg --audit reports problems"; fi
+
+  local userdb_issues
+  userdb_issues="$(collect_userdb_issues)"
+  if [ -z "$userdb_issues" ]; then
+    ok "user and group database consistent"
+  else
+    while IFS= read -r issue; do
+      kind="${issue%% *}"
+      msg="${issue#* }"
+      case "$kind" in
+        FAIL) fail "$msg" ;;
+        WARN) warn "$msg" ;;
+      esac
+    done <<< "$userdb_issues"
+  fi
+
+  local perm_failures=0 account_file mode
+  for account_file in /etc/passwd /etc/group /etc/shadow /etc/sudoers; do
+    [ -e "$account_file" ] || continue
+    mode="$(stat -c '%a' "$account_file" 2>/dev/null || true)"
+    if [ -n "$mode" ] && core_mode_group_or_world_writable "$mode"; then
+      fail "$account_file is group- or world-writable (mode $mode)"
+      perm_failures=$((perm_failures + 1))
+    fi
+  done
+  [ "$perm_failures" -gt 0 ] || ok "account, group, shadow and sudoers files are not group/world-writable"
 
   local avail total
   avail="$(meminfo_kb MemAvailable)"
@@ -127,6 +334,60 @@ cmd_health() {
     warn "could not read root filesystem usage"
   fi
 
+  local fstab_issues
+  fstab_issues="$(collect_fstab_issues)"
+  if [ -z "$fstab_issues" ]; then
+    ok "filesystem table and root mount checks passed"
+  else
+    while IFS= read -r issue; do
+      kind="${issue%% *}"
+      msg="${issue#* }"
+      case "$kind" in
+        FAIL) fail "$msg" ;;
+        WARN) warn "$msg" ;;
+      esac
+    done <<< "$fstab_issues"
+  fi
+
+  if [ "$(id -u)" -eq 0 ] && command -v dmesg >/dev/null 2>&1 && dmesg >/dev/null 2>&1; then
+    local fs_errors
+    fs_errors="$(dmesg 2>/dev/null | grep -iE 'EXT4-fs error|EXT4-fs \([^)]*\): error|XFS \([^)]*\):.*error|BTRFS (error|critical)|Remounting filesystem read-only|Buffer I/O error' | tail -n 3 | tr '\n' ';' || true)"
+    if [ -z "$fs_errors" ]; then
+      ok "no filesystem I/O errors in kernel log"
+    else
+      fail "filesystem errors in kernel log: $fs_errors"
+    fi
+  fi
+
+  if [ "$(astra_mode)" = "installed" ]; then
+    if [ -d /var/log/journal ]; then
+      ok "journal persistent storage directory present (/var/log/journal)"
+    else
+      warn "journal persistent storage directory missing (/var/log/journal)"
+    fi
+    if [ "$(id -u)" -eq 0 ]; then
+      local root_state
+      root_state="$(passwd -S root 2>/dev/null | awk '{ print $2 }' || true)"
+      case "$root_state" in
+        L|LK) ok "root password login is locked" ;;
+        P) warn "root password is set (direct root login enabled)" ;;
+        NP) warn "root account has no password" ;;
+        '') warn "could not read root password status" ;;
+        *) warn "root password status is ${root_state}" ;;
+      esac
+      if command -v flock >/dev/null 2>&1; then
+        local lock_busy=0 lockfile
+        for lockfile in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock; do
+          if core_lock_file_busy "$lockfile"; then
+            warn "package manager lock is held: $lockfile"
+            lock_busy=1
+          fi
+        done
+        [ "$lock_busy" -eq 1 ] || ok "package manager locks are free"
+      fi
+    fi
+  fi
+
   status="$(systemctl is-active NetworkManager.service 2>/dev/null || true)"
   if [ "$status" = "active" ]; then ok "NetworkManager active"; else warn "NetworkManager is ${status:-unknown}"; fi
 
@@ -134,24 +395,16 @@ cmd_health() {
   failed_units="$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $2}' | tr '\n' ' ')"
   if [ -z "$failed_units" ]; then ok "no failed systemd units"; else warn "failed units: $failed_units"; fi
 
-  if compgen -G "/boot/vmlinuz-*" >/dev/null 2>&1; then ok "kernel image present in /boot"; else fail "kernel image missing in /boot"; fi
-  if compgen -G "/boot/initrd.img-*" >/dev/null 2>&1; then ok "initramfs image present in /boot"; else fail "initramfs image missing in /boot"; fi
-  if [ -s /boot/grub/grub.cfg ]; then
-    ok "GRUB configuration present (/boot/grub/grub.cfg)"
-  elif [ "$(astra_mode)" = "live" ]; then
-    warn "installed GRUB menu not present on the live medium (expected)"
-  else
-    fail "GRUB configuration missing (/boot/grub/grub.cfg)"
-  fi
-  if [ -d /sys/firmware/efi ]; then
-    if compgen -G "/boot/efi/EFI/astra/grub*.efi" >/dev/null 2>&1 || compgen -G "/boot/efi/EFI/BOOT/BOOT*.EFI" >/dev/null 2>&1; then
-      ok "UEFI GRUB/fallback loader files present"
-    elif [ "$(astra_mode)" = "live" ]; then
-      warn "UEFI files are on the live medium, not in /boot/efi"
-    else
-      warn "no GRUB EFI files found under /boot/efi/EFI/{astra,BOOT}"
-    fi
-  fi
+  local verdict
+  while IFS= read -r verdict; do
+    kind="${verdict%% *}"
+    msg="${verdict#* }"
+    case "$kind" in
+      OK) ok "$msg" ;;
+      WARN) warn "$msg" ;;
+      FAIL) fail "$msg" ;;
+    esac
+  done < <(collect_boot_artifact_verdicts)
 
   if [ "$(id -u)" -eq 0 ] && command -v visudo >/dev/null 2>&1; then
     if visudo -c >/dev/null 2>&1; then ok "sudoers syntax valid"; else fail "sudoers syntax invalid"; fi
@@ -313,11 +566,25 @@ cmd_report() {
 }
 
 cmd_repair() {
-  local rc=0
+  local rc=0 lockfile audit_output
   if [ "$(id -u)" -ne 0 ]; then
     echo "astra-ctl repair must run as root" >&2
     return 1
   fi
+  if ! core_available; then
+    echo "astra-ctl repair: required helper library $CORE_LIB is missing" >&2
+    return 1
+  fi
+  if [ ! -r /var/lib/dpkg/status ]; then
+    echo "astra-ctl repair: /var/lib/dpkg/status is missing or unreadable" >&2
+    return 1
+  fi
+  for lockfile in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock; do
+    if core_lock_file_busy "$lockfile"; then
+      echo "astra-ctl repair: another package manager is running ($lockfile is locked)" >&2
+      return 1
+    fi
+  done
   echo "==> Reconfiguring partially installed packages (dpkg --configure -a)"
   if ! dpkg --configure -a; then
     rc=1
@@ -332,6 +599,16 @@ cmd_repair() {
   if [ "$rc" -eq 0 ]; then
     echo "==> Checking package database (apt-get check)"
     if ! apt-get check; then
+      rc=1
+    fi
+  fi
+  if [ "$rc" -eq 0 ]; then
+    audit_output="$(dpkg --audit 2>/dev/null || true)"
+    if [ -z "$audit_output" ]; then
+      echo "==> dpkg database is consistent after repair"
+    else
+      echo "dpkg --audit still reports package problems:"
+      printf '%s\n' "$audit_output"
       rc=1
     fi
   fi
@@ -989,6 +1266,675 @@ cmd_hwinfo() {
   fi
 }
 
+cmd_boot_status() {
+  local failures=0 warnings=0 line kind msg state failed journal_errors prev_errors
+  if [ "$#" -gt 0 ]; then
+    echo "astra-ctl boot-status: unexpected argument '$1'" >&2
+    return 2
+  fi
+  fail() { printf 'FAIL %s\n' "$*"; failures=$((failures + 1)); }
+  warn() { printf 'WARN %s\n' "$*"; warnings=$((warnings + 1)); }
+  ok()   { printf 'OK   %s\n' "$*"; }
+
+  echo "Astra OS boot status"
+  echo "Mode: $(astra_mode)"
+  echo "Kernel: $(uname -r) ($(dpkg --print-architecture 2>/dev/null || uname -m))"
+  if [ -r /proc/cmdline ]; then
+    echo "Kernel command line: $(cat /proc/cmdline)"
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    state="$(systemctl is-system-running 2>/dev/null || true)"
+    case "$state" in
+      running) ok "systemd state is running" ;;
+      degraded) fail "systemd state is degraded (failed units present)" ;;
+      starting|initializing|maintenance|stopping)
+        warn "systemd state is ${state}"
+        ;;
+      *) fail "systemd state is ${state:-unknown}" ;;
+    esac
+    failed="$(systemctl --failed --no-legend --plain --no-pager 2>/dev/null | awk 'NF > 0 { print $1 }' | tr '\n' ' ')"
+    if [ -z "$failed" ]; then
+      ok "no failed systemd units"
+    else
+      fail "failed systemd units: $failed"
+      systemctl --failed --no-pager --plain 2>/dev/null | sed 's/^/  /' || true
+    fi
+  else
+    fail "systemctl is unavailable"
+  fi
+
+  echo "Boot artifacts, mount and filesystem checks:"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    echo "  $line"
+    kind="${line%% *}"
+    msg="${line#* }"
+    case "$kind" in
+      FAIL) failures=$((failures + 1)) ;;
+      WARN) warnings=$((warnings + 1)) ;;
+      *) : ;;
+    esac
+  done < <({ collect_boot_artifact_verdicts; collect_fstab_issues; })
+
+  if command -v journalctl >/dev/null 2>&1; then
+    echo "Recent error-priority journal entries (this boot):"
+    journal_errors="$(journalctl -b -p 3 --no-pager -n 10 2>/dev/null || true)"
+    if [ -n "$journal_errors" ]; then
+      printf '%s\n' "$journal_errors" | sed 's/^/  /'
+    else
+      echo "  (none or journal not readable)"
+    fi
+    echo "Previous boot error-priority entries:"
+    prev_errors="$(journalctl -b -1 -p 3 --no-pager -n 10 2>/dev/null || true)"
+    if [ -n "$prev_errors" ]; then
+      printf '%s\n' "$prev_errors" | sed 's/^/  /'
+    else
+      echo "  (no previous boot errors or previous journal unavailable)"
+    fi
+  fi
+  echo "Summary: $failures failure(s), $warnings warning(s)"
+  [ "$failures" -eq 0 ]
+}
+
+network_usage() {
+  cat <<'EOF'
+Usage: astra-ctl network [status|repair]
+  status  Show NetworkManager state, devices, addresses, routes and DNS
+  repair  Restart NetworkManager and wait until it is active (requires root)
+EOF
+}
+
+cmd_network() {
+  local sub="${1:-status}" nm_state rc=0 i state devices_out
+  case "$sub" in
+    status)
+      if ! command -v nmcli >/dev/null 2>&1; then
+        echo "astra-ctl network: nmcli is not available" >&2
+        return 1
+      fi
+      nm_state="$(systemctl is-active NetworkManager.service 2>/dev/null || true)"
+      echo "NetworkManager: ${nm_state:-unknown}"
+      [ "$nm_state" = "active" ] || rc=1
+      echo "Devices:"
+      if ! devices_out="$(nmcli -t -f DEVICE,TYPE,STATE device status 2>&1)"; then
+        rc=1
+      fi
+      printf '%s\n' "$devices_out" | sed 's/^/  /'
+      echo "Addresses:"
+      ip -brief addr show 2>&1 | sed 's/^/  /' || true
+      echo "Default routes:"
+      { ip -4 route show default 2>/dev/null || true; ip -6 route show default 2>/dev/null || true; } | sed 's/^/  /'
+      echo "DNS servers: $(dns_servers | tr '\n' ' ')"
+      if [ "$rc" -eq 0 ]; then
+        echo "ASTRA-NETWORK-STATUS: PASS NetworkManager=active"
+      else
+        echo "ASTRA-NETWORK-STATUS: FAIL NetworkManager=${nm_state:-unknown}"
+      fi
+      return "$rc"
+      ;;
+    repair)
+      if [ "$(id -u)" -ne 0 ]; then
+        echo "astra-ctl network repair must run as root" >&2
+        return 1
+      fi
+      if ! command -v systemctl >/dev/null 2>&1 || ! command -v nmcli >/dev/null 2>&1; then
+        echo "astra-ctl network repair: systemctl and nmcli are required" >&2
+        return 1
+      fi
+      echo "==> Restarting NetworkManager"
+      if ! systemctl restart NetworkManager.service; then
+        echo "ASTRA-NETWORK-REPAIR: FAIL NetworkManager restart failed" >&2
+        return 1
+      fi
+      state=""
+      for i in $(seq 1 30); do
+        state="$(systemctl is-active NetworkManager.service 2>/dev/null || true)"
+        [ "$state" = "active" ] && break
+        sleep 1
+      done
+      if [ "$state" != "active" ]; then
+        echo "ASTRA-NETWORK-REPAIR: FAIL NetworkManager state=${state:-unknown}" >&2
+        return 1
+      fi
+      echo "NetworkManager is active; device status:"
+      nmcli -t -f DEVICE,TYPE,STATE device status 2>&1 | sed 's/^/  /' || true
+      echo "ASTRA-NETWORK-REPAIR: PASS NetworkManager=active"
+      return 0
+      ;;
+    -h|--help|help)
+      network_usage
+      return 0
+      ;;
+    *)
+      echo "astra-ctl network: unknown subcommand '$sub'" >&2
+      network_usage >&2
+      return 2
+      ;;
+  esac
+}
+
+storage_usage() {
+  cat <<'EOF'
+Usage: astra-ctl storage [status|check]
+  Show block devices, root filesystem usage and validate /etc/fstab and
+  mounted filesystem state. Exits 1 on fstab or filesystem failures.
+EOF
+}
+
+cmd_storage() {
+  local sub="${1:-status}" failures=0 warnings=0 issues line kind msg
+  case "$sub" in
+    status|check) ;;
+    -h|--help|help)
+      storage_usage
+      return 0
+      ;;
+    *)
+      echo "astra-ctl storage: unknown subcommand '$sub'" >&2
+      storage_usage >&2
+      return 2
+      ;;
+  esac
+  fail() { printf 'FAIL %s\n' "$*"; failures=$((failures + 1)); }
+  warn() { printf 'WARN %s\n' "$*"; warnings=$((warnings + 1)); }
+
+  echo "Astra OS storage status"
+  echo "Mode: $(astra_mode)"
+  echo "Block devices:"
+  if command -v lsblk >/dev/null 2>&1; then
+    lsblk -o NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS 2>&1 | sed 's/^/  /' || true
+  else
+    echo "  lsblk unavailable"
+  fi
+  echo "Root filesystem usage:"
+  df -hT / 2>&1 | sed 's/^/  /' || true
+  echo "Filesystem table and mount checks:"
+  if ! core_available; then
+    fail "core helper library is missing ($CORE_LIB)"
+  else
+    issues="$(collect_fstab_issues)"
+    if [ -z "$issues" ]; then
+      echo "  OK all fstab and mount checks passed"
+    else
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        kind="${line%% *}"
+        msg="${line#* }"
+        case "$kind" in
+          FAIL) echo "  $line"; failures=$((failures + 1)) ;;
+          WARN) echo "  $line"; warnings=$((warnings + 1)) ;;
+          OK) echo "  $line" ;;
+        esac
+      done <<< "$issues"
+    fi
+  fi
+  echo "Summary: $failures failure(s), $warnings warning(s)"
+  [ "$failures" -eq 0 ]
+}
+
+# ------------------------------------------------------------ user management
+
+user_require_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "astra-ctl user: must run as root" >&2
+    return 1
+  fi
+}
+
+local_account_exists() {
+  awk -F: -v u="$1" '$1 == u { found = 1 } END { exit !found }' /etc/passwd 2>/dev/null
+}
+
+local_group_exists() {
+  awk -F: -v g="$1" '$1 == g { found = 1 } END { exit !found }' /etc/group 2>/dev/null
+}
+
+local_group_gid() {
+  awk -F: -v g="$1" '$1 == g { print $3; exit }' /etc/group 2>/dev/null
+}
+
+local_group_members() {
+  awk -F: -v g="$1" '$1 == g { print $4; exit }' /etc/group 2>/dev/null
+}
+
+local_passwd_field() {
+  local user="$1" field="$2"
+  awk -F: -v u="$user" -v f="$field" '$1 == u { print $f; exit }' /etc/passwd 2>/dev/null
+}
+
+user_local_groups_csv() {
+  local user="$1" primary_gid="$2"
+  awk -F: -v u="$user" -v pgid="$primary_gid" '
+    {
+      hit = ($3 == pgid)
+      n = split($4, members, ",")
+      for (i = 1; i <= n; i++) if (members[i] == u) hit = 1
+      if (hit) names[++count] = $1
+    }
+    END {
+      for (i = 1; i <= count; i++)
+        for (j = i + 1; j <= count; j++)
+          if (names[j] < names[i]) { t = names[i]; names[i] = names[j]; names[j] = t }
+      for (i = 1; i <= count; i++) printf "%s%s", (i > 1 ? "," : ""), names[i]
+    }
+  ' /etc/group
+}
+
+user_in_group_by_name() {
+  local user="$1" group="$2"
+  id -nG "$user" 2>/dev/null | tr ' ' '\n' | grep -qxF -- "$group"
+}
+
+user_is_admin() {
+  id -nG "$1" 2>/dev/null | tr ' ' '\n' | grep -qxE 'sudo|astra-tui'
+}
+
+user_admin_count() {
+  awk -F: '
+    FILENAME == ARGV[1] {
+      if ($1 == "sudo" || $1 == "astra-tui") {
+        n = split($4, members, ",")
+        for (i = 1; i <= n; i++) if (members[i] != "") adm[members[i]] = 1
+      }
+      next
+    }
+    {
+      uid = $3 + 0
+      if (uid >= 1000 && uid <= 60000 && ($1 in adm)) count++
+    }
+    END { print count + 0 }
+  ' /etc/group /etc/passwd
+}
+
+user_is_logged_in() {
+  local target="$1" current
+  for current in "${SUDO_USER:-}" "${USER:-}" "${LOGNAME:-}"; do
+    if [ -n "$current" ] && [ "$current" = "$target" ]; then
+      return 0
+    fi
+  done
+  if command -v who >/dev/null 2>&1 && who 2>/dev/null | awk '{ print $1 }' | grep -qxF -- "$target"; then
+    return 0
+  fi
+  return 1
+}
+
+user_read_password() {
+  local file="${1:-}" use_stdin="${2:-0}" pw=""
+  if [ -n "$file" ]; then
+    if [ ! -r "$file" ]; then
+      echo "astra-ctl user: cannot read password file: $file" >&2
+      return 1
+    fi
+    IFS= read -r pw < "$file" || true
+  elif [ "$use_stdin" -eq 1 ]; then
+    IFS= read -r pw || true
+  else
+    echo "astra-ctl user: a password source is required (--password-file FILE or --password-stdin)" >&2
+    return 1
+  fi
+  pw="${pw%$'\r'}"
+  printf '%s' "$pw"
+}
+
+user_usage() {
+  cat <<'EOF'
+Usage: astra-ctl user <command> [arguments]
+
+Commands:
+  list                                      List local login accounts and groups (read-only)
+  check                                     Audit passwd/group/shadow consistency
+  add USER [--fullname NAME] (--password-file FILE | --password-stdin)
+  delete USER                               Delete a local account and its home directory
+  passwd USER (--password-file FILE | --password-stdin)
+  lock USER                                 Lock the account password (usermod -L)
+  unlock USER                               Unlock a password hash (refuses no-hash accounts)
+  add-group USER GROUP                      Add a user to a supplementary group
+  remove-group USER GROUP                   Remove a user from a supplementary group
+  create-group GROUP                        Create a supplementary group
+  delete-group GROUP                        Delete an empty non-system group
+EOF
+}
+
+cmd_user() {
+  local sub="${1:-list}"
+  shift 2>/dev/null || true
+  case "$sub" in
+    list)
+      local name pass uid gid gecos home shell groups admin state
+      while IFS=: read -r name pass uid gid gecos home shell; do
+        case "$uid" in ''|*[!0-9]*) continue ;; esac
+        if [ "$uid" -ne 0 ] && { [ "$uid" -lt 1000 ] || [ "$uid" -gt 60000 ]; }; then
+          continue
+        fi
+        groups="$(user_local_groups_csv "$name" "$gid")"
+        admin=no
+        case ",$groups," in
+          *,sudo,*|*,astra-tui,*) admin=yes ;;
+        esac
+        if [ "$(id -u)" -eq 0 ] && [ -r /etc/shadow ] && core_available; then
+          state="$(core_shadow_state /etc/shadow "$name")"
+        else
+          state=unknown
+        fi
+        echo "user=$name uid=$uid gid=$gid admin=$admin password=$state groups=${groups:-none}"
+      done < /etc/passwd
+      return 0
+      ;;
+    check)
+      if ! core_available; then
+        echo "astra-ctl user check: required helper library $CORE_LIB is missing" >&2
+        return 1
+      fi
+      local issues line kind msg failures=0 warnings=0
+      if [ "$(id -u)" -eq 0 ] && [ -r /etc/shadow ]; then
+        issues="$(core_userdb_audit /etc/passwd /etc/group /etc/shadow)"
+      else
+        issues="$(core_userdb_audit /etc/passwd /etc/group)"
+      fi
+      if [ -z "$issues" ]; then
+        echo "USER-CHECK: PASS failures=0 warnings=0"
+        return 0
+      fi
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        echo "$line"
+        kind="${line%% *}"
+        msg="${line#* }"
+        case "$kind" in
+          FAIL) failures=$((failures + 1)) ;;
+          WARN) warnings=$((warnings + 1)) ;;
+        esac
+      done <<< "$issues"
+      if [ "$failures" -eq 0 ]; then
+        echo "USER-CHECK: PASS failures=$failures warnings=$warnings"
+        return 0
+      fi
+      echo "USER-CHECK: FAIL failures=$failures warnings=$warnings"
+      return 1
+      ;;
+    add)
+      user_require_root || return 1
+      core_available || { echo "astra-ctl user: required helper library $CORE_LIB is missing" >&2; return 1; }
+      local user="" fullname="" pwfile="" stdin_mode=0 pw
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --fullname)
+            [ "$#" -ge 2 ] || { echo "astra-ctl user add: --fullname requires a value" >&2; return 2; }
+            fullname="$2"; shift ;;
+          --password-file)
+            [ "$#" -ge 2 ] || { echo "astra-ctl user add: --password-file requires a path" >&2; return 2; }
+            pwfile="$2"; shift ;;
+          --password-stdin) stdin_mode=1 ;;
+          -*) echo "astra-ctl user add: unknown option '$1'" >&2; return 2 ;;
+          *)
+            [ -z "$user" ] || { echo "astra-ctl user add: unexpected argument '$1'" >&2; return 2; }
+            user="$1" ;;
+        esac
+        shift
+      done
+      core_validate_username "$user" || { echo "astra-ctl user add: invalid username '$user'" >&2; return 2; }
+      local_account_exists "$user" && { echo "astra-ctl user add: account '$user' already exists" >&2; return 1; }
+      fullname="${fullname:-Astra User}"
+      core_validate_fullname "$fullname" || { echo "astra-ctl user add: invalid full name" >&2; return 2; }
+      pw="$(user_read_password "$pwfile" "$stdin_mode")" || return 1
+      core_validate_password "$pw" || { echo "astra-ctl user add: password must be 6-128 characters without control characters or ':'" >&2; return 2; }
+      if ! adduser --disabled-password --gecos "$fullname" "$user" >/dev/null 2>&1; then
+        echo "astra-ctl user add: adduser failed for '$user'" >&2
+        return 1
+      fi
+      if ! printf '%s:%s\n' "$user" "$pw" | chpasswd >/dev/null 2>&1; then
+        echo "astra-ctl user add: chpasswd failed; rolling back account '$user'" >&2
+        userdel -r "$user" >/dev/null 2>&1 || true
+        return 1
+      fi
+      if ! local_account_exists "$user" || ! id "$user" >/dev/null 2>&1; then
+        echo "astra-ctl user add: verification failed after creating '$user'" >&2
+        return 1
+      fi
+      echo "USER-ADD: PASS user=$user"
+      return 0
+      ;;
+    delete)
+      user_require_root || return 1
+      [ "$#" -eq 1 ] || { echo "astra-ctl user delete: usage: delete USER" >&2; return 2; }
+      local user="$1" home
+      local_account_exists "$user" || { echo "astra-ctl user delete: account '$user' does not exist" >&2; return 1; }
+      if [ "$user" = "root" ]; then
+        echo "astra-ctl user delete: refusing to delete root" >&2
+        return 1
+      fi
+      if user_is_logged_in "$user"; then
+        echo "astra-ctl user delete: refusing to delete '$user' while logged in" >&2
+        return 1
+      fi
+      if user_is_admin "$user" && [ "$(user_admin_count)" -le 1 ]; then
+        echo "astra-ctl user delete: refusing to delete the only administrative account '$user'" >&2
+        return 1
+      fi
+      home="$(local_passwd_field "$user" 6)"
+      if [ -n "$home" ] && [ -d "$home" ]; then
+        if ! userdel -r "$user" >/dev/null 2>&1; then
+          echo "astra-ctl user delete: userdel -r failed for '$user'" >&2
+          return 1
+        fi
+      else
+        if ! userdel "$user" >/dev/null 2>&1; then
+          echo "astra-ctl user delete: userdel failed for '$user'" >&2
+          return 1
+        fi
+      fi
+      if local_account_exists "$user"; then
+        echo "astra-ctl user delete: account '$user' still present after userdel" >&2
+        return 1
+      fi
+      echo "USER-DELETE: PASS user=$user"
+      return 0
+      ;;
+    passwd)
+      user_require_root || return 1
+      core_available || { echo "astra-ctl user: required helper library $CORE_LIB is missing" >&2; return 1; }
+      local user="" pwfile="" stdin_mode=0 pw
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --password-file)
+            [ "$#" -ge 2 ] || { echo "astra-ctl user passwd: --password-file requires a path" >&2; return 2; }
+            pwfile="$2"; shift ;;
+          --password-stdin) stdin_mode=1 ;;
+          -*) echo "astra-ctl user passwd: unknown option '$1'" >&2; return 2 ;;
+          *)
+            [ -z "$user" ] || { echo "astra-ctl user passwd: unexpected argument '$1'" >&2; return 2; }
+            user="$1" ;;
+        esac
+        shift
+      done
+      [ -n "$user" ] || { echo "astra-ctl user passwd: username required" >&2; return 2; }
+      local_account_exists "$user" || { echo "astra-ctl user passwd: account '$user' does not exist" >&2; return 1; }
+      pw="$(user_read_password "$pwfile" "$stdin_mode")" || return 1
+      core_validate_password "$pw" || { echo "astra-ctl user passwd: password must be 6-128 characters without control characters or ':'" >&2; return 2; }
+      if ! printf '%s:%s\n' "$user" "$pw" | chpasswd >/dev/null 2>&1; then
+        echo "astra-ctl user passwd: chpasswd failed for '$user'" >&2
+        return 1
+      fi
+      echo "USER-PASSWD: PASS user=$user"
+      return 0
+      ;;
+    lock)
+      user_require_root || return 1
+      [ "$#" -eq 1 ] || { echo "astra-ctl user lock: usage: lock USER" >&2; return 2; }
+      local user="$1" state
+      local_account_exists "$user" || { echo "astra-ctl user lock: account '$user' does not exist" >&2; return 1; }
+      if ! usermod -L "$user" >/dev/null 2>&1; then
+        echo "astra-ctl user lock: usermod -L failed for '$user'" >&2
+        return 1
+      fi
+      if core_available && [ -r /etc/shadow ]; then
+        state="$(core_shadow_state /etc/shadow "$user")"
+        case "$state" in
+          locked|locked-no-hash) : ;;
+          *) echo "astra-ctl user lock: verification failed for '$user' (state=$state)" >&2; return 1 ;;
+        esac
+      fi
+      echo "USER-LOCK: PASS user=$user"
+      return 0
+      ;;
+    unlock)
+      user_require_root || return 1
+      [ "$#" -eq 1 ] || { echo "astra-ctl user unlock: usage: unlock USER" >&2; return 2; }
+      local user="$1" state
+      local_account_exists "$user" || { echo "astra-ctl user unlock: account '$user' does not exist" >&2; return 1; }
+      if core_available && [ -r /etc/shadow ]; then
+        state="$(core_shadow_state /etc/shadow "$user")"
+        case "$state" in
+          unlocked)
+            echo "USER-UNLOCK: PASS user=$user already-unlocked"
+            return 0
+            ;;
+          locked) : ;;
+          locked-no-hash|no-password)
+            echo "astra-ctl user unlock: '$user' has no usable password hash; set a password first (astra-ctl user passwd $user)" >&2
+            return 1
+            ;;
+          *)
+            echo "astra-ctl user unlock: cannot read password state for '$user'" >&2
+            return 1
+            ;;
+        esac
+      fi
+      if ! usermod -U "$user" >/dev/null 2>&1; then
+        echo "astra-ctl user unlock: usermod -U failed for '$user'" >&2
+        return 1
+      fi
+      if core_available && [ -r /etc/shadow ]; then
+        state="$(core_shadow_state /etc/shadow "$user")"
+        if [ "$state" != "unlocked" ]; then
+          echo "astra-ctl user unlock: verification failed for '$user' (state=$state)" >&2
+          return 1
+        fi
+      fi
+      echo "USER-UNLOCK: PASS user=$user"
+      return 0
+      ;;
+    add-group)
+      user_require_root || return 1
+      [ "$#" -eq 2 ] || { echo "astra-ctl user add-group: usage: add-group USER GROUP" >&2; return 2; }
+      local user="$1" group="$2"
+      local_account_exists "$user" || { echo "astra-ctl user add-group: account '$user' does not exist" >&2; return 1; }
+      core_validate_group_name "$group" || { echo "astra-ctl user add-group: invalid group name '$group'" >&2; return 2; }
+      local_group_exists "$group" || { echo "astra-ctl user add-group: group '$group' does not exist" >&2; return 1; }
+      if user_in_group_by_name "$user" "$group"; then
+        echo "USER-ADD-GROUP: PASS user=$user group=$group already-member"
+        return 0
+      fi
+      if ! usermod -aG "$group" "$user" >/dev/null 2>&1; then
+        echo "astra-ctl user add-group: usermod failed for '$user'/'$group'" >&2
+        return 1
+      fi
+      if ! user_in_group_by_name "$user" "$group"; then
+        echo "astra-ctl user add-group: verification failed for '$user'/'$group'" >&2
+        return 1
+      fi
+      echo "USER-ADD-GROUP: PASS user=$user group=$group"
+      return 0
+      ;;
+    remove-group)
+      user_require_root || return 1
+      [ "$#" -eq 2 ] || { echo "astra-ctl user remove-group: usage: remove-group USER GROUP" >&2; return 2; }
+      local user="$1" group="$2" pgid gid remaining
+      local_account_exists "$user" || { echo "astra-ctl user remove-group: account '$user' does not exist" >&2; return 1; }
+      core_validate_group_name "$group" || { echo "astra-ctl user remove-group: invalid group name '$group'" >&2; return 2; }
+      local_group_exists "$group" || { echo "astra-ctl user remove-group: group '$group' does not exist" >&2; return 1; }
+      pgid="$(local_passwd_field "$user" 4)"
+      gid="$(local_group_gid "$group")"
+      if [ -n "$pgid" ] && [ "$pgid" = "$gid" ]; then
+        echo "astra-ctl user remove-group: '$group' is the primary group of '$user'" >&2
+        return 1
+      fi
+      if ! user_in_group_by_name "$user" "$group"; then
+        echo "astra-ctl user remove-group: '$user' is not a member of '$group'" >&2
+        return 1
+      fi
+      if [ "$group" = "sudo" ] || [ "$group" = "astra-tui" ]; then
+        if user_is_admin "$user"; then
+          remaining="$(id -nG "$user" 2>/dev/null | tr ' ' '\n' | grep -E '^(sudo|astra-tui)$' | grep -vxF -- "$group" | wc -l | tr -d ' ')"
+          if [ "$remaining" -eq 0 ] && [ "$(user_admin_count)" -le 1 ]; then
+            echo "astra-ctl user remove-group: refusing to remove the only administrative account '$user' from its last administrative group" >&2
+            return 1
+          fi
+        fi
+      fi
+      command -v gpasswd >/dev/null 2>&1 || { echo "astra-ctl user remove-group: gpasswd is missing" >&2; return 1; }
+      if ! gpasswd -d "$user" "$group" >/dev/null 2>&1; then
+        echo "astra-ctl user remove-group: gpasswd failed for '$user'/'$group'" >&2
+        return 1
+      fi
+      if user_in_group_by_name "$user" "$group"; then
+        echo "astra-ctl user remove-group: verification failed for '$user'/'$group'" >&2
+        return 1
+      fi
+      echo "USER-REMOVE-GROUP: PASS user=$user group=$group"
+      return 0
+      ;;
+    create-group)
+      user_require_root || return 1
+      [ "$#" -eq 1 ] || { echo "astra-ctl user create-group: usage: create-group GROUP" >&2; return 2; }
+      local group="$1"
+      core_validate_group_name "$group" || { echo "astra-ctl user create-group: invalid group name '$group'" >&2; return 2; }
+      local_group_exists "$group" && { echo "astra-ctl user create-group: group '$group' already exists" >&2; return 1; }
+      if ! groupadd "$group" >/dev/null 2>&1; then
+        echo "astra-ctl user create-group: groupadd failed for '$group'" >&2
+        return 1
+      fi
+      local_group_exists "$group" || { echo "astra-ctl user create-group: verification failed for '$group'" >&2; return 1; }
+      echo "GROUP-CREATE: PASS group=$group"
+      return 0
+      ;;
+    delete-group)
+      user_require_root || return 1
+      [ "$#" -eq 1 ] || { echo "astra-ctl user delete-group: usage: delete-group GROUP" >&2; return 2; }
+      local group="$1" gid members primary_user
+      local_group_exists "$group" || { echo "astra-ctl user delete-group: group '$group' does not exist" >&2; return 1; }
+      gid="$(local_group_gid "$group")"
+      case "$gid" in
+        ''|*[!0-9]*) echo "astra-ctl user delete-group: invalid GID for '$group'" >&2; return 1 ;;
+      esac
+      if [ "$gid" -lt 1000 ] || [ "$gid" -eq 65534 ]; then
+        echo "astra-ctl user delete-group: refusing to delete system group '$group' (GID $gid)" >&2
+        return 1
+      fi
+      members="$(local_group_members "$group")"
+      if [ -n "$members" ]; then
+        echo "astra-ctl user delete-group: group '$group' still has members: $members" >&2
+        return 1
+      fi
+      primary_user="$(awk -F: -v gid="$gid" '$4 == gid { print $1; exit }' /etc/passwd 2>/dev/null || true)"
+      if [ -n "$primary_user" ]; then
+        echo "astra-ctl user delete-group: group '$group' is the primary group of '$primary_user'" >&2
+        return 1
+      fi
+      if ! groupdel "$group" >/dev/null 2>&1; then
+        echo "astra-ctl user delete-group: groupdel failed for '$group'" >&2
+        return 1
+      fi
+      if local_group_exists "$group"; then
+        echo "astra-ctl user delete-group: verification failed for '$group'" >&2
+        return 1
+      fi
+      echo "GROUP-DELETE: PASS group=$group"
+      return 0
+      ;;
+    -h|--help|help)
+      user_usage
+      return 0
+      ;;
+    *)
+      echo "astra-ctl user: unknown subcommand '$sub'" >&2
+      user_usage >&2
+      return 2
+      ;;
+  esac
+}
+
 cmd_help() {
   cat <<'EOF'
 astra-ctl — Astra OS information and health helper
@@ -998,10 +1944,14 @@ Usage: astra-ctl <command> [arguments]
 Commands:
   info                Show release, hardware, network, storage and service summary
   health              Run read-only health checks (exit 1 on failures)
+  boot-status         Diagnose current boot, failed units, boot artifacts and journal errors
   logs [lines]        Show error-priority journal entries from this boot
   report [file]       Generate a comprehensive diagnostic report (or write to file)
   hwinfo [--machine] [file]  Collect hardware/firmware validation data (redacted; mode 0600 when written to a file)
-  repair              Repair package state (dpkg --configure -a, apt-get -f install)
+  storage [status]    Show block devices and validate fstab/mount state
+  network [status|repair]  Show network state or restart NetworkManager safely (root)
+  user <command>      Manage and audit local users and groups (see 'astra-ctl user help')
+  repair              Repair package state (dpkg --configure -a, apt-get -f install, apt-get check)
   mode                Print 'live' or 'installed'
   version             Print the Astra OS version
   selftest            Run the full Astra OS self-test
@@ -1017,9 +1967,13 @@ EOF
 case "$CMD" in
   info) cmd_info ;;
   health) cmd_health ;;
+  boot-status|boot) cmd_boot_status "${@:2}" ;;
   logs) cmd_logs "${2:-}" ;;
   report) cmd_report "${2:-}" ;;
   hwinfo) cmd_hwinfo "${@:2}" ;;
+  storage) cmd_storage "${@:2}" ;;
+  network) cmd_network "${@:2}" ;;
+  user|users) cmd_user "${@:2}" ;;
   repair) cmd_repair ;;
   mode) cmd_mode ;;
   version) cmd_version ;;

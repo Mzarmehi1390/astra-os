@@ -27,12 +27,15 @@ for f in \
   packages/astra-base-files/rootfs/usr/bin/astra-firstboot \
   packages/astra-base-files/rootfs/usr/bin/astra-network-test \
   packages/astra-base-files/rootfs/usr/bin/astra-boot-repair \
+  packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
+  packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery \
   packages/astra-installer/rootfs/usr/bin/astra-installer \
   packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh \
   scripts/build-dualboot-os.sh \
   scripts/build-windows-fixture.sh \
   scripts/build-lvm-fixture.sh \
   scripts/verify-release-artifacts.sh \
+  tests/unit/test-core.sh \
   tests/qemu/dualboot.sh \
   tests/qemu/windows-dualboot.sh \
   tests/qemu/lvm.sh \
@@ -139,6 +142,31 @@ grep -q 'idle_cpu_busy_min_pct' packages/astra-base-files/rootfs/usr/bin/astra-b
 grep -q 'terminal_spawn_ready_ms' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks embedded terminal startup metric"
 grep -q 'terminal_roundtrip_ms' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks embedded terminal round-trip metric"
 grep -q 'astra-firstboot' packages/astra-base-files/rootfs/etc/sudoers.d/astra-tui || err "sudoers rule for astra-firstboot missing"
+
+# Cycle 5 core-system completion: shared audit library, boot/user/network/storage
+# helpers, package lock guard and GRUB recovery entry are wired and tested.
+grep -q 'core_userdb_audit' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks userdb audit"
+grep -q 'core_fstab_audit' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks fstab audit"
+grep -q 'core_lock_file_busy' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks lock guard"
+grep -q 'cmd_boot_status' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks boot-status"
+grep -q 'cmd_user' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks user management"
+grep -q 'cmd_network' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks network helper"
+grep -q 'cmd_storage' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks storage check"
+grep -q 'ASTRA-NETWORK-REPAIR: PASS' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "network repair lacks PASS marker"
+grep -q 'USER-CHECK:' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "user check lacks marker"
+grep -q 'another package manager is running' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "repair lacks package-manager lock guard"
+grep -q 'core_lock_file_busy' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "repair does not use lock guard"
+grep -q 'Astra OS (recovery shell' packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery || err "GRUB recovery entry missing"
+grep -q 'init=/bin/bash' packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery || err "GRUB recovery entry lacks init=/bin/bash"
+grep -q '41_astra_recovery' packages/astra-base-files/DEBIAN/postinst || err "postinst does not set GRUB recovery script mode"
+grep -q 'group_and_user_management_input_validation_flows' astra-tui/src/app.rs || err "TUI user/group validation tests missing"
+grep -q 'package_search_job_completion_populates_results_without_modal' astra-tui/src/app.rs || err "TUI non-blocking package search test missing"
+grep -q 'unexpected_child_exit_is_detected_and_output_drained' astra-tui/src/terminal.rs || err "terminal unexpected-exit test missing"
+grep -q 'astra-ctl boot-status' tests/qemu/installed-login.py || err "QEMU installed test lacks boot-status check"
+grep -q 'astra-ctl user add' tests/qemu/installed-login.py || err "QEMU installed test lacks user lifecycle check"
+grep -q 'astra-ctl storage' tests/qemu/installed-login.py || err "QEMU installed test lacks storage check"
+grep -q 'astra-ctl network repair' packages/astra-base-files/rootfs/usr/bin/astra-network-test || err "network-test does not exercise astra-ctl network repair"
+grep -q 'Astra OS (recovery shell' tests/qemu/installed-login.py || err "QEMU installed test lacks GRUB recovery entry assertion"
 
 # Security defaults: signed HTTPS repositories and conservative kernel settings.
 grep -q '^deb https://' packages/astra-base-files/rootfs/usr/share/astra/apt/sources.list || err "APT sources are not HTTPS"

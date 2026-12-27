@@ -803,4 +803,22 @@ mod tests {
         assert!(term.is_closed(), "shell session did not close on exit");
         term.close();
     }
+
+    #[test]
+    fn unexpected_child_exit_is_detected_and_output_drained() {
+        if !Path::new("/bin/sh").exists() {
+            return;
+        }
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "printf 'TERM-EXIT-MARKER\\n'; exit 7"]);
+        cmd.env("PATH", FULL_PATH);
+        let mut term = EmbeddedTerminal::spawn_command(cmd, 12, 40).expect("spawn short command");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !term.drain() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(term.is_closed(), "terminal did not detect unexpected child exit");
+        assert!(term.screen_text().contains("TERM-EXIT-MARKER"), "child output missing");
+        term.close();
+    }
 }

@@ -26,29 +26,34 @@ jobs:
         run: cargo check --manifest-path astra-tui/Cargo.toml --all-targets --message-format=short
       - name: Rust unit tests
         run: cargo test --manifest-path astra-tui/Cargo.toml
-      - name: Shell syntax, config validation, security audit, installer unit tests
+      - name: Shell syntax, config validation, security audit, installer and core unit tests
         run: |
           bash tests/check-syntax.sh
           bash tests/config-validate.sh
           bash tests/security-audit.sh
           bash tests/unit/test-installer.sh
+          bash tests/unit/test-core.sh
+          python3 -m py_compile tests/qemu/installed-login.py
       - name: ShellCheck
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
           shellcheck -S warning -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/qemu/*.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/unit/test-core.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
+            packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || true
           shellcheck -S error -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/qemu/*.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/unit/test-core.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
+            packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh
           shellcheck -s sh -S error packages/astra-base-files/rootfs/etc/profile.d/astra-tui.sh
+          shellcheck -s sh -S error packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery
 
   build-amd64:
     name: Build ISO (amd64)
