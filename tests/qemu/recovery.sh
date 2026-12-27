@@ -6,8 +6,10 @@
 #   1. missing /boot/grub/grub.cfg (failed GRUB configuration generation)
 #   2. invalid root UUID in grub.cfg
 #   3. broken initramfs reference in grub.cfg
-#   4. missing EFI Astra/debian/BOOT bootloader files
+#   4. missing EFI Astra/debian/BOOT bootloader files (explicit --root)
 #   5. missing grub.cfg + /boot/grub + EFI files (incomplete bootloader install)
+#   6. missing kernel and initramfs images
+#   7. wrong --root (ESP instead of Astra root) must fail safely and not boot-break
 # Every boot uses fresh UEFI NVRAM variables (forcing the removable fallback
 # loader) to cover missing/reordered NVRAM boot entries as well.
 # Usage: tests/qemu/recovery.sh [amd64]
@@ -66,6 +68,7 @@ if [ "$rc" -ne 0 ]; then
   show_serial_tail "$SERIAL" 160
   die "baseline installation failed (result $rc)"
 fi
+grep -aq 'Pre-write validation OK' "$SERIAL" || die "baseline installation did not perform pre-write disk validation"
 wait_or_kill "$PID" 120
 PID=""
 
@@ -125,14 +128,22 @@ damage_scenario() {
       $SUDO rm -rf "$MNT/EFI/astra" "$MNT/EFI/debian" "$MNT/EFI/BOOT"
       detach_disk
       ;;
+    missing-kernel-initramfs)
+      mount_root
+      $SUDO rm -f "$MNT"/boot/vmlinuz-* "$MNT"/boot/initrd.img-*
+      detach_disk
+      ;;
     *) die "unknown recovery scenario: $scenario" ;;
   esac
 }
 
 run_repair() {
-  local scenario="$1"
+  local scenario="$1" trigger="boot-repair /dev/vda"
+  if [ "$scenario" = "missing-bootloader" ]; then
+    trigger="boot-repair-root /dev/vda2"
+  fi
   local test_iso="$WORK/repair-${scenario}.iso"
-  bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$test_iso" "boot-repair /dev/vda" >/dev/null
+  bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$test_iso" "$trigger" >/dev/null
   local vars="$WORK/vars-repair-${scenario}.fd"
   cp "$VARS_TEMPLATE" "$vars"
   UEFI_VARS_WORK="$vars"
@@ -140,7 +151,7 @@ run_repair() {
   build_qemu_args "$ARCH" "$FIRMWARE" "$serial" QEMU
   add_disk_args "$DISK" raw hd0 QEMU
   add_cdrom_args "$test_iso" QEMU
-  log "Scenario '$scenario': booting live ISO with astra-boot-repair"
+  log "Scenario '$scenario': booting live ISO with trigger '$trigger'"
   "${QEMU[@]}" >"$WORK/repair-${scenario}.out" 2>"$WORK/repair-${scenario}.err" &
   PID=$!
   set +e
@@ -150,6 +161,12 @@ run_repair() {
   if [ "$rc" -ne 0 ]; then
     show_serial_tail "$serial" 160
     die "boot repair failed for scenario '$scenario' (result $rc)"
+  fi
+  grep -aq 'ASTRA-BOOT-REPAIR: PASS .*firmware=uefi chain=signed' "$serial" \
+    || die "repair did not report the signed UEFI chain for scenario '$scenario'"
+  if [ "$scenario" = "missing-bootloader" ]; then
+    grep -aq 'ASTRA-BOOT-REPAIR: PASS root=/dev/vda2 ' "$serial" \
+      || die "explicit --root repair did not report root=/dev/vda2"
   fi
   wait_or_kill "$PID" 120
   PID=""
@@ -172,11 +189,37 @@ boot_check() {
   log "Scenario '$scenario': repaired system booted and powered off cleanly"
 }
 
-SCENARIOS=(grub-config-missing invalid-root-uuid broken-initramfs missing-bootloader incomplete-bootloader)
+SCENARIOS=(grub-config-missing invalid-root-uuid broken-initramfs missing-bootloader incomplete-bootloader missing-kernel-initramfs)
 for scenario in "${SCENARIOS[@]}"; do
   damage_scenario "$scenario"
   run_repair "$scenario"
   boot_check "$scenario"
 done
 
-log "recovery: PASS — all ${#SCENARIOS[@]} boot failure scenarios were repaired by astra-boot-repair and booted under fresh UEFI NVRAM."
+# Negative test: --root pointing at the ESP instead of the Astra root must fail
+# safely with a clear error and leave the repaired system bootable.
+WRONG_ISO="$WORK/repair-wrong-root.iso"
+bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$WRONG_ISO" "boot-repair-root /dev/vda1" >/dev/null
+cp "$VARS_TEMPLATE" "$WORK/vars-repair-wrong-root.fd"
+UEFI_VARS_WORK="$WORK/vars-repair-wrong-root.fd"
+build_qemu_args "$ARCH" "$FIRMWARE" "$WORK/repair-wrong-root.serial" QEMU
+add_disk_args "$DISK" raw hd0 QEMU
+add_cdrom_args "$WRONG_ISO" QEMU
+log "Negative scenario: boot-repair --root /dev/vda1 (ESP, not Astra root) must fail safely"
+"${QEMU[@]}" >"$WORK/repair-wrong-root.out" 2>"$WORK/repair-wrong-root.err" &
+PID=$!
+set +e
+wait_for_guest_marker "$PID" "$WORK/repair-wrong-root.serial" 'ASTRA-BOOT-REPAIR-TEST: FAIL' 'ASTRA-BOOT-REPAIR-TEST: PASS' "${REPAIR_TIMEOUT:-1200}"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+  show_serial_tail "$WORK/repair-wrong-root.serial" 120
+  die "wrong-root negative scenario did not fail as expected (result $rc)"
+fi
+grep -aq 'not an Astra OS root partition' "$WORK/repair-wrong-root.serial" \
+  || die "wrong-root failure did not include a clear error message"
+wait_or_kill "$PID" 120
+PID=""
+boot_check "after-wrong-root"
+
+log "recovery: PASS — all ${#SCENARIOS[@]} UEFI boot failure scenarios were repaired (signed chain verified) and booted under fresh UEFI NVRAM; explicit --root repair worked and wrong --root failed safely without breaking boot."

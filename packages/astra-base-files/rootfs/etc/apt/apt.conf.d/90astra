@@ -4,5 +4,7 @@ Acquire::Retries "3";
 Acquire::Languages "none";
 Acquire::AllowInsecureRepositories "false";
 Acquire::AllowDowngradeToInsecureRepositories "false";
+Acquire::https::Verify-Peer "true";
+Acquire::https::Verify-Host "true";
 APT::Get::AllowUnauthenticated "false";
 APT::Color "true";

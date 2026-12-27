@@ -39,6 +39,8 @@ else
 fi
 grep -q 'AllowInsecureRepositories "false"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT insecure repositories not disabled"
 grep -q 'AllowUnauthenticated "false"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT unauthenticated packages allowed"
+grep -q 'Acquire::https::Verify-Peer "true"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT HTTPS peer verification not explicit"
+grep -q 'Acquire::https::Verify-Host "true"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT HTTPS host verification not explicit"
 if grep -R -qE 'trusted=yes|\[trusted=yes\]' packages/astra-base-files/rootfs/etc/apt packages/astra-base-files/rootfs/usr/share/astra/apt; then
   err "APT configuration contains trusted=yes"
 else
@@ -65,14 +67,27 @@ done
 grep -q 'astra-network-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "networkd-disabled verification not wired into autotest"
 ok "duplicate networkd units disabled and tested"
 
-# Diagnostic/temp file handling.
+# Diagnostic/temp file handling and privacy of hardware reports.
 grep -q 'umask 077' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl reports do not use umask 077"
 grep -q 'mktemp' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl health does not use mktemp"
 grep -q 'mktemp' packages/astra-base-files/rootfs/usr/bin/astra-persistence || err "astra-persistence does not use mktemp"
+grep -q 'redact_sensitive' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl hwinfo does not redact sensitive values"
+grep -q 'mac_ssid_connection_names_serial' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl hwinfo machine output does not declare redaction"
+if grep -qE 'DEVICE,TYPE,STATE,CONNECTION|/etc/NetworkManager/system-connections|/etc/shadow|/proc/.*/environ' packages/astra-base-files/rootfs/usr/bin/astra-ctl; then
+  err "astra-ctl hwinfo may expose connection names or secret files"
+else
+  ok "hardware reports redact MAC/SSID/connection data and read no credential files"
+fi
 grep -q 'setpriv' astra-tui/src/terminal.rs || err "embedded terminal does not drop privileges via setpriv"
 grep -q 'env_remove("SUDO_USER")' astra-tui/src/terminal.rs || err "embedded terminal does not scrub SUDO_* environment"
 grep -q 'initgroups' astra-tui/src/shell.rs || err "full-screen shell hand-off does not drop privileges"
-ok "diagnostic permissions, temp files and PTY privilege drop verified"
+grep -q 'wifi_connect_job_spec' astra-tui/src/app.rs || err "TUI Wi-Fi connect helper missing"
+if grep -q 'args.push("password"' astra-tui/src/app.rs; then
+  err "TUI passes Wi-Fi passwords in nmcli argv"
+else
+  ok "TUI passes Wi-Fi passwords to nmcli via stdin, not argv"
+fi
+ok "diagnostic permissions, temp files, redaction and PTY privilege drop verified"
 
 # No world-writable files in shipped rootfs trees.
 ww="$(find packages/*/rootfs -type f -perm -o+w -print 2>/dev/null || true)"
@@ -82,17 +97,49 @@ else
   ok "no world-writable files in packaged rootfs"
 fi
 
-# Installer never passes passwords on stdin in interactive path? chpasswd uses stdin.
+# Installer password handling: chpasswd stdin, optional password file for
+# unattended mode; the QEMU automation must not pass passwords in argv.
 grep -q 'chpasswd' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not use chpasswd"
+grep -q -- '--password-file' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks --password-file"
+grep -q 'read_password_file' packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || err "installer helper lacks read_password_file"
+if grep -qE -- '--password[[:space:]]+astra-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest; then
+  err "autotest passes the installer password in argv"
+else
+  ok "autotest supplies installer password through a mode-0600 temp file"
+fi
 if grep -qE 'echo .*password.*\|.*passwd|passwd .*--stdin' packages/astra-installer/rootfs/usr/bin/astra-installer; then
   err "installer appears to pass password insecurely"
 else
   ok "installer password handling uses chpasswd stdin"
 fi
 
+# Installer and boot-repair safety validation.
+grep -q 'validate_disk_before_write' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks pre-write disk validation"
+grep -q 'require_whole_disk' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not reject logical volumes/partitions as targets"
+grep -q 'not an Astra OS root partition' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot-repair --root does not verify Astra root"
+grep -q 'refusing cross-disk boot repair' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot-repair does not verify ESP disk ownership"
+ok "installer pre-write validation and boot-repair device ownership checks present"
+
+# Benchmarks must never present incomplete boot timing as zero.
+grep -q 'boot_time_status' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks boot_time_status"
+grep -q 'boot_time_ms=unavailable' tests/qemu/benchmark.sh || err "benchmark harness does not reject incomplete boot time values" || true
+grep -q 'missing-kernel-initramfs' tests/qemu/recovery.sh || err "UEFI recovery test lacks missing kernel/initramfs scenario"
+grep -q 'chain=signed' tests/qemu/recovery.sh || err "UEFI recovery test does not verify signed chain"
+grep -q 'firmware=bios' tests/qemu/recovery-bios.sh || err "BIOS recovery test missing"
+ok "recovery and benchmark regression assertions present"
+
 # Release artifacts must never include test ISOs accidentally.
 grep -q 'astra-os-\*\.iso' .github/workflows/ci.yml || err "release workflow missing ISO artifacts"
 ok "release workflow publishes only versioned ISO/checksum/buildinfo globs"
+
+# Default network exposure: no SSH server package and hwinfo reports listeners.
+if grep -qE '^openssh-server$' live-build/config/package-lists/astra.list.chroot; then
+  err "openssh-server unexpectedly added"
+else
+  ok "no SSH server package in default image"
+fi
+grep -q 'ss -lntup' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "hwinfo does not report listening sockets"
+grep -q 'listening_tcp_count' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "hwinfo machine output lacks listening socket count"
 
 if [ "$fail" -eq 0 ]; then
   echo "security-audit: PASS"

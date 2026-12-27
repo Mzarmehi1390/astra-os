@@ -265,6 +265,29 @@ jobs:
         timeout-minutes: 45
         run: SECUREBOOT=1 bash tests/qemu/portable.sh amd64
 
+  secureboot-arm64:
+    name: Secure Boot validation (arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Secure Boot live ISO, signed chain, installed boot, kernel update, negative test
+        timeout-minutes: 120
+        run: bash tests/qemu/secureboot.sh arm64
+      - name: Secure Boot portable USB fallback boot (arm64)
+        timeout-minutes: 60
+        run: SECUREBOOT=1 bash tests/qemu/portable.sh arm64
+
   windows-dualboot-amd64:
     name: Windows-like dual-boot fixture (amd64 UEFI)
     needs: build-amd64
@@ -340,6 +363,26 @@ jobs:
         timeout-minutes: 110
         run: bash tests/qemu/recovery.sh amd64
 
+  recovery-bios-amd64:
+    name: BIOS bootloader recovery scenarios (amd64)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Repair failed BIOS GRUB/bootloader scenarios and verify boot
+        timeout-minutes: 110
+        run: bash tests/qemu/recovery-bios.sh amd64
+
   release-integrity:
     name: Release artifact integrity
     needs: [build-amd64, build-arm64]
@@ -389,7 +432,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, release-integrity]
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, release-integrity]
     runs-on: ubuntu-latest
     permissions:
       contents: write

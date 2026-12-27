@@ -111,6 +111,7 @@ add_cdrom_args "$TEST_ISO" QEMU
 log "Phase 1: booting live ISO for free-space dual-boot install (existing OS disk attached)"
 run_phase_qemu "$SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-1800}" "install"
 log "Guest reported: $(grep -a 'ASTRA-INSTALL-TEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
+grep -aq 'Pre-write validation OK' "$SERIAL" || die "dual-boot installation did not perform pre-write disk validation"
 
 # Phase 2: existing partitions and existing EFI files must be untouched.
 parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/partitions.after"

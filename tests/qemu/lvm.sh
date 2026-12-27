@@ -65,6 +65,7 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 grep -aq 'LVM physical volumes' "$SERIAL" || die "installer did not report detection of the LVM physical volume"
+grep -aq 'Pre-write validation OK' "$SERIAL" || die "installer did not perform pre-write disk validation"
 log "Guest reported: $(grep -a 'ASTRA-INSTALL-TEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
 log "Installer logged detection of the LVM physical volume"
 wait_or_kill "$PID" 120

@@ -100,6 +100,7 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 log "Guest reported: $(grep -a 'ASTRA-USB-INSTALL-TEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
+grep -aq 'Pre-write validation OK' "$SERIAL" || die "portable USB installation did not perform pre-write disk validation"
 if [ "$SECUREBOOT" = "1" ]; then
   grep -aq 'Secure Boot chain verified' "$SERIAL" || die "portable installation did not verify the signed Secure Boot chain"
   log "Portable USB installation verified the signed Secure Boot chain"

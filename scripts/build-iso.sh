@@ -119,6 +119,7 @@ mkdir -p "$WORK/config/includes.binary"
   echo "architecture=$ARCH"
   echo "suite=$SUITE"
   echo "commit=$ASTRA_COMMIT"
+  echo "uefi_secure_boot=enabled"
   echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$WORK/config/includes.binary/.astra-build-info"
 
@@ -174,11 +175,17 @@ lb config noauto \
   --iso-preparer "Astra OS build system" \
   --iso-publisher "Astra OS" \
   --iso-volume "ASTRA_OS_${VERSION}_${ARCH}" \
-  --uefi-secure-boot disable \
+  --uefi-secure-boot enable \
   "${LB_EXTRA[@]}"
 
 echo "==> Running live-build (this downloads Debian $SUITE packages)"
 lb build 2>&1 | tee "$WORK/astra-build.log"
+
+if ! grep -q 'UEFI Secure Boot support enabled' "$WORK/astra-build.log"; then
+  echo "error: live-build did not report UEFI Secure Boot support enabled (signed shim/GRUB missing?)" >&2
+  exit 1
+fi
+echo "==> Verified live-build used the signed UEFI Secure Boot shim/GRUB chain"
 
 ISO_SRC="$(find "$WORK" -maxdepth 1 -type f -name '*.iso' ! -name '*test*' | head -n 1 || true)"
 if [ -z "$ISO_SRC" ] || [ ! -s "$ISO_SRC" ]; then
@@ -212,6 +219,7 @@ version=$VERSION
 architecture=$ARCH
 suite=$SUITE
 commit=$ASTRA_COMMIT
+uefi_secure_boot=enabled
 iso=astra-os-$VERSION-$ARCH.iso
 iso_bytes=$(stat -c '%s' "$ISO_OUT")
 iso_sha256=$(sha256sum "$ISO_OUT" | awk '{print $1}')

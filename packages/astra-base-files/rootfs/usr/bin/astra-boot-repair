@@ -89,8 +89,11 @@ if [ -z "$ROOT_PART" ] && [ -z "$DISK" ]; then
 fi
 if [ -n "$ROOT_PART" ]; then
   [ -b "$ROOT_PART" ] || die "root partition does not exist: $ROOT_PART"
+  [ "$(lsblk -dn -o TYPE "$ROOT_PART" 2>/dev/null | tr -d '[:space:]')" = "part" ] \
+    || die "$ROOT_PART is not a partition; refusing to treat it as an Astra root partition"
   DISK="/dev/$(lsblk -no PKNAME "$ROOT_PART" 2>/dev/null | head -n 1)"
   [ -b "$DISK" ] || die "cannot determine parent disk for $ROOT_PART"
+  is_astra_root "$ROOT_PART" || die "$ROOT_PART is not an Astra OS root partition (ID=astra and /usr/bin missing)"
 else
   [ -b "$DISK" ] || die "target disk does not exist: $DISK"
   [ "$(lsblk -dn -o TYPE "$DISK" 2>/dev/null | tr -d '[:space:]')" = "disk" ] || die "not a whole disk: $DISK"
@@ -107,22 +110,34 @@ ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
 [ -n "$ROOT_UUID" ] || die "cannot read UUID of $ROOT_PART"
 log "==> Repairing Astra OS on $ROOT_PART (disk $DISK, root UUID $ROOT_UUID)"
 
-# Locate the ESP from the installed fstab, or fall back to the GPT ESP type.
+# Locate the ESP from the installed fstab, or fall back to the GPT ESP type on
+# the target disk only. Never touch an ESP that belongs to a different disk.
+fstab_has_esp=0
 if [ -f "$MNT/etc/fstab" ]; then
   esp_spec="$(awk '$2 == "/boot/efi" { print $1; exit }' "$MNT/etc/fstab" 2>/dev/null || true)"
-  case "$esp_spec" in
-    UUID=*)
-      ESP_PART="$(blkid -U "${esp_spec#UUID=}" 2>/dev/null || true)"
-      ;;
-    /dev/*)
-      ESP_PART="$esp_spec"
-      ;;
-  esac
+  if [ -n "$esp_spec" ]; then
+    fstab_has_esp=1
+    case "$esp_spec" in
+      UUID=*)
+        ESP_PART="$(blkid -U "${esp_spec#UUID=}" 2>/dev/null | head -n 1 || true)"
+        ;;
+      /dev/*)
+        ESP_PART="$esp_spec"
+        ;;
+    esac
+  fi
 fi
-if [ -z "$ESP_PART" ]; then
+if [ "$fstab_has_esp" -eq 1 ]; then
+  [ -n "$ESP_PART" ] || die "installed fstab references $esp_spec but no matching ESP exists; refusing to guess"
+  [ -b "$ESP_PART" ] || die "ESP from installed fstab is not a block device: $ESP_PART"
+  esp_disk="/dev/$(lsblk -no PKNAME "$ESP_PART" 2>/dev/null | head -n 1)"
+  [ "$esp_disk" = "$DISK" ] || die "ESP $ESP_PART belongs to disk $esp_disk, not target disk $DISK; refusing cross-disk boot repair"
+  [ "$(blkid -s TYPE -o value "$ESP_PART" 2>/dev/null || true)" = "vfat" ] || die "ESP $ESP_PART is not a vfat filesystem"
+else
   ESP_PART="$(lsblk -nrpo NAME,PARTTYPE "$DISK" 2>/dev/null | awk 'tolower($2) ~ /^c12a7328-f81f-11d2-ba4b-00a0c93ec93b$/ { print $1; exit }')"
 fi
-if [ -n "$ESP_PART" ] && [ -b "$ESP_PART" ]; then
+if [ -n "$ESP_PART" ]; then
+  [ -b "$ESP_PART" ] || die "EFI System Partition is not a block device: $ESP_PART"
   UEFI=1
   install -d -m 0755 "$MNT/boot/efi"
   mount "$ESP_PART" "$MNT/boot/efi" || die "cannot mount EFI System Partition $ESP_PART"
@@ -205,6 +220,29 @@ else
   in_target grub-install --target=i386-pc --boot-directory=/boot --recheck "$DISK" >/dev/null
 fi
 
+restore_boot_images() {
+  local kernel_ver="" k live_kernel live_initrd
+  for k in "$MNT"/boot/vmlinuz-*; do
+    [ -e "$k" ] || continue
+    kernel_ver="${k##*/vmlinuz-}"
+    break
+  done
+  if [ -z "$kernel_ver" ]; then
+    live_kernel="/boot/vmlinuz-$(uname -r)"
+    [ -s "$live_kernel" ] || die "no kernel image in target /boot and $live_kernel is not available on the live system"
+    cp -a "$live_kernel" "$MNT/boot/"
+    kernel_ver="$(uname -r)"
+    log "==> Restored missing kernel $(basename "$live_kernel") from the live system"
+  fi
+  if ! compgen -G "$MNT/boot/initrd.img-*" >/dev/null; then
+    live_initrd="/boot/initrd.img-$(uname -r)"
+    [ -s "$live_initrd" ] || die "no initramfs image in target /boot and $live_initrd is not available on the live system"
+    cp -a "$live_initrd" "$MNT/boot/initrd.img-$kernel_ver"
+    log "==> Restored missing initramfs initrd.img-$kernel_ver from the live system"
+  fi
+}
+
+restore_boot_images
 log "==> Regenerating GRUB configuration"
 in_target update-grub >/dev/null
 

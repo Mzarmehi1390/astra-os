@@ -180,7 +180,49 @@ def run_tool_tests(child):
     sh(child, "grep -q 'Astra OS hardware validation report' /tmp/astra-hwinfo.txt")
     sh(child, "grep -q '=== PCI ===' /tmp/astra-hwinfo.txt")
     sh(child, "grep -q '=== Network ===' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q '=== CPU and virtualization ===' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q '=== Input and console ===' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q '=== Listening sockets ===' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q 'SecureBoot:' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q 'Input responsiveness: manual test required' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q 'MAC addresses, Wi-Fi SSIDs and connection names are redacted' /tmp/astra-hwinfo.txt")
     sh(child, "grep -q 'End of hardware validation report' /tmp/astra-hwinfo.txt")
+    sh(child, "astra-ctl hwinfo --machine /tmp/astra-hwinfo-machine.txt", timeout=max(step_timeout, 120))
+    sh(child, "test \"$(stat -c '%a' /tmp/astra-hwinfo-machine.txt)\" = 600")
+    sh(child, "grep -q '^ASTRA-HWINFO: begin$' /tmp/astra-hwinfo-machine.txt")
+    sh(child, "grep -q '^ASTRA-HWINFO: format=1$' /tmp/astra-hwinfo-machine.txt")
+    sh(child, "grep -q '^ASTRA-HWINFO: end$' /tmp/astra-hwinfo-machine.txt")
+    for key in (
+        "firmware",
+        "secureboot",
+        "efi_vars",
+        "bootloader",
+        "cpu_model",
+        "cpu_architecture",
+        "cpu_flags",
+        "virtualization_hardware",
+        "mem_total_kib",
+        "disk_count",
+        "net_interface_count",
+        "input_responsiveness",
+        "terminal_type",
+        "unicode_capable",
+        "color_support",
+        "listening_tcp_count",
+    ):
+        sh(child, f"grep -q '^ASTRA-HWINFO: {key}=' /tmp/astra-hwinfo-machine.txt")
+    sh(child, "astra-ctl hwinfo --machine | grep -q '^ASTRA-HWINFO: end$'")
+    for report in ("/tmp/astra-hwinfo.txt", "/tmp/astra-hwinfo-machine.txt"):
+        sh(
+            child,
+            "test -z \"$(for f in /sys/class/net/*/address; do m=$(cat \"$f\" 2>/dev/null || true); "
+            "if [ -n \"$m\" ] && [ \"$m\" != \"00:00:00:00:00:00\" ] && grep -qi \"$m\" " + report + "; "
+            "then echo \"$m\"; fi; done)\"",
+        )
+    if sh_rc(child, "astra-ctl hwinfo --bogus >/dev/null 2>&1") != 2:
+        fail("astra-ctl hwinfo invalid option did not return exit code 2")
+    if sh_rc(child, "ss -lnt 2>/dev/null | awk 'NR>1 {print $4}' | grep -qE ':22$'") == 0:
+        fail("SSH port 22 is listening although no SSH server is installed")
     if sh_rc(child, "astra-firstboot --bogus >/dev/null 2>&1") != 2:
         fail("astra-firstboot invalid option did not return exit code 2")
 
@@ -226,7 +268,7 @@ def run_tool_tests(child):
     sh(child, "sudo -n sh -c 'test -d /var/lib/dpkg'")
     sh(child, "astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
     sh(child, "sudo -n rm -rf /tmp/astra-repair-pkg /tmp/astra-repair-test.deb /tmp/astra-repair-install.txt /tmp/astra-repair-retry-marker")
-    sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt /tmp/astra-hwinfo.txt")
+    sh(child, "rm -f /tmp/astra-report.txt /tmp/astra-logs.txt /tmp/persist-verify.txt /tmp/repair-denied.txt /tmp/persist-denied.txt /tmp/repair-install.txt /tmp/astra-hwinfo.txt /tmp/astra-hwinfo-machine.txt")
     print("installed-login: astra-ctl health/logs/report/repair, interrupted-package recovery, permissions, persistence and invalid-input checks passed", flush=True)
 
 
@@ -417,12 +459,56 @@ def main():
             run_interactive_firstboot(child)
 
             # Real installed-system measurements through astra-bench.
+            bench_metrics = {}
             send_line(child, "astra-bench")
             child.expect("ASTRA-BENCH: DONE", timeout=max(step_timeout, 180))
             for line in (child.before or "").splitlines():
                 marker = "ASTRA-BENCH: metric "
                 if marker in line:
-                    print("installed-bench: " + line[line.index(marker) + len("ASTRA-BENCH: "):].strip(), flush=True)
+                    payload = line[line.index(marker) + len(marker):].strip()
+                    print("installed-bench: ASTRA-BENCH: metric " + payload, flush=True)
+                    name = None
+                    value = None
+                    for token in payload.split():
+                        if token.startswith("name="):
+                            name = token.split("=", 1)[1]
+                        elif token.startswith("value="):
+                            value = token.split("=", 1)[1]
+                    if name is not None and value is not None:
+                        bench_metrics[name] = value
+            required_bench = (
+                "mem_total_kib",
+                "mem_used_kib",
+                "idle_cpu_busy_pct",
+                "idle_cpu_busy_min_pct",
+                "idle_cpu_busy_max_pct",
+                "idle_cpu_samples",
+                "active_mem_used_kib",
+                "boot_time_status",
+                "boot_time_ms",
+                "process_count",
+                "running_services",
+                "package_count",
+                "tui_check_ms",
+                "tui_selftest_ms",
+                "terminal_spawn_ready_ms",
+                "terminal_roundtrip_ms",
+                "uptime_ms",
+                "root_used_kib",
+            )
+            for key in required_bench:
+                if key not in bench_metrics:
+                    fail(f"installed benchmark missing required metric: {key}")
+            if bench_metrics.get("idle_cpu_samples") != "5":
+                fail(f"installed benchmark idle_cpu_samples is not 5: {bench_metrics.get('idle_cpu_samples')}")
+            if bench_metrics.get("boot_time_status") != "complete":
+                fail(f"installed benchmark boot_time_status is not complete: {bench_metrics.get('boot_time_status')}")
+            try:
+                boot_ms = int(bench_metrics.get("boot_time_ms", ""))
+            except ValueError:
+                fail(f"installed benchmark boot_time_ms is not numeric: {bench_metrics.get('boot_time_ms')}")
+            if boot_ms <= 0:
+                fail(f"installed benchmark boot_time_ms is not positive: {boot_ms}")
             expect_prompt(child, timeout=step_timeout)
 
             run_tui_terminal_tests(child)
@@ -432,7 +518,7 @@ def main():
                 sh(child, "sudo -n apt-get update", timeout=max(step_timeout, 300))
                 sh(
                     child,
-                    "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall linux-image-amd64 linux-image-$(uname -r)",
+                    "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall linux-image-$(dpkg --print-architecture) linux-image-$(uname -r)",
                     timeout=max(step_timeout, 600),
                 )
                 sh(child, "test -s /boot/grub/grub.cfg")

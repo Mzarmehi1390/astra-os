@@ -32,7 +32,7 @@ for arch in amd64 arm64; do
   grep -qx "$actual_sha  astra-os-$VERSION-$arch.iso" "$sha_file" || err "sha256 file content format mismatch"
   [ "$actual_bytes" -gt 100000000 ] || err "ISO suspiciously small ($actual_bytes bytes): $iso"
 
-  for kv in "name=Astra OS" "version=$VERSION" "architecture=$arch" "suite=trixie" "iso=astra-os-$VERSION-$arch.iso" "iso_bytes=$actual_bytes" "iso_sha256=$actual_sha"; do
+  for kv in "name=Astra OS" "version=$VERSION" "architecture=$arch" "suite=trixie" "uefi_secure_boot=enabled" "iso=astra-os-$VERSION-$arch.iso" "iso_bytes=$actual_bytes" "iso_sha256=$actual_sha"; do
     grep -qxF "$kv" "$bi_file" || err "buildinfo $(basename "$bi_file") missing '$kv'"
   done
   grep -qE '^built_utc=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$bi_file" || err "buildinfo built_utc invalid"

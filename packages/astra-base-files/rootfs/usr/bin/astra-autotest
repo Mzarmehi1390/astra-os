@@ -35,6 +35,40 @@ log "trigger=$trigger action=$action arg=${arg:-}"
 
 case "$action" in
   selftest)
+    hw_rc=0
+    hwfile="$(mktemp /run/astra-hwinfo-live.XXXXXX)"
+    if /usr/bin/astra-ctl hwinfo --machine "$hwfile" >/dev/null 2>&1 \
+        && [ "$(stat -c '%a' "$hwfile" 2>/dev/null || true)" = "600" ] \
+        && grep -q '^ASTRA-HWINFO: format=1$' "$hwfile" \
+        && grep -q '^ASTRA-HWINFO: end$' "$hwfile" \
+        && grep -q '^ASTRA-HWINFO: firmware=' "$hwfile" \
+        && grep -q '^ASTRA-HWINFO: cpu_flags=' "$hwfile"; then
+      for f in /sys/class/net/*/address; do
+        [ -r "$f" ] || continue
+        m="$(cat "$f" 2>/dev/null || true)"
+        case "$m" in
+          ''|00:00:00:00:00:00) continue ;;
+        esac
+        if grep -qi "$m" "$hwfile"; then
+          hw_rc=1
+          break
+        fi
+      done
+      if [ "$hw_rc" -eq 0 ]; then
+        echo "ASTRA-HWINFO-CHECK: PASS format=1 mode=machine mode_bits=600 redaction=ok"
+      else
+        echo "ASTRA-HWINFO-CHECK: FAIL raw MAC address found in machine report"
+      fi
+    else
+      hw_rc=1
+      echo "ASTRA-HWINFO-CHECK: FAIL machine report validation failed"
+    fi
+    rm -f "$hwfile"
+    if [ "$hw_rc" -ne 0 ]; then
+      echo "ASTRA-LIVEBOOT: FAIL hwinfo-check"
+      poweroff_now
+      exit 0
+    fi
     /usr/bin/astra-selftest
     rc=$?
     log "selftest exit=$rc"
@@ -44,9 +78,13 @@ case "$action" in
     mode="wipe"
     [ "$action" = "install-free" ] && mode="free"
     disk="${arg:-/dev/vda}"
+    umask 077
+    pwfile="$(mktemp /run/astra-install-password.XXXXXX)"
+    printf '%s\n' "astra-test" > "$pwfile"
     /usr/bin/astra-installer --unattended --yes --mode "$mode" --disk "$disk" \
-      --hostname astra-test --fullname "Astra Test" --username astra --password astra-test
+      --hostname astra-test --fullname "Astra Test" --username astra --password-file "$pwfile"
     rc=$?
+    rm -f "$pwfile"
     if [ "$rc" -eq 0 ]; then
       echo "ASTRA-INSTALL-TEST: PASS mode=$mode disk=$disk"
     else
@@ -61,9 +99,13 @@ case "$action" in
       poweroff_now
       exit 0
     fi
+    umask 077
+    pwfile="$(mktemp /run/astra-install-password.XXXXXX)"
+    printf '%s\n' "astra-test" > "$pwfile"
     /usr/bin/astra-installer --unattended --yes --mode wipe --disk "$disk" \
-      --hostname astra-test --fullname "Astra Test" --username astra --password astra-test
+      --hostname astra-test --fullname "Astra Test" --username astra --password-file "$pwfile"
     rc=$?
+    rm -f "$pwfile"
     if [ "$rc" -eq 0 ]; then
       echo "ASTRA-USB-INSTALL-TEST: PASS device=$disk transport=usb"
     else
@@ -126,6 +168,35 @@ case "$action" in
       echo "ASTRA-BOOT-REPAIR-TEST: PASS disk=$disk"
     else
       echo "ASTRA-BOOT-REPAIR-TEST: FAIL disk=$disk rc=$rc"
+    fi
+    poweroff_now
+    ;;
+  boot-repair-root)
+    root_part="${arg:-/dev/vda2}"
+    rc=0
+    /usr/bin/astra-boot-repair --root "$root_part" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "ASTRA-BOOT-REPAIR-TEST: PASS root=$root_part"
+    else
+      echo "ASTRA-BOOT-REPAIR-TEST: FAIL root=$root_part rc=$rc"
+    fi
+    poweroff_now
+    ;;
+  secureboot-check)
+    sb_efivar="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    sb="unknown"
+    if [ -r "$sb_efivar" ]; then
+      sb="$(od -An -t u1 -j 4 -N 1 "$sb_efivar" 2>/dev/null | tr -d '[:space:]')"
+    fi
+    if [ "${sb:-}" != "1" ]; then
+      echo "ASTRA-SECUREBOOT-LIVE: FAIL secureboot=${sb:-unknown} firmware=$( [ -d /sys/firmware/efi ] && echo uefi || echo bios )"
+      poweroff_now
+      exit 0
+    fi
+    if /usr/bin/astra-selftest; then
+      echo "ASTRA-SECUREBOOT-LIVE: PASS secureboot=1 selftest=pass firmware=uefi"
+    else
+      echo "ASTRA-SECUREBOOT-LIVE: FAIL secureboot=1 selftest=fail firmware=uefi"
     fi
     poweroff_now
     ;;

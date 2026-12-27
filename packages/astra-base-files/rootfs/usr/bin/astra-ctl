@@ -255,7 +255,7 @@ generate_report() {
   ip -brief addr show 2>&1 || true
   ip route show 2>&1 || true
   if command -v nmcli >/dev/null 2>&1; then
-    nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>&1 || true
+    nmcli -t -f DEVICE,TYPE,STATE device status 2>&1 || true
   fi
   if [ -r /etc/resolv.conf ]; then
     echo "--- /etc/resolv.conf ---"
@@ -343,32 +343,233 @@ cmd_repair() {
   return "$rc"
 }
 
+redact_sensitive() {
+  sed -E \
+    -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/<mac-redacted>/g' \
+    -e 's/^([[:space:]]*addr[[:space:]]+).*/\1<redacted>/' \
+    -e 's/^([[:space:]]*ssid[[:space:]]+).*/\1<redacted>/'
+}
+
+machine_kv() {
+  local key="$1" value="${2:-}" clean
+  clean="$(printf '%s' "$value" 2>/dev/null | tr '\r\n\t' '   ' | sed -E 's/[[:space:]]+/_/g; s/^_+//; s/_+$//' | cut -c1-200)"
+  printf 'ASTRA-HWINFO: %s=%s\n' "$key" "${clean:-unknown}"
+}
+
+read_sys_file() {
+  local file="$1"
+  if [ -r "$file" ]; then
+    tr -d '\000' < "$file" 2>/dev/null | head -n 1 || true
+  fi
+}
+
+secure_boot_value() {
+  local efivar="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c" sb
+  if [ ! -d /sys/firmware/efi ]; then
+    echo unsupported
+    return
+  fi
+  if [ -r "$efivar" ]; then
+    sb="$(od -An -t u1 -j 4 -N 1 "$efivar" 2>/dev/null | tr -d '[:space:]')"
+    echo "${sb:-unknown}"
+  else
+    echo unknown
+  fi
+}
+
+setup_mode_value() {
+  local efivar="/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c" sm
+  if [ ! -d /sys/firmware/efi ]; then
+    echo unsupported
+    return
+  fi
+  if [ -r "$efivar" ]; then
+    sm="$(od -An -t u1 -j 4 -N 1 "$efivar" 2>/dev/null | tr -d '[:space:]')"
+    echo "${sm:-unknown}"
+  else
+    echo unknown
+  fi
+}
+
+efi_vars_status() {
+  if [ ! -d /sys/firmware/efi ]; then
+    echo unsupported
+  elif [ -r /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c ]; then
+    echo available
+  elif [ -d /sys/firmware/efi/efivars ]; then
+    echo unreadable
+  else
+    echo absent
+  fi
+}
+
+efivarfs_mounted() {
+  if awk '$2 == "/sys/firmware/efi/efivars" && $3 == "efivarfs" { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null; then
+    echo yes
+  else
+    echo no
+  fi
+}
+
+bootloader_name() {
+  if [ -s /boot/grub/grub.cfg ] || [ -d /boot/grub/i386-pc ] || compgen -G "/boot/efi/EFI/astra/grub*.efi" >/dev/null 2>&1 \
+      || [ -s /run/live/medium/boot/grub/grub.cfg ] || [ -s /lib/live/mount/medium/boot/grub/grub.cfg ]; then
+    echo grub
+  else
+    echo unknown
+  fi
+}
+
+cpu_flags_summary() {
+  awk -F: '/^(flags|Features)[[:space:]]*:/ { sub(/^[ \t]+/, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null \
+    | tr ' ' '\n' \
+    | grep -Ei '^(vmx|svm|aes|sha_ni|sha1|sha2|avx|avx2|sse4_2|lm|hypervisor|asimd|fp)$' \
+    | sort -u | tr '\n' ',' | sed 's/,$//' || true
+}
+
+virtualization_hardware() {
+  local flags lscpu_virt
+  flags=",$(awk -F: '/^flags[[:space:]]*:/ { sub(/^[ \t]+/, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null | tr ' ' ','),"
+  case "$flags" in
+    *,vmx,*) echo vmx; return ;;
+    *,svm,*) echo svm; return ;;
+  esac
+  lscpu_virt="$(lscpu 2>/dev/null | awk -F: '/^Virtualization:/ { sub(/^[ \t]+/, "", $2); print $2; exit }')"
+  echo "${lscpu_virt:-none}"
+}
+
+hypervisor_flag() {
+  if awk -F: '/^flags[[:space:]]*:/ { print $2 }' /proc/cpuinfo 2>/dev/null | grep -qw hypervisor; then
+    echo yes
+  else
+    echo no
+  fi
+}
+
+firmware_hint_for_driver() {
+  case "${1:-none}" in
+    iwlwifi) echo firmware-iwlwifi ;;
+    ath10k_pci|ath11k_pci|ath12k_pci|ath9k|ath5k) echo firmware-atheros ;;
+    brcmfmac|brcmsmac) echo firmware-brcm80211 ;;
+    r8169|rtl8192ce|rtl8821ae|rtw88_pci|rtw89_pci) echo firmware-realtek ;;
+    mt76*|mt7915e|mt7921e|mt7922e|mt7925e) echo firmware-mediatek ;;
+    *) echo unknown ;;
+  esac
+}
+
+firmware_package_installed() {
+  local pkg="$1"
+  case "$pkg" in
+    firmware-*) ;;
+    *) echo unknown; return ;;
+  esac
+  if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed'; then
+    echo yes
+  else
+    echo no
+  fi
+}
+
+interface_type() {
+  local name="$1"
+  if [ "$name" = "lo" ]; then
+    echo loopback
+  elif [ -d "/sys/class/net/$name/wireless" ] || [ -d "/sys/class/net/$name/phy80211" ]; then
+    echo wifi
+  elif [ -e "/sys/class/net/$name/device" ]; then
+    echo ethernet
+  else
+    echo virtual
+  fi
+}
+
+interface_driver() {
+  local name="$1" link
+  link="$(readlink -f "/sys/class/net/$name/device/driver" 2>/dev/null || true)"
+  if [ -n "$link" ] && [ "$link" != "/" ]; then
+    basename "$link"
+  else
+    echo none
+  fi
+}
+
+dns_servers() {
+  awk '/^[[:space:]]*nameserver[[:space:]]+/ { print $2 }' /etc/resolv.conf 2>/dev/null || true
+}
+
+terminal_color_support() {
+  local colors
+  colors="$(tput colors 2>/dev/null || true)"
+  case "$colors" in
+    ''|*[!0-9]*) echo unknown ;;
+    *)
+      if [ "$colors" -ge 256 ]; then echo 256
+      elif [ "$colors" -ge 16 ]; then echo 16
+      elif [ "$colors" -ge 8 ]; then echo 8
+      else echo unknown
+      fi
+      ;;
+  esac
+}
+
 generate_hwinfo() {
-  local f iface driver sb efivar
+  local f iface driver iftype sb setup efi_vars efivarfs bootloader grub_cfg efi_loader
+  local flags virt hypervisor mem_total mem_avail mem_free charmap term_colors rows cols
+  local disk_count=0 iface_count=0 input_count=0 keyboard_candidates=0 touchpad_candidates=0
+  local fw_count fw_missing tcp_count udp_count disk_name disk_path disk_model disk_tran disk_size disk_table disk_health health_tool
+  local iname pkg hint installed route4 route6 dns_count
+
+  sb="$(secure_boot_value)"
+  setup="$(setup_mode_value)"
+  efi_vars="$(efi_vars_status)"
+  efivarfs="$(efivarfs_mounted)"
+  bootloader="$(bootloader_name)"
+  if [ -s /boot/grub/grub.cfg ] || [ -s /run/live/medium/boot/grub/grub.cfg ] || [ -s /lib/live/mount/medium/boot/grub/grub.cfg ]; then
+    grub_cfg=present
+  else
+    grub_cfg=missing
+  fi
+  if compgen -G "/boot/efi/EFI/astra/grub*.efi" >/dev/null 2>&1 || compgen -G "/boot/efi/EFI/BOOT/BOOT*.EFI" >/dev/null 2>&1 \
+      || [ -s /run/live/medium/boot/grub/efi.img ] || [ -s /lib/live/mount/medium/boot/grub/efi.img ]; then
+    efi_loader=present
+  else
+    efi_loader=missing
+  fi
+
   echo "Astra OS hardware validation report"
   echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "Version: $VERSION"
-  echo "Architecture: $(dpkg --print-architecture 2>/dev/null || uname -m)"
+  echo "Architecture: $(dpkg --print-architecture 2>/dev/null || uname -m) ($(uname -m))"
   echo "Kernel: $(uname -r)"
+  echo "Mode: $(astra_mode)"
+  echo "Privacy: MAC addresses, Wi-Fi SSIDs and connection names are redacted; no credentials or serial numbers are read."
   echo ""
   echo "=== Firmware ==="
   if [ -d /sys/firmware/efi ]; then
     echo "Firmware mode: UEFI"
-    efivar="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-    if [ -r "$efivar" ]; then
-      sb="$(od -An -t u1 -j 4 -N 1 "$efivar" 2>/dev/null | tr -d '[:space:]')"
-      echo "SecureBoot: ${sb:-unknown}"
-    else
-      echo "SecureBoot: unknown (efivar unreadable)"
-    fi
-    efibootmgr 2>&1 | head -n 30 | sed 's/^/  /' || true
+    echo "SecureBoot: $sb"
+    echo "SetupMode: $setup"
+    echo "EFI variables: $efi_vars (efivarfs mounted: $efivarfs)"
+    efibootmgr -v 2>&1 | head -n 30 | redact_sensitive | sed 's/^/  /' || true
   else
     echo "Firmware mode: BIOS/legacy"
+    echo "SecureBoot: unsupported"
+    echo "EFI variables: unsupported"
+  fi
+  echo "Bootloader: $bootloader (GRUB config: $grub_cfg, EFI loader: $efi_loader)"
+  echo "Firmware/boot errors from dmesg:"
+  if dmesg >/dev/null 2>&1; then
+    dmesg 2>/dev/null | grep -iE 'firmware|microcode|hardware error|i/o error|failed to load|not found' | tail -n 40 | redact_sensitive | sed 's/^/  /' || true
+  else
+    echo "  (dmesg restricted; run astra-ctl hwinfo as root for firmware/boot messages)"
   fi
   echo ""
-  echo "=== CPU and memory ==="
+  echo "=== CPU and virtualization ==="
   echo "CPU: $(cpu_model)"
   echo "Logical CPUs: $(nproc 2>/dev/null || echo unknown)"
+  echo "CPU flags (selected): $(cpu_flags_summary)"
+  echo "Virtualization hardware: $(virtualization_hardware)"
+  echo "Running under hypervisor: $(hypervisor_flag)"
   awk '/^MemTotal:|^MemAvailable:|^MemFree:/ { print }' /proc/meminfo 2>/dev/null || true
   echo ""
   echo "=== DMI ==="
@@ -383,29 +584,110 @@ generate_hwinfo() {
   if command -v lsusb >/dev/null 2>&1; then lsusb 2>&1 || true; else echo "lsusb unavailable"; fi
   echo ""
   echo "=== Storage ==="
-  lsblk -o NAME,PATH,TRAN,TYPE,SIZE,MODEL,ROTA,FSTYPE,LABEL,UUID,MOUNTPOINTS 2>&1 || true
+  echo "Disk health tools: $(if command -v smartctl >/dev/null 2>&1 || command -v nvme >/dev/null 2>&1; then echo available; else echo unavailable; fi)"
+  lsblk -o NAME,PATH,TRAN,TYPE,SIZE,MODEL,ROTA,PTTYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS 2>&1 || true
+  echo "--- per-disk summary and health ---"
+  for disk_name in $(lsblk -dn -o NAME,TYPE 2>/dev/null | awk '$2 == "disk" { print $1 }' | sort); do
+    case "$disk_name" in loop*|ram*|zram*|sr*) continue ;; esac
+    disk_path="/dev/$disk_name"
+    disk_count=$((disk_count + 1))
+    disk_tran="$(lsblk -dn -o TRAN "$disk_path" 2>/dev/null | tr -d '[:space:]')"
+    disk_size="$(lsblk -dn -o SIZE "$disk_path" 2>/dev/null | tr -d '[:space:]')"
+    disk_model="$(lsblk -dn -o MODEL "$disk_path" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    disk_table="$(lsblk -dn -o PTTYPE "$disk_path" 2>/dev/null | tr -d '[:space:]')"
+    disk_health="tool_unavailable"
+    if command -v smartctl >/dev/null 2>&1; then
+      if timeout 5 smartctl -H "$disk_path" 2>/dev/null | grep -q 'SMART overall-health self-assessment test result: PASSED'; then
+        disk_health=passed
+      elif timeout 5 smartctl -H "$disk_path" 2>/dev/null | grep -q 'FAILED'; then
+        disk_health=failed
+      else
+        disk_health=unknown
+      fi
+    elif [ "$disk_tran" = "nvme" ] && command -v nvme >/dev/null 2>&1; then
+      if timeout 5 nvme smart-log "$disk_path" 2>/dev/null | grep -q 'critical_warning.*0x0'; then
+        disk_health=passed
+      else
+        disk_health=unknown
+      fi
+    fi
+    echo "  disk $disk_path: transport=${disk_tran:-unknown} size=$disk_size table=${disk_table:-unknown} health=$disk_health model=${disk_model:-unknown}"
+  done
   echo "--- controllers ---"
   for d in /sys/class/scsi_host/host*/proc_name /sys/block/*/device/model; do
     if [ -r "$d" ]; then echo "$d: $(cat "$d")"; fi
   done
   echo ""
   echo "=== Network ==="
-  ip -brief addr 2>&1 || true
-  ip route 2>&1 || true
-  if command -v nmcli >/dev/null 2>&1; then nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>&1 || true; fi
-  for iface in /sys/class/net/*; do
-    [ -e "$iface" ] || continue
-    driver="$(basename "$(readlink -f "$iface/device/driver" 2>/dev/null || echo unknown)")"
-    echo "  interface $(basename "$iface"): driver=$driver"
+  echo "NetworkManager: $(systemctl is-active NetworkManager.service 2>/dev/null || echo unknown)"
+  ip -brief addr 2>&1 | redact_sensitive | sed 's/^/  /' || true
+  route4="$(ip -4 route show default 2>/dev/null | head -n 1 || true)"
+  route6="$(ip -6 route show default 2>/dev/null | head -n 1 || true)"
+  echo "Default route IPv4: ${route4:-none}"
+  echo "Default route IPv6: ${route6:-none}"
+  echo "DNS servers: $(dns_servers | tr '\n' ' ')"
+  if command -v nmcli >/dev/null 2>&1; then
+    echo "NetworkManager devices (no connection names):"
+    nmcli -t -f DEVICE,TYPE,STATE device status 2>&1 | sed 's/^/  /' || true
+    echo "  wifi radio: $(nmcli radio wifi 2>/dev/null || echo unknown)"
+  fi
+  echo "Interfaces (presence does not prove hardware support):"
+  for iface in $(ls -1 /sys/class/net 2>/dev/null | sort); do
+    if [ ! -e "/sys/class/net/$iface" ]; then continue; fi
+    iface_count=$((iface_count + 1))
+    iftype="$(interface_type "$iface")"
+    driver="$(interface_driver "$iface")"
+    hint="$(firmware_hint_for_driver "$driver")"
+    installed="$(firmware_package_installed "$hint")"
+    echo "  interface $iface: type=$iftype driver=$driver operstate=$(read_file_state "/sys/class/net/$iface/operstate") carrier=$(read_file_state "/sys/class/net/$iface/carrier") firmware_hint=$hint firmware_package_installed=$installed"
   done
-  if command -v iw >/dev/null 2>&1; then iw dev 2>&1 || true; fi
+  if command -v iw >/dev/null 2>&1; then
+    echo "Wi-Fi interfaces (SSID/MAC redacted):"
+    iw dev 2>&1 | redact_sensitive | sed 's/^/  /' || true
+  fi
   if command -v rfkill >/dev/null 2>&1; then rfkill list 2>&1 || true; fi
   echo "--- Wi-Fi/firmware packages ---"
   dpkg-query -W -f='${Package} ${Version}\n' 'firmware-*' 2>/dev/null || true
+  echo "Note: interface/firmware packages present does not prove a specific NIC/Wi-Fi device works; check driver binding and firmware messages."
+  echo ""
+  echo "=== Input and console ==="
+  echo "Input devices (presence does not prove working input):"
+  for f in /sys/class/input/input*/name; do
+    [ -r "$f" ] || continue
+    iname="$(tr -d '\000' < "$f" 2>/dev/null | head -n 1 | tr '\r\n' '  ')"
+    input_count=$((input_count + 1))
+    case "$iname" in
+      *[Kk]eyboard*|*[Kk][Bb][Dd]*|*"AT Translated Set 2"*) keyboard_candidates=$((keyboard_candidates + 1)) ;;
+    esac
+    case "$iname" in
+      *[Tt]ouchpad*|*[Ss]ynaptics*|*[Ee]lan*|*[Aa]lps*|*[Tt]rackpoint*) touchpad_candidates=$((touchpad_candidates + 1)) ;;
+    esac
+    echo "  $iname"
+  done
+  echo "Keyboard candidates: $keyboard_candidates; touchpad/pointing candidates: $touchpad_candidates"
+  rows=""; cols=""
+  if command -v stty >/dev/null 2>&1 && stty size >/dev/null 2>&1; then
+    read -r rows cols <<< "$(stty size 2>/dev/null || true)"
+  fi
+  echo "Console TTY: $(tty 2>/dev/null || echo unknown)"
+  echo "Console dimensions: ${rows:-unknown}x${cols:-unknown}"
+  echo "TERM: ${TERM:-unknown}; terminal longname: $(tput longname 2>/dev/null || echo unknown)"
+  charmap="$(locale charmap 2>/dev/null || true)"
+  term_colors="$(terminal_color_support)"
+  echo "Terminal color support: ${term_colors} colors"
+  echo "Locale charmap: ${charmap:-unknown}; LANG=${LANG:-unset} LC_ALL=${LC_ALL:-unset} UTF-8 locale=$(locale_utf8_flag "$charmap")"
+  echo "Input responsiveness: manual test required (press keys on the real console and verify echo/Control Center input)."
+  echo ""
+  echo "=== Listening sockets ==="
+  if command -v ss >/dev/null 2>&1; then
+    ss -lntup 2>&1 | head -n 80 | sed 's/^/  /' || true
+  else
+    echo "ss unavailable"
+  fi
   echo ""
   echo "=== Kernel firmware/hardware messages ==="
   if dmesg >/dev/null 2>&1; then
-    dmesg 2>/dev/null | grep -iE 'firmware|microcode|pcie|usb|thermal|hardware error|failed' | tail -n 60 || true
+    dmesg 2>/dev/null | grep -iE 'firmware|microcode|pcie|usb|thermal|hardware error|i/o error|failed' | tail -n 60 | redact_sensitive || true
   else
     echo "(dmesg restricted; run astra-ctl hwinfo as root for firmware messages)"
   fi
@@ -420,14 +702,288 @@ generate_hwinfo() {
   echo "End of hardware validation report"
 }
 
-cmd_hwinfo() {
-  local output="${1:-}"
-  if [ -n "$output" ]; then
-    if ! ( umask 077; generate_hwinfo > "$output" ); then
-      echo "astra-ctl hwinfo: cannot write $output" >&2
-      return 1
+read_file_state() {
+  local file="$1" value
+  value="$(read_sys_file "$file")"
+  echo "${value:-unknown}"
+}
+
+locale_utf8_flag() {
+  case "${1:-}" in
+    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) echo yes ;;
+    '') echo unknown ;;
+    *) echo no ;;
+  esac
+}
+
+generate_hwinfo_machine() {
+  local f sb setup efi_vars efivarfs bootloader grub_cfg efi_loader flags virt hypervisor
+  local mem_total mem_avail mem_free charmap term_colors rows cols console_tty tty_name
+  local disk_count=0 iface_count=0 input_count=0 keyboard_candidates=0 touchpad_candidates=0
+  local fw_count=0 fw_missing=0 tcp_count=0 udp_count=0 dns_count=0 fw_pkg_count=0
+  local disk_name disk_path disk_model disk_tran disk_size disk_table disk_health health_tool disk_rota
+  local part_count part_name part_type part_fs part_mount
+  local iface iftype driver hint installed operstate carrier route4 route6
+  local iname pkg pkgver nm_idx=0 iname_count=0
+  local dns_list route_default
+
+  sb="$(secure_boot_value)"
+  setup="$(setup_mode_value)"
+  efi_vars="$(efi_vars_status)"
+  efivarfs="$(efivarfs_mounted)"
+  bootloader="$(bootloader_name)"
+  if [ -s /boot/grub/grub.cfg ] || [ -s /run/live/medium/boot/grub/grub.cfg ] || [ -s /lib/live/mount/medium/boot/grub/grub.cfg ]; then
+    grub_cfg=present
+  else
+    grub_cfg=missing
+  fi
+  if compgen -G "/boot/efi/EFI/astra/grub*.efi" >/dev/null 2>&1 || compgen -G "/boot/efi/EFI/BOOT/BOOT*.EFI" >/dev/null 2>&1 \
+      || [ -s /run/live/medium/boot/grub/efi.img ] || [ -s /lib/live/mount/medium/boot/grub/efi.img ]; then
+    efi_loader=present
+  else
+    efi_loader=missing
+  fi
+
+  echo "ASTRA-HWINFO: begin"
+  machine_kv format 1
+  machine_kv generated_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  machine_kv astra_version "$VERSION"
+  machine_kv architecture "$(dpkg --print-architecture 2>/dev/null || uname -m)"
+  machine_kv kernel "$(uname -r)"
+  machine_kv mode "$(astra_mode)"
+  machine_kv redaction "mac_ssid_connection_names_serial"
+  if [ -d /sys/firmware/efi ]; then
+    machine_kv firmware uefi
+  else
+    machine_kv firmware bios
+  fi
+  machine_kv secureboot "$sb"
+  machine_kv setup_mode "$setup"
+  machine_kv efi_vars "$efi_vars"
+  machine_kv efivarfs_mounted "$efivarfs"
+  machine_kv bootloader "$bootloader"
+  machine_kv bootloader_grub_cfg "$grub_cfg"
+  machine_kv bootloader_efi_loader "$efi_loader"
+
+  if dmesg >/dev/null 2>&1; then
+    fw_count="$(dmesg 2>/dev/null | grep -icE 'firmware|microcode|hardware error|i/o error|failed to load|not found' || true)"
+    fw_missing="$(dmesg 2>/dev/null | grep -icE 'firmware.*(not found|failed|missing)|failed to load firmware' || true)"
+    machine_kv dmesg_access available
+  else
+    machine_kv dmesg_access restricted
+  fi
+  machine_kv firmware_error_lines "${fw_count:-0}"
+  machine_kv firmware_missing_lines "${fw_missing:-0}"
+
+  machine_kv cpu_model "$(cpu_model)"
+  machine_kv cpu_architecture "$(uname -m)"
+  machine_kv cpu_logical "$(nproc 2>/dev/null || echo unknown)"
+  flags="$(cpu_flags_summary)"
+  machine_kv cpu_flags "${flags:-none}"
+  virt="$(virtualization_hardware)"
+  machine_kv virtualization_hardware "${virt:-unknown}"
+  hypervisor="$(hypervisor_flag)"
+  machine_kv hypervisor "$hypervisor"
+  mem_total="$(meminfo_kb MemTotal)"
+  mem_avail="$(meminfo_kb MemAvailable)"
+  mem_free="$(meminfo_kb MemFree)"
+  machine_kv mem_total_kib "${mem_total:-unknown}"
+  machine_kv mem_available_kib "${mem_avail:-unknown}"
+  machine_kv mem_free_kib "${mem_free:-unknown}"
+
+  for f in /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/product_version /sys/class/dmi/id/bios_vendor /sys/class/dmi/id/bios_version /sys/class/dmi/id/board_vendor /sys/class/dmi/id/board_name; do
+    [ -r "$f" ] && machine_kv "dmi_$(basename "$f")" "$(tr -d '\000' < "$f" 2>/dev/null | head -n 1)"
+  done
+
+  if command -v smartctl >/dev/null 2>&1 || command -v nvme >/dev/null 2>&1; then
+    machine_kv disk_health_tools available
+  else
+    machine_kv disk_health_tools unavailable
+  fi
+  for disk_name in $(lsblk -dn -o NAME,TYPE 2>/dev/null | awk '$2 == "disk" { print $1 }' | sort); do
+    case "$disk_name" in loop*|ram*|zram*|sr*) continue ;; esac
+    disk_path="/dev/$disk_name"
+    disk_name="${disk_name//[^A-Za-z0-9_.-]/_}"
+    disk_tran="$(lsblk -dn -o TRAN "$disk_path" 2>/dev/null | tr -d '[:space:]')"
+    disk_size="$(lsblk -dn -o SIZE "$disk_path" 2>/dev/null | tr -d '[:space:]')"
+    disk_model="$(lsblk -dn -o MODEL "$disk_path" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    disk_table="$(lsblk -dn -o PTTYPE "$disk_path" 2>/dev/null | tr -d '[:space:]')"
+    disk_rota="$(lsblk -dn -o ROTA "$disk_path" 2>/dev/null | tr -d '[:space:]')"
+    disk_health="tool_unavailable"
+    if command -v smartctl >/dev/null 2>&1; then
+      if timeout 5 smartctl -H "$disk_path" 2>/dev/null | grep -q 'SMART overall-health self-assessment test result: PASSED'; then
+        disk_health=passed
+      elif timeout 5 smartctl -H "$disk_path" 2>/dev/null | grep -q 'FAILED'; then
+        disk_health=failed
+      else
+        disk_health=unknown
+      fi
+    elif [ "$disk_tran" = "nvme" ] && command -v nvme >/dev/null 2>&1; then
+      if timeout 5 nvme smart-log "$disk_path" 2>/dev/null | grep -q 'critical_warning.*0x0'; then
+        disk_health=passed
+      else
+        disk_health=unknown
+      fi
     fi
-    echo "Hardware validation report written to $output"
+    machine_kv "disk.${disk_count}.name" "$disk_name"
+    machine_kv "disk.${disk_count}.transport" "${disk_tran:-unknown}"
+    machine_kv "disk.${disk_count}.size" "${disk_size:-unknown}"
+    machine_kv "disk.${disk_count}.model" "${disk_model:-unknown}"
+    machine_kv "disk.${disk_count}.rota" "${disk_rota:-unknown}"
+    machine_kv "disk.${disk_count}.partition_table" "${disk_table:-none}"
+    machine_kv "disk.${disk_count}.health" "$disk_health"
+    machine_kv "disk.${disk_count}.is_usb" "$([ "$disk_tran" = "usb" ] && echo yes || echo no)"
+    part_count=0
+    while IFS=' ' read -r part_name part_type part_fs part_mount; do
+      [ -n "$part_name" ] || continue
+      machine_kv "disk.${disk_count}.partition.${part_count}.name" "${part_name//[^A-Za-z0-9_.-]/_}"
+      machine_kv "disk.${disk_count}.partition.${part_count}.type" "$part_type"
+      machine_kv "disk.${disk_count}.partition.${part_count}.fstype" "${part_fs:-none}"
+      machine_kv "disk.${disk_count}.partition.${part_count}.mountpoint" "${part_mount:-unmounted}"
+      part_count=$((part_count + 1))
+    done < <(lsblk -nrpo NAME,TYPE,FSTYPE,MOUNTPOINTS "$disk_path" 2>/dev/null | tail -n +2 | sed 's/[[:space:]]\+/ /g')
+    machine_kv "disk.${disk_count}.partitions" "$part_count"
+    disk_count=$((disk_count + 1))
+  done
+  machine_kv disk_count "$disk_count"
+
+  machine_kv networkmanager "$(systemctl is-active NetworkManager.service 2>/dev/null || echo unknown)"
+  route_default="$(ip -4 route show default 2>/dev/null | head -n 1 || true)"
+  machine_kv default_route_ipv4 "${route_default:-none}"
+  route_default="$(ip -6 route show default 2>/dev/null | head -n 1 || true)"
+  machine_kv default_route_ipv6 "${route_default:-none}"
+  dns_list="$(dns_servers | tr '\n' ' ')"
+  for pkg in $(dns_servers); do
+    machine_kv "dns_server.${dns_count}" "$pkg"
+    dns_count=$((dns_count + 1))
+  done
+  machine_kv dns_server_count "$dns_count"
+  machine_kv dns_servers "${dns_list:-none}"
+  if command -v nmcli >/dev/null 2>&1; then
+    while IFS=: read -r pkg pkgver iname; do
+      [ -n "$pkg" ] || continue
+      machine_kv "nm_device.${nm_idx}.device" "$pkg"
+      machine_kv "nm_device.${nm_idx}.type" "$pkgver"
+      machine_kv "nm_device.${nm_idx}.state" "$iname"
+      nm_idx=$((nm_idx + 1))
+    done < <(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null || true)
+    machine_kv "nm_device_count" "$nm_idx"
+    machine_kv "wifi_radio" "$(nmcli radio wifi 2>/dev/null || echo unknown)"
+  fi
+  for iface in $(ls -1 /sys/class/net 2>/dev/null | sort); do
+    [ -e "/sys/class/net/$iface" ] || continue
+    iftype="$(interface_type "$iface")"
+    driver="$(interface_driver "$iface")"
+    hint="$(firmware_hint_for_driver "$driver")"
+    installed="$(firmware_package_installed "$hint")"
+    operstate="$(read_file_state "/sys/class/net/$iface/operstate")"
+    carrier="$(read_file_state "/sys/class/net/$iface/carrier")"
+    machine_kv "net.${iface_count}.name" "$iface"
+    machine_kv "net.${iface_count}.type" "$iftype"
+    machine_kv "net.${iface_count}.operstate" "$operstate"
+    machine_kv "net.${iface_count}.carrier" "$carrier"
+    machine_kv "net.${iface_count}.driver" "$driver"
+    machine_kv "net.${iface_count}.firmware_package_hint" "$hint"
+    machine_kv "net.${iface_count}.firmware_package_installed" "$installed"
+    machine_kv "net.${iface_count}.mac" "redacted"
+    iface_count=$((iface_count + 1))
+  done
+  machine_kv net_interface_count "$iface_count"
+  machine_kv network_presence_note "presence_does_not_prove_hardware_support"
+  fw_count=0
+  for pkg in $(dpkg-query -W -f='${Package}\n' 'firmware-*' 2>/dev/null | sort); do
+    pkgver="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || echo unknown)"
+    machine_kv "firmware_package.${fw_count}" "$pkg=$pkgver"
+    fw_count=$((fw_count + 1))
+  done
+  machine_kv firmware_package_count "$fw_count"
+
+  for f in /sys/class/input/input*/name; do
+    [ -r "$f" ] || continue
+    iname="$(tr -d '\000' < "$f" 2>/dev/null | head -n 1)"
+    machine_kv "input_device.${input_count}.name" "$iname"
+    case "$iname" in
+      *[Kk]eyboard*|*[Kk][Bb][Dd]*|*"AT Translated Set 2"*) keyboard_candidates=$((keyboard_candidates + 1)) ;;
+    esac
+    case "$iname" in
+      *[Tt]ouchpad*|*[Ss]ynaptics*|*[Ee]lan*|*[Aa]lps*|*[Tt]rackpoint*) touchpad_candidates=$((touchpad_candidates + 1)) ;;
+    esac
+    input_count=$((input_count + 1))
+  done
+  machine_kv input_device_count "$input_count"
+  machine_kv keyboard_candidates "$keyboard_candidates"
+  machine_kv touchpad_candidates "$touchpad_candidates"
+  console_tty="$(tty 2>/dev/null || true)"
+  machine_kv console_tty "${console_tty:-unknown}"
+  rows=""; cols=""
+  if command -v stty >/dev/null 2>&1 && stty size >/dev/null 2>&1; then
+    read -r rows cols <<< "$(stty size 2>/dev/null || true)"
+  fi
+  machine_kv console_rows "${rows:-unknown}"
+  machine_kv console_cols "${cols:-unknown}"
+  machine_kv terminal_type "${TERM:-unknown}"
+  machine_kv terminal_longname "$(tput longname 2>/dev/null || echo unknown)"
+  term_colors="$(terminal_color_support)"
+  machine_kv terminal_colors "$term_colors"
+  machine_kv color_support "$term_colors"
+  charmap="$(locale charmap 2>/dev/null || true)"
+  machine_kv locale_charmap "${charmap:-unknown}"
+  machine_kv locale_lang "${LANG:-unset}"
+  machine_kv locale_lc_all "${LC_ALL:-unset}"
+  machine_kv unicode_capable "$(locale_utf8_flag "$charmap")"
+  machine_kv input_responsiveness "manual_test_required"
+  if command -v ss >/dev/null 2>&1; then
+    tcp_count="$(ss -lntH 2>/dev/null | grep -c . || true)"
+    udp_count="$(ss -lnuH 2>/dev/null | grep -c . || true)"
+    machine_kv listening_tcp_count "${tcp_count:-0}"
+    machine_kv listening_udp_count "${udp_count:-0}"
+  else
+    machine_kv listening_tcp_count unknown
+    machine_kv listening_udp_count unknown
+  fi
+  machine_kv failed_unit_count "$(systemctl --failed --no-legend --plain --no-pager 2>/dev/null | awk 'NF > 0 { n++ } END { print n + 0 }')"
+  echo "ASTRA-HWINFO: end"
+}
+
+cmd_hwinfo() {
+  local machine=0 output=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --machine) machine=1 ;;
+      -h|--help)
+        echo "Usage: astra-ctl hwinfo [--machine] [file]"
+        return 0
+        ;;
+      -*)
+        echo "astra-ctl hwinfo: unknown option '$1'" >&2
+        return 2
+        ;;
+      *)
+        if [ -n "$output" ]; then
+          echo "astra-ctl hwinfo: unexpected argument '$1'" >&2
+          return 2
+        fi
+        output="$1"
+        ;;
+    esac
+    shift
+  done
+  if [ -n "$output" ]; then
+    if [ "$machine" -eq 1 ]; then
+      if ! ( umask 077; generate_hwinfo_machine > "$output" ); then
+        echo "astra-ctl hwinfo: cannot write $output" >&2
+        return 1
+      fi
+      echo "Machine-readable hardware report written to $output"
+    else
+      if ! ( umask 077; generate_hwinfo > "$output" ); then
+        echo "astra-ctl hwinfo: cannot write $output" >&2
+        return 1
+      fi
+      echo "Hardware validation report written to $output"
+    fi
+  elif [ "$machine" -eq 1 ]; then
+    generate_hwinfo_machine
   else
     generate_hwinfo
   fi
@@ -444,7 +1000,7 @@ Commands:
   health              Run read-only health checks (exit 1 on failures)
   logs [lines]        Show error-priority journal entries from this boot
   report [file]       Generate a comprehensive diagnostic report (or write to file)
-  hwinfo [file]       Collect hardware/firmware validation data for physical testing
+  hwinfo [--machine] [file]  Collect hardware/firmware validation data (redacted; mode 0600 when written to a file)
   repair              Repair package state (dpkg --configure -a, apt-get -f install)
   mode                Print 'live' or 'installed'
   version             Print the Astra OS version
@@ -463,7 +1019,7 @@ case "$CMD" in
   health) cmd_health ;;
   logs) cmd_logs "${2:-}" ;;
   report) cmd_report "${2:-}" ;;
-  hwinfo) cmd_hwinfo "${2:-}" ;;
+  hwinfo) cmd_hwinfo "${@:2}" ;;
   repair) cmd_repair ;;
   mode) cmd_mode ;;
   version) cmd_version ;;

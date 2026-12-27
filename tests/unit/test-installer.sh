@@ -84,8 +84,20 @@ assert_eq "$(required_space_mib 4096 512 3072)" "4608" "required space adds marg
 assert_eq "$(required_space_mib "" 0 4096)" "4096" "required space handles empty source"
 assert_eq "$(required_space_mib 2048.4 512.2 1024)" "2561" "required space rounds MiB"
 
-# partition_table_type using a mocked parted.
+# read_password_file: first line only, CR stripped, empty/unreadable fail.
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+printf 'secret-pass\nsecond-line\n' > "$TMP/pw"
+assert_eq "$(read_password_file "$TMP/pw")" "secret-pass" "password file reads first line"
+printf 'with-cr\r\n' > "$TMP/pw-cr"
+assert_eq "$(read_password_file "$TMP/pw-cr")" "with-cr" "password file strips trailing CR"
+: > "$TMP/pw-empty"
+check_fail read_password_file "$TMP/pw-empty"
+check_fail read_password_file "$TMP/missing"
+# Password content with spaces and shell metacharacters stays intact.
+printf 'a b$c#d\n' > "$TMP/pw-special"
+assert_eq "$(read_password_file "$TMP/pw-special")" 'a b$c#d' "password file preserves special characters"
+
+# partition_table_type using a mocked parted.
 cat > "$TMP/parted" <<'EOF'
 #!/bin/sh
 printf 'BYT;\n/dev/vda:8192MiB:scsi:512:512:gpt:Virtio Block Device:;\n'

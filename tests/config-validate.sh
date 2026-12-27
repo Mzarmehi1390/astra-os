@@ -37,6 +37,7 @@ for f in \
   tests/qemu/windows-dualboot.sh \
   tests/qemu/lvm.sh \
   tests/qemu/recovery.sh \
+  tests/qemu/recovery-bios.sh \
   tests/qemu/secureboot.sh \
   tests/qemu/portable.sh \
   tests/qemu/network.sh; do
@@ -51,7 +52,7 @@ if grep -Eq '^(xserver|xorg|wayland|weston|gnome|kde|plasma|xfce|lxqt|lxde|mate-
 else
   ok "package list is free of X11/Wayland desktop packages"
 fi
-for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo; do
+for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo firmware-mediatek; do
   grep -q "^${pkg}$" "$PKG_LIST" || err "essential package missing from package list: $pkg"
 done
 dups="$(grep -vE '^\s*(#|$)' "$PKG_LIST" | sort | uniq -d)"
@@ -64,6 +65,11 @@ done
 grep -q '^grub-pc-bin$' live-build/packages/amd64.list || err "amd64 list lacks grub-pc-bin (BIOS installation)"
 grep -q '^grub-efi-amd64$' live-build/packages/amd64.list || err "amd64 list lacks grub-efi-amd64"
 grep -q '^grub-efi-arm64$' live-build/packages/arm64.list || err "arm64 list lacks grub-efi-arm64"
+for arch in amd64 arm64; do
+  grep -q '^shim-signed$' "live-build/packages/$arch.list" || err "$arch list lacks shim-signed (Secure Boot chain)"
+done
+grep -q '^grub-efi-amd64-signed$' live-build/packages/amd64.list || err "amd64 list lacks grub-efi-amd64-signed"
+grep -q '^grub-efi-arm64-signed$' live-build/packages/arm64.list || err "arm64 list lacks grub-efi-arm64-signed"
 
 # Boot console coverage: VGA plus the serial UARTs for both architectures.
 for token in 'boot=live' 'console=tty0' 'console=ttyS0,115200n8' 'console=ttyAMA0,115200n8' 'username=astra' 'astra.autotest=auto'; do
@@ -72,6 +78,9 @@ done
 grep -q '^COMMON_LIVE=.*persistence' scripts/build-iso.sh || err "live command line missing persistence"
 ok "kernel command lines contain boot, VGA/serial consoles, user, persistence and autotest options"
 grep -q 'lb build' scripts/build-iso.sh || err "build-iso.sh does not invoke lb build"
+grep -q -- '--uefi-secure-boot enable' scripts/build-iso.sh || err "build-iso.sh does not enable the signed UEFI Secure Boot chain"
+grep -q 'UEFI Secure Boot support enabled' scripts/build-iso.sh || err "build-iso.sh does not assert the signed Secure Boot chain was used"
+grep -q 'uefi_secure_boot=enabled' scripts/build-iso.sh || err "ISO buildinfo lacks uefi_secure_boot metadata"
 grep -q 'dpkg-deb --root-owner-group --build' scripts/build-packages.sh || err "build-packages.sh does not build .deb packages"
 
 # Shell scripts required by the package build and live-build hooks.
@@ -88,6 +97,22 @@ grep -q 'VERIFY OK' packages/astra-installer/rootfs/usr/bin/astra-installer || e
 grep -q 'required_space_mib' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not validate required space"
 grep -q 'first-boot' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not create the first-boot marker"
 grep -q 'SIGINT' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks interrupt cleanup handling"
+grep -q 'validate_disk_before_write' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks pre-write disk validation"
+grep -q 'Pre-write validation OK' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not log pre-write validation"
+grep -q 'require_whole_disk' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not require a whole-disk target"
+grep -q -- '--password-file' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks --password-file"
+grep -q 'read_password_file' packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || err "installer helper lacks read_password_file"
+grep -q -- '--password-file' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest does not use password files"
+grep -q 'MAC addresses, Wi-Fi SSIDs and connection names are redacted' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "hwinfo report does not state redaction"
+grep -q 'generate_hwinfo_machine' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl hwinfo lacks machine-readable output"
+grep -q 'ASTRA-HWINFO: begin' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "hwinfo machine output lacks begin marker"
+grep -q 'refusing cross-disk boot repair' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks cross-disk ESP validation"
+grep -q 'not an Astra OS root partition' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair --root does not validate Astra root"
+grep -q 'Restored missing kernel' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not restore missing kernel/initramfs"
+grep -q 'chain=signed' tests/qemu/recovery.sh || err "UEFI recovery test does not assert signed chain"
+grep -q 'missing-kernel-initramfs' tests/qemu/recovery.sh || err "UEFI recovery test lacks missing kernel/initramfs scenario"
+grep -q 'firmware=bios' tests/qemu/recovery-bios.sh || err "BIOS recovery test does not assert BIOS repair"
+grep -q 'UEFI Secure Boot support enabled' scripts/build-iso.sh || true
 
 # Persistence, benchmark and first-boot workflows are wired into automation.
 grep -q 'astra-persistence verify' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "persistence-check autotest does not run astra-persistence verify"
@@ -98,6 +123,12 @@ grep -q 'network-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest |
 grep -q 'astra-network-test' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest network-test does not run astra-network-test"
 grep -q 'boot-repair' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks boot-repair action"
 grep -q 'astra-boot-repair' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest boot-repair does not run astra-boot-repair"
+grep -q 'boot-repair-root' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks explicit-root boot-repair action"
+grep -q 'secureboot-check' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks Secure Boot live check action"
+grep -q 'ASTRA-SECUREBOOT-LIVE: PASS' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks Secure Boot live PASS marker"
+grep -q 'ASTRA-HWINFO-CHECK: PASS' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest live selftest lacks hardware report check"
+grep -q 'boot_time_status' packages/astra-base-files/rootfs/usr/bin/astra-bench || err "astra-bench lacks boot-time completion status"
+grep -q 'boot_time_ms value=0' tests/qemu/benchmark.sh && err "benchmark harness still treats zero boot time as valid" || true
 grep -q 'disable systemd-networkd.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "networkd preset disable missing"
 grep -q 'LVM physical volumes' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks LVM detection"
 grep -q 'Secure Boot signed EFI chain' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks Secure Boot signed chain support"
@@ -112,6 +143,7 @@ grep -q 'astra-firstboot' packages/astra-base-files/rootfs/etc/sudoers.d/astra-t
 # Security defaults: signed HTTPS repositories and conservative kernel settings.
 grep -q '^deb https://' packages/astra-base-files/rootfs/usr/share/astra/apt/sources.list || err "APT sources are not HTTPS"
 grep -q 'AllowInsecureRepositories "false"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT insecure repositories not disabled"
+grep -q 'Acquire::https::Verify-Peer "true"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT HTTPS peer verification not explicit"
 grep -q 'kernel.dmesg_restrict = 1' packages/astra-base-files/rootfs/etc/sysctl.d/90-astra.conf || err "dmesg restriction missing"
 
 # Docs that define done-ness.

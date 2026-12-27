@@ -56,13 +56,39 @@ fi
 
 RESULTS="$WORK/benchmark-results.txt"
 grep -a 'ASTRA-BENCH:' "$SERIAL" | tr -d '\r\000' | sed 's/.*\(ASTRA-BENCH:\)/\1/' > "$RESULTS" || true
-for key in mem_total_kib mem_used_kib idle_cpu_busy_pct idle_cpu_busy_min_pct idle_cpu_busy_max_pct idle_cpu_samples active_mem_used_kib boot_time_ms process_count running_services package_count tui_check_ms tui_selftest_ms terminal_spawn_ready_ms terminal_roundtrip_ms uptime_ms root_used_kib; do
+for key in mem_total_kib mem_used_kib idle_cpu_busy_pct idle_cpu_busy_min_pct idle_cpu_busy_max_pct idle_cpu_samples active_mem_used_kib boot_time_status boot_time_ms process_count running_services package_count tui_check_ms tui_selftest_ms terminal_spawn_ready_ms terminal_roundtrip_ms uptime_ms root_used_kib; do
   if ! grep -q "metric name=$key " "$RESULTS"; then
     log "Missing benchmark metric: $key"
     cat "$RESULTS" >&2
     exit 1
   fi
 done
+BOOT_STATUS="$(awk '/metric name=boot_time_status / { for (i = 1; i <= NF; i++) if ($i ~ /^value=/) { sub(/^value=/, "", $i); print $i; exit } }' "$RESULTS")"
+BOOT_MS="$(awk '/metric name=boot_time_ms / { for (i = 1; i <= NF; i++) if ($i ~ /^value=/) { sub(/^value=/, "", $i); print $i; exit } }' "$RESULTS")"
+case "$BOOT_STATUS" in
+  complete)
+    case "$BOOT_MS" in
+      ''|*[!0-9]*|0)
+        log "Benchmark reported boot_time_status=complete with invalid boot_time_ms='$BOOT_MS'"
+        cat "$RESULTS" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  incomplete|unavailable)
+    if [ "$BOOT_MS" != "unavailable" ]; then
+      log "Benchmark boot_time_status=$BOOT_STATUS must report boot_time_ms=unavailable (got '$BOOT_MS')"
+      cat "$RESULTS" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    log "Invalid boot_time_status='$BOOT_STATUS'"
+    cat "$RESULTS" >&2
+    exit 1
+    ;;
+esac
+log "Benchmark boot time status: $BOOT_STATUS (${BOOT_MS})"
 echo "===== Astra OS benchmark results ($ARCH/$FIRMWARE) ====="
 cat "$RESULTS"
 echo "===== end benchmark results ====="

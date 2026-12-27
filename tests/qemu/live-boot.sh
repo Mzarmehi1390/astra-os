@@ -46,7 +46,7 @@ else
   LIVE_TIMEOUT="${QEMU_TIMEOUT:-360}"
 fi
 set +e
-wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-SELFTEST: PASS' 'ASTRA-SELFTEST: FAIL' "$LIVE_TIMEOUT"
+wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-SELFTEST: PASS' 'ASTRA-SELFTEST: FAIL|ASTRA-LIVEBOOT: FAIL' "$LIVE_TIMEOUT"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
@@ -61,6 +61,7 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 log "Guest reported: $(grep -a 'ASTRA-SELFTEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
+grep -aq 'ASTRA-HWINFO-CHECK: PASS' "$SERIAL" || die "live hardware diagnostics machine report check did not pass"
 wait_or_kill "$PID" 120
 PID=""
 log "liveness: $ARCH/$FIRMWARE booted the real ISO, passed the in-guest selftest and powered off cleanly."

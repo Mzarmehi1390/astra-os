@@ -90,6 +90,7 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 log "Guest reported: $(grep -a 'ASTRA-INSTALL-TEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"
+grep -aq 'Pre-write validation OK' "$SERIAL" || die "installer did not perform pre-write disk validation"
 wait_or_kill "$PID" 120
 PID=""
 

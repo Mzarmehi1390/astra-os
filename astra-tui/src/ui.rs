@@ -1297,7 +1297,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from(" Shell       Enter opens embedded PTY Bash; F10 closes; exit returns"));
     lines.push(Line::from("             h hands the real console to a full-screen Bash shell"));
     section("Safety", &mut lines);
-    lines.push(Line::from(" Destructive actions ask y/n first. Passwords go to chpasswd via stdin."));
+    lines.push(Line::from(" Destructive actions ask y/n first. Passwords go to chpasswd via stdin;"));
+    lines.push(Line::from(" Wi-Fi passwords go to nmcli --ask via stdin, not argv/logs."));
     lines.push(Line::from(" Jobs stream real command output; press Enter on the result to refresh."));
     lines.push(Line::from(" Every control runs a real tool: apt-get, dpkg, systemctl, nmcli, kill,"));
     lines.push(Line::from(" mount/umount, useradd/adduser, usermod, userdel, chpasswd, journalctl,"));

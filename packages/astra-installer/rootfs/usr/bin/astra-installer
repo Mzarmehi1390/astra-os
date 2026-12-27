@@ -37,6 +37,7 @@ HOSTNAME_VAL=""
 FULLNAME_VAL=""
 USERNAME_VAL=""
 PASSWORD_VAL=""
+PASSWORD_FILE=""
 ERRORS=0
 
 FREE_START=""
@@ -53,6 +54,7 @@ SIGNED_GRUB_NAME=""
 SIGNED_SHIM_SRC=""
 SIGNED_GRUB_SRC=""
 REQUIRED_ROOT_MIB=""
+PLANNED_DISK_BYTES=""
 CLEANED=0
 
 usage() {
@@ -69,7 +71,8 @@ Interactive operation needs no options. Unattended operation:
   --hostname NAME       System hostname (default: astra)
   --fullname NAME       Administrator's full name (default: Astra User)
   --username NAME       Administrator login name (default: astra)
-  --password PASS       Administrator password (minimum 6 characters)
+  --password PASS       Administrator password (minimum 6 characters; visible in argv)
+  --password-file FILE  Read the password from the first line of FILE (mode 0600 recommended)
   --help                Show this help
 
 Modes:
@@ -455,6 +458,7 @@ parse_args() {
       --fullname) FULLNAME_VAL="${2:?--fullname requires a value}"; shift ;;
       --username) USERNAME_VAL="${2:?--username requires a value}"; shift ;;
       --password) PASSWORD_VAL="${2:?--password requires a value}"; shift ;;
+      --password-file) PASSWORD_FILE="${2:?--password-file requires a file path}"; shift ;;
       --help|-h) usage; exit 0 ;;
       *) echo "astra-installer: unknown option '$1'" >&2; usage >&2; exit 2 ;;
     esac
@@ -480,6 +484,7 @@ interactive_plan() {
   MODE="$choice"
 
   select_disk_interactive "$MODE" || { log "Cancelled by user."; exit 0; }
+  PLANNED_DISK_BYTES="$(disk_size_bytes "$DISK")"
 
   local bytes need_mib os_lines portable storage_notes
   bytes="$(disk_size_bytes "$DISK")"
@@ -574,12 +579,16 @@ Existing partitions are preserved and GRUB will probe them for other operating s
 finalize_plan_unattended() {
   [ "$ASSUME_YES" -eq 1 ] || die "unattended installation requires --yes to confirm destructive disk operations"
   [ -n "$DISK" ] || die "--disk is required in unattended mode"
-  [ -b "$DISK" ] || die "target disk does not exist: $DISK"
   MODE="${MODE:-wipe}"
   HOSTNAME_VAL="${HOSTNAME_VAL:-astra}"
   FULLNAME_VAL="${FULLNAME_VAL:-Astra User}"
   USERNAME_VAL="${USERNAME_VAL:-astra}"
-  [ -n "$PASSWORD_VAL" ] || die "--password is required in unattended mode"
+  if [ -n "$PASSWORD_FILE" ]; then
+    [ -z "$PASSWORD_VAL" ] || die "use either --password or --password-file, not both"
+    PASSWORD_VAL="$(read_password_file "$PASSWORD_FILE")" || die "cannot read password from --password-file: $PASSWORD_FILE"
+  fi
+  [ -n "$PASSWORD_VAL" ] || die "--password or --password-file is required in unattended mode"
+  require_whole_disk "$DISK"
 
   validate_hostname "$HOSTNAME_VAL" || die "invalid hostname: $HOSTNAME_VAL"
   validate_username "$USERNAME_VAL" || die "invalid username: $USERNAME_VAL"
@@ -587,14 +596,14 @@ finalize_plan_unattended() {
   validate_fullname "$FULLNAME_VAL" || die "invalid full name"
   validate_password "$PASSWORD_VAL" || die "invalid password (minimum 6 characters, no tabs or line breaks)"
   ensure_required_space
+  if disk_is_live_source "$DISK"; then die "$DISK contains the running live medium"; fi
+  if disk_has_mounted_partitions "$DISK"; then die "partitions on $DISK are mounted; unmount them before installing"; fi
 
   case "$MODE" in
     wipe)
       if ! size_at_least "$(( $(disk_size_bytes "$DISK") / 1048576 ))" "$(required_disk_mib)"; then
         die "disk too small: $DISK ($(disk_size "$DISK")); need at least $(format_mib "$(required_disk_mib)")"
       fi
-      if disk_is_live_source "$DISK"; then die "$DISK contains the running live medium"; fi
-      if disk_has_mounted_partitions "$DISK"; then die "partitions on $DISK are mounted"; fi
       ;;
     free)
       local table
@@ -610,11 +619,66 @@ finalize_plan_unattended() {
       ;;
     *) die "invalid mode '$MODE' (expected wipe or free)" ;;
   esac
+  PLANNED_DISK_BYTES="$(disk_size_bytes "$DISK")"
+}
+
+require_whole_disk() {
+  local disk="$1" dtype
+  [ -b "$disk" ] || die "target disk does not exist: $disk"
+  dtype="$(lsblk -dn -o TYPE "$disk" 2>/dev/null | tr -d '[:space:]')"
+  [ "$dtype" = "disk" ] || die "target $disk is not a whole disk (type '${dtype:-unknown}'); logical volumes and partitions are not accepted"
+}
+
+# Re-check device identity, safety and layout immediately before any
+# destructive write. The plan may have been displayed minutes earlier, so a
+# changed size/layout or newly mounted/live target must fail safely.
+validate_disk_before_write() {
+  local bytes need_mib table dtype before_start before_end before_size new_esp
+  [ -n "$DISK" ] || die "no target disk selected"
+  require_whole_disk "$DISK"
+  bytes="$(disk_size_bytes "$DISK")"
+  [ "${bytes:-0}" -gt 0 ] || die "cannot read size of $DISK"
+  if [ -n "$PLANNED_DISK_BYTES" ] && [ "$bytes" -ne "$PLANNED_DISK_BYTES" ]; then
+    die "target disk size changed since planning (planned $PLANNED_DISK_BYTES bytes, now $bytes); re-run the installer"
+  fi
+  if disk_is_live_source "$DISK"; then die "$DISK contains the running live medium"; fi
+  if disk_has_mounted_partitions "$DISK"; then die "one or more partitions on $DISK are mounted; unmount them before writing"; fi
+  case "$MODE" in
+    wipe)
+      need_mib="$(required_disk_mib)"
+      size_at_least "$((bytes / 1048576))" "$need_mib" || die "disk too small at write time: $DISK ($(disk_size "$DISK")); need $(format_mib "$need_mib")"
+      ;;
+    free)
+      table="$(partition_table_type "$DISK" || true)"
+      if [ "$UEFI" -eq 1 ]; then
+        [ "$table" = "gpt" ] || die "UEFI free-space install requires GPT (found: ${table:-unknown})"
+      else
+        [ "$table" = "msdos" ] || die "BIOS free-space install requires an msdos partition table (found: ${table:-unknown})"
+      fi
+      before_start="$FREE_START"; before_end="$FREE_END"; before_size="$FREE_SIZE"
+      refresh_free_region "$DISK" || die "no unallocated space remains on $DISK"
+      [ -n "$FREE_START" ] && [ -n "$FREE_END" ] && [ -n "$FREE_SIZE" ] || die "could not re-read free space on $DISK"
+      [ "$FREE_START" = "$before_start" ] && [ "$FREE_END" = "$before_end" ] && [ "$FREE_SIZE" = "$before_size" ] \
+        || die "free-space layout on $DISK changed since planning (planned ${before_start}-${before_end}MiB, now ${FREE_START}-${FREE_END}MiB); re-run the installer"
+      size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB" || die "free region shrank below required size: $(format_mib "$FREE_SIZE") < $(format_mib "$REQUIRED_ROOT_MIB")"
+      if [ "$UEFI" -eq 1 ]; then
+        new_esp="$(find_esp "$DISK")" || die "existing EFI System Partition missing from $DISK at write time"
+        if [ -n "$ESP_PART" ] && [ "$new_esp" != "$ESP_PART" ]; then
+          die "EFI System Partition changed since planning (was $ESP_PART, now $new_esp); re-run the installer"
+        fi
+        ESP_PART="$new_esp"
+        [ -b "$ESP_PART" ] || die "EFI System Partition $ESP_PART is not a block device"
+      fi
+      ;;
+    *) die "invalid mode '$MODE'" ;;
+  esac
+  log "Pre-write validation OK disk=$DISK mode=$MODE firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) size_bytes=$bytes${FREE_SIZE:+ free_mib=$FREE_SIZE}"
 }
 
 partition_and_format() {
   local table disk_bytes_mib new_part_num n before_parts after_num
 
+  validate_disk_before_write
   if [ "$MODE" = "wipe" ]; then
     if [ "$UEFI" -eq 1 ]; then
       run_step "Erasing $DISK and creating GPT partitions (ESP + root)" bash -c '

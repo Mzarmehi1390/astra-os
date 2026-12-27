@@ -22,6 +22,17 @@ validate_hostname() {
   [[ "$name" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
 }
 
+# Read a password from the first line of a file (avoids argv exposure).
+# Trailing CR is stripped; empty or unreadable files fail.
+read_password_file() {
+  local file="${1:-}" line=""
+  [ -n "$file" ] && [ -r "$file" ] || return 1
+  IFS= read -r line < "$file" || true
+  line="${line%$'\r'}"
+  [ -n "$line" ] || return 1
+  printf '%s' "$line"
+}
+
 # Passwords must be at least six printable characters and single-line.
 validate_password() {
   local pw="${1:-}"

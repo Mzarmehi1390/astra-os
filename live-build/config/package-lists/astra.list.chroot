@@ -20,6 +20,7 @@ firmware-atheros
 firmware-brcm80211
 firmware-iwlwifi
 firmware-linux-free
+firmware-mediatek
 firmware-realtek
 gdisk
 grub2-common

@@ -325,6 +325,32 @@ fn current_login_user() -> Option<String> {
     None
 }
 
+fn wifi_connect_job_spec(ssid: &str, password: Option<&str>) -> JobSpec {
+    let mut args: Vec<String> = vec!["-w".into(), "30".into()];
+    if password.is_some() {
+        args.push("--ask".into());
+    }
+    args.extend([
+        "device".to_string(),
+        "wifi".to_string(),
+        "connect".to_string(),
+        ssid.to_string(),
+    ]);
+    let display = if password.is_some() {
+        format!("nmcli -w 30 --ask device wifi connect \"{ssid}\" (password via stdin)")
+    } else {
+        format!("nmcli -w 30 device wifi connect \"{ssid}\"")
+    };
+    JobSpec {
+        title: format!("Connect to Wi-Fi “{ssid}”"),
+        display,
+        program: "nmcli".to_string(),
+        args,
+        privileged: true,
+        stdin: password.map(|value| format!("{value}\n")),
+    }
+}
+
 fn move_index(current: usize, delta: isize, len: usize) -> usize {
     if len == 0 {
         return 0;
@@ -653,30 +679,13 @@ impl App {
     }
 
     fn run_wifi_connect(&mut self, ssid: &str, password: Option<&str>) {
-        let mut args: Vec<String> = vec![
-            "-w".into(),
-            "30".into(),
-            "device".into(),
-            "wifi".into(),
-            "connect".into(),
-            ssid.to_string(),
-        ];
-        let display = if password.is_some() {
-            args.push("password".into());
-            args.push(password.unwrap_or("").to_string());
-            format!("sudo nmcli -w 30 device wifi connect \"{ssid}\" password ••••••")
+        let spec = wifi_connect_job_spec(ssid, password);
+        let display = if euid() == 0 {
+            spec.display.clone()
         } else {
-            format!("sudo nmcli -w 30 device wifi connect \"{ssid}\"")
+            format!("sudo {}", spec.display)
         };
-        let display = if euid() == 0 { display.replacen("sudo ", "", 1) } else { display };
-        self.start_job(JobSpec {
-            title: format!("Connect to Wi-Fi “{ssid}”"),
-            display,
-            program: "nmcli".to_string(),
-            args,
-            privileged: true,
-            stdin: None,
-        });
+        self.start_job(JobSpec { display, ..spec });
     }
 
     fn start_service_job(&mut self, verb: &str, unit: &str) {
@@ -1035,7 +1044,7 @@ impl App {
             self.run_wifi_connect(&wifi.ssid, None);
         } else {
             let prompt = format!(
-                "Enter the password for Wi-Fi network “{}” ({}).\nThe password is passed to NetworkManager and is not logged.",
+                "Enter the password for Wi-Fi network “{}” ({}).\nThe password is passed to nmcli via stdin, not in process arguments or logs.",
                 wifi.ssid, wifi.security
             );
             self.open_input("Connect to Wi-Fi", &prompt, "", true, InputPurpose::WifiPassword { ssid: wifi.ssid.clone() });
@@ -2296,6 +2305,20 @@ mod tests {
         assert_eq!(app.module, Module::Shell);
         app.switch_delta(1);
         assert_eq!(app.module, Module::Overview);
+    }
+
+    #[test]
+    fn wifi_connect_password_uses_stdin_not_argv() {
+        let spec = wifi_connect_job_spec("Cafe", Some("secret-pass"));
+        assert_eq!(spec.program, "nmcli");
+        assert!(spec.args.iter().any(|arg| arg.as_str() == "--ask"));
+        assert!(!spec.args.iter().any(|arg| arg.as_str() == "password"));
+        assert!(!spec.args.iter().any(|arg| arg.contains("secret-pass")));
+        assert_eq!(spec.stdin.as_deref(), Some("secret-pass\n"));
+        assert!(!spec.display.contains("secret-pass"));
+        let open = wifi_connect_job_spec("Open", None);
+        assert!(open.stdin.is_none());
+        assert!(!open.args.iter().any(|arg| arg.as_str() == "--ask"));
     }
 
     #[test]

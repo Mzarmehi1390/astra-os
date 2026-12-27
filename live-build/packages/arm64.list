@@ -1,3 +1,6 @@
-# arm64: UEFI GRUB modules for target installations.
+# arm64: GRUB modules for UEFI target installations, plus the Debian signed
+# UEFI chain (Microsoft-signed shim + Debian-signed GRUB for arm64).
 grub-efi-arm64-bin
 grub-efi-arm64
+grub-efi-arm64-signed
+shim-signed
