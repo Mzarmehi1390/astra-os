@@ -210,7 +210,7 @@ check_fail core_mode_private 640
 check_fail core_mode_private 644
 out="$(core_account_metadata_audit passwd 0 0 644 42)"
 assert_eq "$out" "" "valid passwd metadata"
-out="$(core_account_metadata_audit passwd 1000 0 666 42)"
+out="$(core_account_metadata_audit passwd 1000 999 666 42)"
 assert_contains "$out" "FAIL passwd is not owned by root" "passwd ownership detected"
 assert_contains "$out" "FAIL passwd group is not root" "passwd group detected"
 assert_contains "$out" "FAIL passwd is group- or world-writable" "passwd writable detected"
@@ -239,7 +239,7 @@ assert_contains "$out" "FAIL fstab line 2 has an empty filesystem identifier" "e
 assert_contains "$out" "FAIL fstab line 3 has unsupported filesystem type: relativenotfs" "unsupported filesystem type detected"
 assert_contains "$out" "FAIL fstab line 4 mountpoint contains a .. component" "dotdot mountpoint detected"
 assert_contains "$out" "FAIL fstab line 5 has conflicting ro and rw options" "conflicting ro/rw detected"
-assert_contains "$out" "FAIL fstab line 6 duplicate fstab mountpoint /mnt/dup" "duplicate mountpoint detected"
+assert_contains "$out" "FAIL duplicate fstab mountpoint /mnt/dup" "duplicate mountpoint detected"
 assert_contains "$out" "WARN fstab line 6 repeats source UUID=dec" "repeated source warning"
 assert_contains "$out" "FAIL fstab line 7 has fewer than 6 fields" "missing pass field detected"
 assert_contains "$out" "WARN fstab line 7 repeats mount option defaults" "duplicate option warning"

@@ -384,11 +384,11 @@ core_fsck_diagnostic_args() {
   local mounted="${2:-0}"
   case "${1:-}" in
     ext2|ext3|ext4)
-      if [ "$mounted" = "1" ]; then echo "-n"; else echo "-f -n"; fi
+      if [ "$mounted" = "1" ]; then printf '%s\n' "-n"; else printf '%s\n' "-f -n"; fi
       ;;
-    vfat|msdos|fat) echo "-n" ;;
-    xfs) echo "-n" ;;
-    btrfs) echo "check --readonly" ;;
+    vfat|msdos|fat) printf '%s\n' "-n" ;;
+    xfs) printf '%s\n' "-n" ;;
+    btrfs) printf '%s\n' "check --readonly" ;;
     *) return 1 ;;
   esac
 }
