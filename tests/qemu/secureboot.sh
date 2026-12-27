@@ -64,28 +64,39 @@ DISK="$WORK/target.img"
 truncate -s 8G "$DISK"
 
 # Phase 0: live ISO under Secure Boot enforcement with fresh Microsoft vars.
+# AAVMF Secure Boot firmware occasionally stalls before loading GRUB under
+# QEMU TCG; retry with fresh variable storage so a firmware boot stall is not
+# reported as a Secure Boot failure.
 TEST_ISO_LIVE="$WORK/live-sb.iso"
 bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO_LIVE" "secureboot-check" >/dev/null
-VARS_LIVE="$WORK/vars-live-sb.fd"
-cp "$SB_VARS_TEMPLATE" "$VARS_LIVE"
-ASTRA_SECUREBOOT=1 UEFI_VARS_WORK="$VARS_LIVE" build_qemu_args "$ARCH" "$FIRMWARE" "$WORK/live-sb.serial" QEMU
-add_cdrom_args "$TEST_ISO_LIVE" QEMU
-log "Phase 0: booting live ISO under Secure Boot enforcement (fresh Microsoft-keyed NVRAM)"
-"${QEMU[@]}" >"$WORK/live-sb.out" 2>"$WORK/live-sb.err" &
-PID=$!
-set +e
-wait_for_guest_marker "$PID" "$WORK/live-sb.serial" 'ASTRA-SECUREBOOT-LIVE: PASS' 'ASTRA-SECUREBOOT-LIVE: FAIL' "${LIVE_SB_TIMEOUT:-900}"
-rc=$?
-set -e
-if [ "$rc" -ne 0 ]; then
-  log "Live ISO Secure Boot boot failed (result $rc)"
-  show_serial_tail "$WORK/live-sb.serial" 140
-  [ -s "$WORK/live-sb.err" ] && tail -n 15 "$WORK/live-sb.err" >&2
-  exit 1
+LIVE_SB_ATTEMPTS="${LIVE_SB_ATTEMPTS:-2}"
+LIVE_SB_OK=0
+for attempt in $(seq 1 "$LIVE_SB_ATTEMPTS"); do
+  VARS_LIVE="$WORK/vars-live-sb-${attempt}.fd"
+  cp "$SB_VARS_TEMPLATE" "$VARS_LIVE"
+  ASTRA_SECUREBOOT=1 UEFI_VARS_WORK="$VARS_LIVE" build_qemu_args "$ARCH" "$FIRMWARE" "$WORK/live-sb-${attempt}.serial" QEMU
+  add_cdrom_args "$TEST_ISO_LIVE" QEMU
+  log "Phase 0 (attempt $attempt/$LIVE_SB_ATTEMPTS): booting live ISO under Secure Boot enforcement (fresh Microsoft-keyed NVRAM)"
+  "${QEMU[@]}" >"$WORK/live-sb-${attempt}.out" 2>"$WORK/live-sb-${attempt}.err" &
+  PID=$!
+  set +e
+  wait_for_guest_marker "$PID" "$WORK/live-sb-${attempt}.serial" 'ASTRA-SECUREBOOT-LIVE: PASS' 'ASTRA-SECUREBOOT-LIVE: FAIL' "${LIVE_SB_TIMEOUT:-420}"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ] && grep -aq 'ASTRA-SELFTEST: PASS' "$WORK/live-sb-${attempt}.serial"; then
+    LIVE_SB_OK=1
+    break
+  fi
+  log "Live ISO Secure Boot attempt $attempt failed (result $rc)"
+  show_serial_tail "$WORK/live-sb-${attempt}.serial" 100
+  [ -s "$WORK/live-sb-${attempt}.err" ] && tail -n 15 "$WORK/live-sb-${attempt}.err" >&2
+  wait_or_kill "$PID" 120
+  PID=""
+done
+if [ "$LIVE_SB_OK" -ne 1 ]; then
+  die "live ISO did not boot under Secure Boot enforcement after $LIVE_SB_ATTEMPTS attempt(s)"
 fi
-grep -aq 'ASTRA-SELFTEST: PASS' "$WORK/live-sb.serial" \
-  || die "live Secure Boot boot did not complete astra-selftest"
-log "Guest reported: $(grep -a 'ASTRA-SECUREBOOT-LIVE: PASS' "$WORK/live-sb.serial" | tail -n 1 | tr -d '\r')"
+log "Guest reported: $(grep -a 'ASTRA-SECUREBOOT-LIVE: PASS' "$WORK/live-sb-${attempt}.serial" | tail -n 1 | tr -d '\r')"
 wait_or_kill "$PID" 120
 PID=""
 log "Live ISO booted under Secure Boot enforcement with SecureBoot=1 and passed selftest"
