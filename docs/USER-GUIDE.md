@@ -494,7 +494,10 @@ groups (GID below 1000), groups with members or primary groups, and refuses
 unlocking accounts with no usable password hash. `astra-ctl health` checks
 passwd/group/shadow consistency, fstab syntax and device availability, mounted
 root state, file permissions, GRUB root UUID/kernel/initramfs references,
-journal persistence, package locks and filesystem I/O errors. `astra-ctl repair`
+journal persistence, package locks and filesystem I/O errors. Run it with
+`sudo` for the root-only checks (GRUB file contents, root lock state, journal
+filesystem errors, package-manager locks and sudoers syntax); as a normal user
+those checks report a warning or are skipped rather than failing. `astra-ctl repair`
 fails clearly if another package manager holds a dpkg/apt lock and verifies
 `dpkg --audit` is clean after repair.
 

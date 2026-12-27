@@ -239,6 +239,10 @@ core_fstab_audit() {
 core_grub_audit() {
   local cfg="${1:-}" uuid="${2:-}"
   [ -s "$cfg" ] || { echo "FAIL grub.cfg is missing or empty"; return 0; }
+  if [ ! -r "$cfg" ]; then
+    echo "WARN grub.cfg is not readable by this user; GRUB reference checks skipped (run as root)"
+    return 0
+  fi
   grep -q '^[[:space:]]*menuentry ' "$cfg" || echo "FAIL grub.cfg has no menuentry"
   grep -q 'vmlinuz-' "$cfg" || echo "FAIL grub.cfg does not reference a Linux kernel"
   grep -q 'initrd' "$cfg" || echo "FAIL grub.cfg does not reference an initramfs"
