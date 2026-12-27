@@ -456,6 +456,8 @@ say "account database backup validation and guarded recovery OK"
 
 # MS-DOS partition table on a loop device and device disappearance handling.
 loop_img=/tmp/astra-loop.img
+modprobe -q loop 2>/dev/null || true
+udevadm settle 2>/dev/null || true
 truncate -s 64M "$loop_img"
 loop_dev="$(losetup -P --find --show "$loop_img")"
 [ -b "$loop_dev" ] || fail "loop device was not created"

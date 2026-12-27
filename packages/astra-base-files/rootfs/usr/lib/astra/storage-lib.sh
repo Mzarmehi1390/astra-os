@@ -184,7 +184,7 @@ storage_blkid_label() {
 
 storage_wait_block() {
   local dev="$1" want="$2" parent="${3:-}" i
-  for i in $(seq 1 24); do
+  for i in $(seq 1 48); do
     if [ "$want" = "present" ] && [ -b "$dev" ]; then
       return 0
     fi
