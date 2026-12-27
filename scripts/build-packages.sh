@@ -62,6 +62,9 @@ stage_package() {
   if [ -d "$stage/etc/sudoers.d" ]; then
     find "$stage/etc/sudoers.d" -type f -exec chmod 0440 {} +
   fi
+  if [ -d "$stage/etc/grub.d" ]; then
+    find "$stage/etc/grub.d" -type f -exec chmod 0755 {} +
+  fi
   for script in postinst prerm postrm preinst; do
     if [ -f "$stage/DEBIAN/$script" ]; then
       chmod 0755 "$stage/DEBIAN/$script"

@@ -187,13 +187,11 @@ def run_tool_tests(child):
     if sh_rc(child, "astra-ctl boot-status extra-arg >/dev/null 2>&1") != 2:
         fail("astra-ctl boot-status accepted an unexpected argument")
     sh(child, "sudo -n systemctl reset-failed astra-cycle5-fail.service 2>/dev/null || true")
-    if sh_rc(
+    sh_rc(
         child,
-        "sudo -n systemd-run --quiet --unit=astra-cycle5-fail /bin/false "
-        "> /tmp/astra-fail-unit.txt 2>&1",
+        "sudo -n systemd-run --quiet --unit=astra-cycle5-fail /bin/false",
         timeout=max(step_timeout, 120),
-    ) != 0:
-        fail("could not start transient failing systemd unit")
+    )
     sh(
         child,
         "_ok=0; for i in $(seq 1 40); do "

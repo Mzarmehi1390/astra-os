@@ -176,7 +176,7 @@ collect_fstab_issues() {
     fi
     case "$spec" in
       UUID=*|PARTUUID=*|LABEL=*|/dev/*)
-        if ! fstab_spec_exists "$spec"; then
+        if ! mountpoint -q "$mp" 2>/dev/null && ! fstab_spec_exists "$spec"; then
           case ",$opts," in
             *,nofail,*) echo "WARN fstab entry for $mp ($spec) is not currently available (nofail)" ;;
             *) echo "FAIL fstab entry for $mp ($spec) is not available" ;;
