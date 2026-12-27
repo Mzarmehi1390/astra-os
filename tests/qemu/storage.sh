@@ -78,5 +78,13 @@ if ! env STORAGE_ONLY=1 LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWOR
   exit 1
 fi
 grep -aq 'ASTRA-STORAGE-TEST: PASS' "$WORK/storage.serial" || die "guest did not report ASTRA-STORAGE-TEST: PASS"
-grep -aq 'Filesystem table and mount checks' "$WORK/storage.serial" || die "storage status output missing from transcript"
-log "storage: PASS — partition/mkfs/fsck/fstab/swap/LUKS/account recovery and failure paths verified on disposable disks."
+for marker in \
+  'partition create/delete on GPT and guards OK' \
+  'vfat corruption detection and repair verification OK' \
+  'swap partition and swap file lifecycle OK' \
+  'LUKS format/open/close, wrong-key and key privacy checks OK' \
+  'account database backup validation and guarded recovery OK' \
+  'msdos partition create, loop filesystem and device disappearance handling OK'; do
+  grep -aqF -- "$marker" "$WORK/storage.serial" || die "storage guest evidence missing from transcript: $marker"
+done
+log "storage: PASS — partition/mkfs/fsck/fstab/swap/LUKS/account/LVM-status recovery and failure paths verified on disposable disks."

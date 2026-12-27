@@ -63,29 +63,31 @@ wait_or_kill "$PID" 120
 PID=""
 
 attach_disk() {
-  LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
-  local i
-  for i in $(seq 1 60); do
-    [ -b "${LOOP}p1" ] && break
-    $SUDO partprobe "$LOOP" >/dev/null 2>&1 || true
-    $SUDO udevadm settle >/dev/null 2>&1 || true
-    sleep 0.5
-  done
-  [ -b "${LOOP}p1" ] || die "BIOS root partition did not appear"
+  local pstart psize
+  read -r pstart psize < <(parted -m -s "$DISK" unit B print 2>/dev/null | awk -F: '
+    $1 ~ /^[0-9]+$/ {
+      s = $2; z = $4;
+      gsub(/[^0-9]/, "", s); gsub(/[^0-9]/, "", z);
+      if (z != "") { print s, z; exit }
+    }')
+  [ -n "$pstart" ] && [ -n "$psize" ] || die "cannot determine BIOS root partition offset/size"
+  # Map the root partition directly at its byte offset so mounting does not
+  # depend on udev creating a loop partition node.
+  LOOP="$($SUDO losetup --find --show --offset "$pstart" --sizelimit "$psize" "$DISK")"
+  [ -b "$LOOP" ] || die "BIOS root loop device did not appear"
 }
 detach_disk() {
   if [ -n "$MNT" ]; then $SUDO umount "$MNT" 2>/dev/null || true; MNT=""; fi
   if [ -n "$LOOP" ]; then
-    local old="$LOOP" i
-    $SUDO losetup -d "$old" 2>/dev/null || true
-    for i in $(seq 1 20); do [ ! -b "$old" ] && break; sleep 0.25; done
+    $SUDO losetup -d "$LOOP" 2>/dev/null || true
+    $SUDO udevadm settle >/dev/null 2>&1 || true
     LOOP=""
   fi
 }
 mount_root() {
   attach_disk
   MNT="$(mktemp -d "$WORK/root.XXXXXX")"
-  $SUDO mount "${LOOP}p1" "$MNT" || die "cannot mount BIOS root partition"
+  $SUDO mount "$LOOP" "$MNT" || die "cannot mount BIOS root partition"
 }
 
 damage_scenario() {
