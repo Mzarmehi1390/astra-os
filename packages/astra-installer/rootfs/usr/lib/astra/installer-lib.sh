@@ -54,6 +54,12 @@ validate_fullname() {
   return 0
 }
 
+# Only lsblk TYPE=disk is a physical/whole target; LVs, partitions and
+# crypt devices must never be accepted as an install target.
+is_whole_disk_type() {
+  [ "${1:-}" = "disk" ]
+}
+
 # Partition device path for disk + partition number (sda1, nvme0n1p1, ...).
 part_path() {
   local disk="$1" num="$2"

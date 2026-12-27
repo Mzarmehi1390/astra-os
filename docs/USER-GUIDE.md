@@ -3,11 +3,15 @@
 ## 1. Booting the live medium
 
 Astra OS boots from a USB drive written from the hybrid ISO. On amd64 the
-same ISO boots on BIOS and UEFI systems. On arm64 only UEFI boot is supported;
-use a UEFI-capable board or a UEFI virtual machine with the generic arm64
-image. ARM64 hardware is fragmented: generic UEFI systems (including QEMU
-`virt` with AAVMF/EDK2 firmware) are the supported target; device-specific
-firmware, device trees or boot flows are not claimed.
+same ISO boots on BIOS and UEFI systems. The ISO now contains Debian's signed
+shim and signed GRUB Secure Boot chain on both architectures; QEMU tests boot
+it with Secure Boot enforcement (`SecureBoot=1`), but physical firmware is
+unverified. If a particular machine rejects the signed ISO, record the exact
+firmware error and boot with Secure Boot temporarily disabled. On arm64 only
+UEFI boot is supported; use a UEFI-capable board or a UEFI virtual machine
+with the generic arm64 image. ARM64 hardware is fragmented: generic UEFI
+systems (including QEMU `virt` with AAVMF/EDK2 firmware) are the supported
+target; device-specific firmware, device trees or boot flows are not claimed.
 
 Boot menu entries:
 
@@ -62,7 +66,8 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
   Package lists are not shipped in the image (to keep it small), so press `u`
   once before searching or installing new packages.
 - **Network** — NetworkManager devices and Wi-Fi networks. `c` connects to the
-  selected network (asks for a password for secured networks), `d` disconnects
+  selected network (asks for a password for secured networks; the password is
+  passed to `nmcli --ask` via stdin, not in process arguments), `d` disconnects
   the active connection, `s` rescans Wi-Fi, `w` toggles the Wi-Fi radio, `i`
   shows real interface, route, DNS and NetworkManager diagnostics, `g` pings
   the default IPv4 gateway, and `a` configures a validated static IPv4
@@ -124,10 +129,13 @@ runs on a real pseudo-terminal or foreground process group, so job control and
 signals behave normally.
 
 Passwords entered in the Control Center or first-boot wizard are passed to
-`chpasswd` over stdin, not on the command line. The installer locks direct
-`root` password login on installed systems; administrators use their named
-account with `sudo`. See [SECURITY.md](SECURITY.md) for the full trust model
-and hardening defaults.
+`chpasswd` over stdin, not on the command line; Wi-Fi passwords are passed to
+`nmcli --ask` via stdin. Unattended installer automation should use
+`--password-file FILE` (mode 0600 recommended) instead of `--password PASS`,
+which remains supported but exposes the value in process arguments. The
+installer locks direct `root` password login on installed systems;
+administrators use their named account with `sudo`. See [SECURITY.md](SECURITY.md)
+for the full trust model and hardening defaults.
 
 If the Control Center is started directly without root or the `astra-tui`
 group, browsing modules still works; changing actions display an error asking
@@ -167,7 +175,9 @@ in Bash). The installer uses mature tools: `parted`, `wipefs`, `mkfs.ext4`,
     (never less than 3 GiB), measured at install time;
   - UEFI: a GPT disk with an existing EFI System Partition (reused, not
     formatted);
-  - BIOS: an msdos partition table.
+  - BIOS: an msdos partition table;
+  - no partition on the target disk may be mounted (unmount it first; this
+    applies to wipe mode too).
   Shrink an existing partition from your current OS first if there is no free
   space. Before writing, the installer runs `os-prober` and lists detected
   operating systems in the confirmation summary. During installation the
@@ -196,12 +206,11 @@ live ISO with an unrelated internal disk attached, then boots the USB disk
 with fresh UEFI NVRAM (forcing the removable fallback loader) on two different
 simulated internal-disk layouts, verifying that staged packages, users, groups,
 config files and tokens persist and that the host disks' SHA-256 hashes never
-change. On amd64 the portable installed system uses the Debian signed
-shim/GRUB chain; a Secure Boot variant boots it under Secure Boot enforcement
-with fresh Microsoft-keyed NVRAM. Limits: the **live ISO is unsigned**, so the
-live install session must be booted with Secure Boot disabled; arm64 Secure
-Boot is not yet implemented/verified; physical USB/firmware behavior is not
-validated.
+change. On both amd64 and arm64 the portable installed system uses the Debian
+signed shim/GRUB chain; a Secure Boot variant boots it under enforced Secure
+Boot with fresh Microsoft-keyed NVRAM. Limits: physical USB/firmware behavior
+is not validated; existing Debian dual-boot `/EFI/debian/grub.cfg` preservation
+uses an unsigned fallback chain.
 
 ### Dual-boot and bootloader recovery
 
@@ -254,14 +263,20 @@ sudo astra-boot-repair --disk /dev/sdX        # auto-detects the Astra root
 sudo astra-boot-repair --root /dev/sdX2       # explicit root partition
 ```
 
-It mounts the installed root and ESP (from the installed fstab), runs the
-installed system's own `grub-install`/`update-grub`, restores the signed
-Debian shim/GRUB chain when appropriate, recreates a missing NVRAM entry and
-removable fallback loader, preserves existing Microsoft/other-OS fallback
-files, and verifies grub.cfg/kernel/initramfs/EFI files before reporting
-`ASTRA-BOOT-REPAIR: PASS`. The live ISO includes an automated `boot-repair`
-action used by CI to recover missing grub.cfg, invalid root UUID, broken
-initramfs reference, missing EFI loaders and incomplete bootloader installs.
+It mounts the installed root and ESP (from the installed fstab, verifying the
+ESP belongs to the same target disk and is vfat), runs the installed system's
+own `grub-install`/`update-grub`, restores the signed Debian shim/GRUB chain
+when appropriate, recreates a missing NVRAM entry and removable fallback
+loader, restores missing kernel/initramfs images from the matching live system,
+preserves existing Microsoft/other-OS fallback files, and verifies
+grub.cfg/kernel/initramfs/EFI files before reporting
+`ASTRA-BOOT-REPAIR: PASS` (UEFI repairs of signed installs report
+`chain=signed`). `--root PART` verifies that the partition is an Astra OS root
+and fails safely otherwise; ambiguous or cross-disk ESP layouts are rejected.
+The live ISO includes automated `boot-repair`/`boot-repair-root` actions used
+by CI to recover missing grub.cfg, invalid root UUID, broken initramfs
+reference, missing kernel/initramfs, missing EFI loaders, incomplete
+bootloader installs, and BIOS GRUB boot code.
 
 Bootloader recovery notes:
 
@@ -282,25 +297,31 @@ Bootloader recovery notes:
   between machines relies on the fallback loader path.
 
 The installer does not manage Secure Boot keys itself; it uses Debian's
-upstream signed chain. On amd64 UEFI installs where the signed packages are
-present (and no other OS's `/EFI/debian/grub.cfg` needs preserving), the
-installer installs the Microsoft-signed shim and Debian-signed GRUB under
-`EFI/astra` + `EFI/debian`, creates an NVRAM entry for the shim and installs a
-signed removable fallback loader when no other fallback exists. The signed
-installed system boots under Secure Boot enforcement (verified in QEMU with
-efivar `SecureBoot=1`). The **live ISO itself remains unsigned** and must be
-booted with Secure Boot disabled; arm64 Secure Boot is not yet implemented.
-See [SECURE-BOOT.md](SECURE-BOOT.md) for the exact status, limitations and
+upstream signed chain. On amd64 and arm64 UEFI installs where the signed
+packages are present (and no other OS's `/EFI/debian/grub.cfg` needs
+preserving), the installer installs the Microsoft-signed shim and Debian-signed
+GRUB under `EFI/astra` + `EFI/debian`, creates an NVRAM entry for the shim and
+installs a signed removable fallback loader when no other fallback exists. The
+signed live ISO, installed system, portable USB and kernel-package update path
+are QEMU-verified under Secure Boot enforcement (`SecureBoot=1`) on amd64/OVMF
+and arm64/AAVMF; **physical firmware remains unverified**. Where an existing
+Debian `/EFI/debian/grub.cfg` is preserved, Astra uses its unsigned `EFI/astra`
+chain, which will not boot with Secure Boot enforcement. See
+[SECURE-BOOT.md](SECURE-BOOT.md) for the exact status, limitations and
 recovery. BIOS+UEFI dual-firmware installations on a single amd64 disk are not
 performed: boot the installer in the firmware mode you intend to use.
 
 ### Safeguards
 
-- Only block devices reported as disks are offered; the disk hosting the
-  running live medium is rejected (booting with `toram` avoids that).
+- Only block devices reported as whole disks are offered; logical volumes and
+  partitions are rejected as targets, and the disk hosting the running live
+  medium is rejected (booting with `toram` avoids that).
 - The disk's model, size, transport, partition table and current layout are
   shown before any write, together with the required space computed from the
-  actual live root size.
+  actual live root size. Immediately before formatting, the installer
+  re-validates device identity, size, live/mounted state and (free mode) the
+  unchanged free region/ESP, and logs `Pre-write validation OK`; if anything
+  changed after the plan was shown it stops safely.
 - Whole-disk mode requires an explicit confirmation and typing the disk path;
   unattended mode requires both `--unattended` and `--yes`.
 - Long operations are logged to `/var/log/astra-installer.log` (and copied to
@@ -320,10 +341,13 @@ performed: boot the installer in the firmware mode you intend to use.
 
 ```sh
 sudo astra-installer --unattended --yes --mode wipe --disk /dev/vda \
-  --hostname astra --fullname "Astra User" --username astra --password 'secret'
+  --hostname astra --fullname "Astra User" --username astra --password-file /root/astra.pw
 ```
 
-Use `--mode free` to install into free space. Unattended mode never reboots.
+`--password-file FILE` reads the first line of a mode-0600 file and keeps the
+password out of process arguments; `--password 'secret'` remains supported for
+compatibility. Use `--mode free` to install into free space. Unattended mode
+never reboots.
 
 ## 4. Live persistence
 
@@ -371,9 +395,12 @@ Wi-Fi is managed from the Network screen or with `nmcli`, for example:
 
 ```sh
 nmcli device wifi list
-nmcli device wifi connect "SSID" password "passphrase"
+nmcli --ask device wifi connect "SSID"
 nmcli connection show --active
 ```
+
+`--ask` reads the Wi-Fi password from stdin instead of putting it in the
+process argument list; the Control Center's Network module does the same.
 
 Static IPv4 can be configured from the Network screen (`a`, validated CIDR and
 optional gateway, applied through `nmcli` and brought up immediately) or with
@@ -414,9 +441,21 @@ astra-ctl logs 200             # error-priority journal entries from this boot
 astra-ctl report               # full diagnostic report to stdout
 sudo astra-ctl report /var/log/astra-report.txt   # written with mode 0600
 sudo astra-ctl hwinfo /var/log/astra-hwinfo.txt   # hardware validation report
+sudo astra-ctl hwinfo --machine /var/log/astra-hwinfo-machine.txt  # key=value report
 sudo astra-ctl repair          # dpkg --configure -a, apt-get -f install, apt-get check
 astra-bench                    # standardized resource/TUI/terminal measurements
 ```
+
+`hwinfo` (human and `--machine`) covers CPU flags/virtualization, memory,
+UEFI/BIOS/SecureBoot/EFI-variable state, bootloader detection, firmware errors,
+SATA/NVMe/USB block devices, partition tables/filesystems, optional disk-health
+tools, Ethernet/Wi-Fi drivers and firmware-package hints, routes/DNS/
+NetworkManager state, input devices, console/terminal color/Unicode fields and
+listening sockets. It redacts MAC addresses, Wi-Fi SSIDs and connection names
+and does not read credential files; reports can still contain model names, IP
+addresses and filesystem identifiers, so review before sharing. The physical
+testing checklists and result template are in
+[HARDWARE-TESTING.md](HARDWARE-TESTING.md).
 
 ## 7. Troubleshooting
 
@@ -429,7 +468,13 @@ astra-bench                    # standardized resource/TUI/terminal measurements
   `sudo astra-firstboot`; `astra-firstboot --unattended` validates the current
   settings and health without prompts.
 - **Wi-Fi controls report a polkit or privilege error**: start `astra-tui`
-  via `sudo astra-tui` or ensure the user is in the `astra-tui` group.
+  via `sudo astra-tui` or ensure the user is in the `astra-tui` group. If the
+  TUI Wi-Fi connection prompt fails, run `nmcli --ask device wifi connect
+  "SSID"` in Bash and report the NetworkManager error.
+- **Secure Boot rejects the live ISO or installed system**: record the exact
+  firmware message; physical firmware/key-database variations are still
+  unverified. Temporarily disable Secure Boot to boot the live ISO for
+  troubleshooting or run `astra-boot-repair` from a live session.
 - **Installer refuses the target disk**: if it hosts the running live medium,
   boot with `toram` (copies the live image to RAM) or choose another disk.
 - **Broken package state after an interrupted update**: run

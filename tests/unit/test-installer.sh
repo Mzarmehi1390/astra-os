@@ -47,6 +47,10 @@ check_fail validate_fullname ""
 check_fail validate_fullname "Bad: Name"
 check_fail validate_fullname $'line\nbreak'
 
+# Whole-disk type guard: LVs/partitions/crypt devices are not disk targets.
+check_ok is_whole_disk_type disk
+for t in part lvm crypt raid1 loop ""; do check_fail is_whole_disk_type "$t"; done
+
 # part_path
 assert_eq "$(part_path /dev/sda 2)" "/dev/sda2" "sda partition path"
 assert_eq "$(part_path /dev/vda 1)" "/dev/vda1" "vda partition path"

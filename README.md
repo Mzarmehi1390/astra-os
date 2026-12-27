@@ -4,9 +4,10 @@ A lightweight, complete, text-only Linux distribution built on Debian Stable
 (Trixie), with a professional terminal control center (including an embedded
 PTY-backed Bash terminal), APT/DPKG package management, Debian Live
 persistence, a text-mode installer for internal, portable USB and dual-boot
-disks (including Windows-like/LVM fixture validation), bootloader recovery
-tooling, an amd64 Secure Boot signed chain for installed/portable systems, and
-reproducible QEMU validation.
+disks (including Windows-like/LVM fixture validation), BIOS and UEFI
+bootloader recovery tooling, signed Secure Boot live/installed/portable chains
+for amd64 and arm64 (QEMU-verified; physical hardware unverified), redacted
+machine-readable hardware diagnostics and reproducible QEMU validation.
 
 Astra OS has **no desktop environment, no X11 and no Wayland**. It boots to a
 fast console: `systemd` manages the system, NetworkManager manages networking,
@@ -22,16 +23,16 @@ and from normal getty logins on `tty2` and above.
 | Kernel / init | Debian `linux-image` + `initramfs-tools` + `live-boot` |
 | Init / services | `systemd`, systemd presets, lean service policy |
 | Packages | `apt`, `dpkg`, Debian repositories (`main`, `contrib`, `non-free-firmware`) |
-| Networking | `network-manager`, `wpasupplicant`, `iproute2` (Wi-Fi controls via `nmcli`; duplicate `systemd-networkd` disabled; `astra-loopback.service` sets up loopback) |
+| Networking | `network-manager`, `wpasupplicant`, `iproute2` (Wi-Fi controls via `nmcli` with passwords via stdin; duplicate `systemd-networkd` disabled; `astra-loopback.service` sets up loopback; firmware packages cover Intel/Atheros/Broadcom/Realtek/free and MediaTek Wi-Fi) |
 | Live boot | `live-boot`, `live-config`; 5-second boot menu; persistence volume support |
 | Storage | `parted`, `gdisk`, `e2fsprogs`, `dosfstools`, `mtools`, `rsync`, `lsblk`; detects and preserves existing LVM PV/LUKS/RAID partitions without activating them |
-| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); amd64 UEFI/portable installs use Debian's Microsoft-signed shim + signed GRUB chain; removable fallback loader; existing-OS fallback preserved in free-space installs; `astra-boot-repair` recovery tool |
+| Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); signed Debian shim + signed GRUB Secure Boot chain in the live ISO and on installed/portable systems for amd64 and arm64 (QEMU-verified); removable fallback loader; existing-OS fallback preserved in free-space installs; `astra-boot-repair` recovery tool for UEFI and BIOS (including missing kernel/initramfs restoration) |
 | Control Center | Rust + Ratatui + Crossterm (`astra-tui`), with an embedded PTY-backed Bash terminal (`portable-pty` + `vt100`) and full-screen Bash hand-off |
-| Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, dual-boot detection, LVM/LUKS preservation notes, portable USB installation and verification |
-| Management CLI | `astra-ctl` (incl. `hwinfo` hardware validation reports), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench` (standardized multi-sample metrics), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
-| First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks, diagnostic reports, package/boot repair, persistent logs and recovery guidance |
+| Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, whole-disk/LV safeguards, pre-write device/layout revalidation, dual-boot detection, LVM/LUKS preservation notes, portable USB installation, `--password-file` unattended credentials, and post-install verification |
+| Management CLI | `astra-ctl` (including redacted human and `--machine` `hwinfo` hardware reports), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench` (standardized multi-sample metrics with explicit boot-time status), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
+| First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks, diagnostic reports, package/boot repair, BIOS+UEFI recovery evidence, persistent logs and recovery guidance |
 | Packaging | Native `.deb` packages: `astra-base-files`, `astra-tui`, `astra-installer` |
-| Automation | GitHub Actions: unit tests, security audit, ShellCheck, ISO builds, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM/Secure-Boot/recovery/benchmark tests |
+| Automation | GitHub Actions: unit tests, security audit, ShellCheck, amd64/arm64 ISO builds with `uefi_secure_boot=enabled` metadata, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM/Secure-Boot (amd64+arm64)/benchmark tests, and BIOS+UEFI bootloader recovery |
 
 ## Repository layout
 
@@ -63,6 +64,9 @@ docs/                            User guide, architecture, testing, hardware, ha
 3. Write to a USB drive (destroys the drive's contents):
    `sudo dd if=astra-os-0.1.0-amd64.iso of=/dev/sdX bs=4M status=progress conv=fsync`
 4. Boot the USB drive in BIOS or UEFI mode. On amd64 the hybrid ISO boots both.
+   The ISO includes the signed Secure Boot chain on both architectures
+   (QEMU-verified; physical firmware is unverified—if a particular machine
+   rejects it, record the firmware error and boot with Secure Boot disabled).
    On arm64, boot in UEFI mode from a UEFI-capable board or VM (see
    [docs/USER-GUIDE.md](docs/USER-GUIDE.md) for hardware notes).
 5. Live boot logs in automatically on `tty1` as `astra` and starts the Control
@@ -115,11 +119,13 @@ are recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md
 Hardware compatibility evidence levels are documented in
 [docs/HARDWARE.md](docs/HARDWARE.md) and the physical test kit in
 [docs/HARDWARE-TESTING.md](docs/HARDWARE-TESTING.md); Secure Boot status
-(amd64 installed/portable chain; live ISO unsigned; arm64 not yet implemented)
-is in [docs/SECURE-BOOT.md](docs/SECURE-BOOT.md). Release procedure and
-artifact validation are in [docs/RELEASING.md](docs/RELEASING.md). The
-security model, hardening defaults, audit results and limitations are
-documented in [docs/SECURITY.md](docs/SECURITY.md).
+(signed live/installed/portable chains on amd64 and arm64, QEMU-verified,
+physical firmware unverified) is in [docs/SECURE-BOOT.md](docs/SECURE-BOOT.md).
+Release procedure, RC checklist and artifact validation are in
+[docs/RELEASING.md](docs/RELEASING.md). The security model, hardening defaults,
+audit results and residual limitations are documented in
+[docs/SECURITY.md](docs/SECURITY.md). Physical validation, the only remaining
+hardware evidence gap, is explicitly tracked as pending.
 A component is not claimed as working unless a test or build produced evidence
 for it.
 

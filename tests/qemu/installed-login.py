@@ -125,7 +125,7 @@ def portable_stage_verify(child):
 def run_installed_network_checks(child):
     sh(
         child,
-        "for i in $(seq 1 40); do ip -4 -o addr show scope global | grep -q '10\\.0\\.2\\.15/' && break; sleep 1; done; "
+        "for i in $(seq 1 90); do ip -4 -o addr show scope global | grep -q '10\\.0\\.2\\.15/' && break; sleep 1; done; "
         "ip -4 -o addr show scope global | grep -q '10\\.0\\.2\\.15/'",
         timeout=max(step_timeout, 120),
     )
@@ -186,12 +186,16 @@ def run_tool_tests(child):
     sh(child, "grep -q 'SecureBoot:' /tmp/astra-hwinfo.txt")
     sh(child, "grep -q 'Input responsiveness: manual test required' /tmp/astra-hwinfo.txt")
     sh(child, "grep -q 'MAC addresses, Wi-Fi SSIDs and connection names are redacted' /tmp/astra-hwinfo.txt")
+    sh(child, "grep -q 'firmware-mediatek' /tmp/astra-hwinfo.txt")
+    sh(child, "dpkg-query -W -f='${Status}' firmware-mediatek | grep -q 'install ok installed'")
     sh(child, "grep -q 'End of hardware validation report' /tmp/astra-hwinfo.txt")
     sh(child, "astra-ctl hwinfo --machine /tmp/astra-hwinfo-machine.txt", timeout=max(step_timeout, 120))
     sh(child, "test \"$(stat -c '%a' /tmp/astra-hwinfo-machine.txt)\" = 600")
     sh(child, "grep -q '^ASTRA-HWINFO: begin$' /tmp/astra-hwinfo-machine.txt")
     sh(child, "grep -q '^ASTRA-HWINFO: format=1$' /tmp/astra-hwinfo-machine.txt")
     sh(child, "grep -q '^ASTRA-HWINFO: end$' /tmp/astra-hwinfo-machine.txt")
+    sh(child, "grep -q '^ASTRA-HWINFO: firmware_package\\.' /tmp/astra-hwinfo-machine.txt")
+    sh(child, "grep -q 'firmware-mediatek' /tmp/astra-hwinfo-machine.txt")
     for key in (
         "firmware",
         "secureboot",
@@ -389,7 +393,7 @@ def main():
             if boot_check_only:
                 send_line(child, "uname -r")
                 expect_prompt(child, timeout=step_timeout)
-                print("installed-login: post-update Secure Boot boot check PASS", flush=True)
+                print("installed-login: boot check PASS", flush=True)
                 cache_sudo(child)
                 send_line(child, "sudo -n poweroff")
                 try:

@@ -3,13 +3,28 @@
 Physical hardware validation cannot be completed inside QEMU. This kit is for
 a human tester with real hardware. **No physical-hardware result is claimed
 until it is recorded in the results template below or in a linked report.**
+Cycle 4 added the required diagnostic fields and machine-readable output, but
+no physical machine was available in the build environment; all automatic
+results in this repository come from QEMU.
 
-Evidence levels used everywhere in Astra OS documentation:
+## Evidence levels
 
-1. **Tested on QEMU** — verified only with emulated hardware/firmware.
-2. **Tested on physical hardware** — verified by a tester on a real machine.
-3. **Not tested** — implemented or expected, no evidence yet.
-4. **Known incompatible** — a reproducible failure is recorded below.
+Every hardware or firmware statement in Astra OS documentation uses one of
+these levels, and the release-candidate status matrix uses the same terms:
+
+1. **Implemented** — code and configuration exist in the repository; not
+   necessarily executed on hardware.
+2. **QEMU-verified** — exercised end to end under QEMU/OVMF/AAVMF firmware.
+   This validates the OS and boot chain, not physical drivers or firmware.
+3. **Physically verified** — verified by a tester on a named real machine,
+   with details and reports recorded below.
+4. **Expected but unverified** — reasonable expectation from upstream Debian
+   packages/kernel drivers, with no test evidence on physical hardware.
+5. **Not implemented** — intentionally out of scope (record why).
+
+Device or interface **presence does not prove support**: a listed NIC,
+Wi-Fi card, disk or keyboard may lack firmware, a bound driver, or working
+input. Record driver binding, firmware messages and an actual functional test.
 
 ## Safety rules
 
@@ -17,119 +32,243 @@ Evidence levels used everywhere in Astra OS documentation:
   networking and storage detection are acceptable.
 - Never point the installer at a disk containing data you cannot lose. `wipe`
   mode erases the whole selected disk; `free` mode keeps existing partitions
-  but a backup is still strongly recommended.
+  but a backup is still strongly recommended. Before the first destructive
+  write the installer re-validates the target device, size, mount state, live
+  medium and (for free-space installs) the unchanged free region/ESP; if the
+  layout changed since the plan was displayed it stops safely.
+- The installer accepts only whole disks. Logical volumes and partitions are
+  rejected as install targets, so an LV cannot be mistaken for a physical disk.
+- In `free` mode the installer now refuses a target disk that has mounted
+  partitions; unmount them first.
 - On a Windows/BitLocker machine: suspend BitLocker protection or keep the
   recovery key available before changing firmware settings, boot order or
   installing a bootloader. Do not attempt to decrypt or unlock volumes from
-  the live session unless you intend to.
-- Secure Boot: current amd64 installed systems can use the Debian signed
-  shim/GRUB chain; the **live ISO is unsigned** in this cycle, so a firmware
-  with Secure Boot enforced will not boot the live ISO unless you temporarily
-  disable Secure Boot or boot through a signed chain. Do not claim live Secure
-  Boot support on hardware until recorded.
+  the live session unless you intend to. Only a Windows-like fixture
+  (placeholder EFI files, MSR, simulated Windows partition, BitLocker-style raw
+  bytes) was tested in QEMU; real Windows/BitLocker was not booted.
+- Existing LVM/LUKS/RAID partitions are detected and preserved in free-space
+  installs, not activated, decrypted or managed. Do not test by activating
+  encrypted volumes unless you have a backup and understand the risk.
+- Secure Boot: both ISO architectures are built with Debian's Microsoft-signed
+  shim and Debian-signed GRUB (QEMU-verified under enforcement; physical
+  firmware is unverified). Firmware with custom/outdated Secure Boot key
+  databases may reject the shim; keep Secure Boot disable/restore instructions
+  and a rescue USB. In an existing Debian dual-boot where
+  `/EFI/debian/grub.cfg` belongs to another OS, Astra preserves it and falls
+  back to an **unsigned** EFI/astra chain, which will not boot with Secure Boot
+  enforcement; record which chain your test used.
 - Keep the machine on AC power; do not interrupt firmware or installer writes.
+- Never include passwords, shadow files, private keys, Wi-Fi connection
+  profiles or a full serial number in a report you publish. `astra-ctl hwinfo`
+  redacts MAC addresses, Wi-Fi SSIDs and NetworkManager connection names, and
+  does not print serial numbers, but review the report before sharing (it can
+  include model names, IP addresses, mount points, filesystem labels/UUIDs and
+  boot command lines).
 
 ## Preflight checklist (before booting)
 
-- [ ] Record machine model, CPU architecture (amd64/arm64), firmware version,
-      Secure Boot state, RAM and storage controller model.
-- [ ] Download the ISO and verify `sha256sum -c astra-os-0.1.0-<arch>.iso.sha256`
-      and check `.buildinfo` commit/version.
+- [ ] Record machine model, CPU architecture (amd64/arm64), firmware vendor and
+      version, firmware mode (UEFI/BIOS), Secure Boot state (on/off/unsupported)
+      and Secure Boot key database/vendor customizations.
+- [ ] Record CPU model, logical CPU count, RAM, storage controller models and
+      attached disks (SATA/NVMe/USB).
+- [ ] Download the ISO and verify
+      `sha256sum -c astra-os-0.1.0-<arch>.iso.sha256`; check `.buildinfo`
+      version, commit, architecture and `uefi_secure_boot=enabled`.
 - [ ] Write the ISO to a USB drive with `dd ... conv=fsync` or a verified
       imaging tool; label the drive.
 - [ ] Back up important data and BitLocker recovery keys if dual-booting.
-- [ ] Note firmware boot key (F12/Esc/F9) and how to disable/restore Secure
-      Boot; keep a rescue USB.
+- [ ] Note the firmware boot key (F12/Esc/F9), how to disable/restore Secure
+      Boot, and how to boot the firmware shell/setup.
 - [ ] Record whether the machine uses UEFI or BIOS/CSM and GPT or MBR.
 
-## Boot validation checklist (live ISO)
+## Boot and firmware validation checklist
 
 - [ ] Firmware menu shows the USB device; boot it in the intended firmware mode.
 - [ ] GRUB menu appears with a 5-second timeout and boots Astra OS Live.
+- [ ] With Secure Boot enabled in firmware, confirm the signed live chain boots
+      to the live login/console (amd64 and arm64). If it fails, record the exact
+      firmware error and whether disabling Secure Boot works.
+- [ ] At a live prompt run:
+      `od -An -t u1 -j 4 -N 1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c`
+      and record whether the value is `1`. This tests the efivar; the actual
+      boot evidence is reaching userspace under enforcement.
+- [ ] Confirm firmware mode in `/sys/firmware/efi` (present or absent),
+      `SetupMode`/`SecureBoot` efivars and efivarfs mount availability; record
+      if efivars are unreadable.
+- [ ] Record bootloader identification (`/boot/grub/grub.cfg`, EFI loaders
+      under `/boot/efi/EFI/{astra,BOOT}` or live `/boot/grub/efi.img`) and any
+      firmware/boot errors from `dmesg` (run `sudo astra-ctl hwinfo`).
 - [ ] Serial/VGA console reaches the login prompt and the Control Center
       (or `astra-tui`) starts.
 - [ ] Run `astra-selftest`; record the final `ASTRA-SELFTEST:` result.
-- [ ] `astra-ctl health` and `astra-ctl hwinfo /var/log/astra-hwinfo.txt`
-      succeed; copy the report to a USB drive.
-- [ ] Confirm firmware mode in `/sys/firmware/efi` (UEFI present or absent) and
-      SecureBoot efivar state if UEFI.
-- [ ] Check `systemctl --failed` shows no unexpected units.
+- [ ] Run `astra-ctl health` and check `systemctl --failed` has no unexpected
+      units.
 - [ ] Test TUI navigation, embedded terminal (`Enter`, `exit`, F10) and
       full-screen Bash hand-off (`h`).
 
+## CPU, architecture and memory checklist
+
+- [ ] Record CPU model and architecture from `lscpu`/`uname -m` and
+      `astra-ctl hwinfo --machine` (`cpu_model`, `cpu_architecture`).
+- [ ] Record selected CPU feature flags (`cpu_flags`: vmx/svm, aes, sha_ni,
+      avx/avx2, sse4_2, lm, hypervisor; arm64 asimd/fp) and
+      `virtualization_hardware`/`hypervisor`.
+- [ ] Record memory total/available/free from `astra-ctl hwinfo --machine`
+      (`mem_total_kib`, `mem_available_kib`, `mem_free_kib`) and confirm the
+      system boots with at least 2 GiB RAM.
+- [ ] If testing virtualization/nested guests, record whether VMX/SVM is
+      exposed and whether firmware enables it; do not claim support from CPU
+      flag presence alone.
+
+## Input, console and terminal checklist
+
+- [ ] List input devices (`/sys/class/input/input*/name` or hwinfo) and record
+      detected keyboards/pointing candidates. Presence is not proof of input.
+- [ ] On the real console type characters, arrows, Tab, Enter, Esc, Backspace
+      and Ctrl/Alt combos; verify responsive echo and no stuck keys.
+- [ ] In `astra-tui`: navigate every module with arrow keys/PageUp/PageDown,
+      open dialogs (`Enter`, `Esc`), open the embedded terminal (`Enter`), run a
+      command with output and job control (`sleep 20 &`, `jobs`, `kill %1`),
+      check `stty size` matches the pane, exit and verify F10 closes the PTY.
+- [ ] Use full-screen Bash hand-off (`h`) and return with `exit`.
+- [ ] Record console TTY and dimensions (`stty size`), `TERM`, terminal colors
+      (`tput colors`), longname (`tput longname`), locale charmap
+      (`locale charmap`) and whether UTF-8/Unicode rendering works
+      (`unicode_capable`, `color_support` in hwinfo).
+- [ ] Check laptop keyboard special keys (brightness/volume may be
+      unsupported in text mode; record actual behavior) and note that a
+      touchpad is not a pointer device in a text console—record enumeration
+      only unless a graphical environment is added separately.
+
 ## Networking validation checklist
 
-- [ ] `ip -brief addr`, `ip route`, `cat /etc/resolv.conf`.
-- [ ] Wired Ethernet DHCP obtains an address, gateway and DNS.
-- [ ] DNS resolution (`getent hosts deb.debian.org`) and HTTPS APT reachability
-      (`sudo apt-get update` only if network is desired; this changes nothing
-      outside package lists).
-- [ ] `nmcli device status` shows the interface connected under NetworkManager
-      and no `systemd-networkd` process is active.
-- [ ] Static IPv4 can be applied from Network module (`a`) or `nmcli` and
+- [ ] Record interfaces and driver binding:
+      `ip -brief addr`, `ip route`, `nmcli device status`,
+      `readlink /sys/class/net/<if>/device/driver`, firmware package installed
+      (`dpkg -l 'firmware-*'`) and hwinfo `net.<n>.*` fields.
+- [ ] Wired Ethernet: confirm link/carrier, DHCP address, default route and DNS
+      (`ip -4 route show default`, nameserver in `/etc/resolv.conf`), DNS
+      resolution (`getent hosts deb.debian.org`) and HTTPS APT reachability
+      (`sudo apt-get update` only if network changes are acceptable; it only
+      refreshes package lists).
+- [ ] Confirm `NetworkManager` is active, no `systemd-networkd` service or
+      process runs, and hwinfo reports DHCP/DNS/route/NetworkManager state.
+- [ ] Static IPv4 can be applied from the Network module (`a`) or `nmcli` and
       reverted to DHCP.
-- [ ] Wi-Fi: `nmcli device wifi list`, `iw dev`, `rfkill list`; record chipset,
-      driver (`readlink /sys/class/net/<if>/device/driver`), firmware package
-      installed and whether association/DHCP works.
-- [ ] Record kernel firmware messages (`sudo astra-ctl hwinfo ...` as root)
-      including missing firmware warnings.
+- [ ] Wi-Fi: `nmcli device wifi list`, `iw dev` (hwinfo redacts SSID/MAC),
+      `rfkill list`; record chipset, driver, firmware package and whether
+      scanning, association, DHCP and DNS work. In the TUI the password is
+      passed to `nmcli --ask` via stdin; at a shell prefer
+      `nmcli --ask device wifi connect "SSID"` rather than putting a password
+      in argv.
+- [ ] Record kernel firmware messages (`sudo astra-ctl hwinfo` as root)
+      including missing firmware warnings. A firmware package installed or an
+      interface listed does not prove that particular hardware works.
+- [ ] Record any unsupported NIC/Wi-Fi chipset under "Known incompatible /
+      problematic hardware" with the exact driver, firmware package and error.
+
+## Storage compatibility checklist
+
+- [ ] Record `lsblk -o NAME,PATH,TRAN,TYPE,SIZE,MODEL,ROTA,PTTYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS`
+      (or hwinfo) for SATA/AHCI, NVMe, USB and any other block devices.
+- [ ] Record controller drivers (`lspci -nnk`, `/sys/class/scsi_host/*/proc_name`,
+      kernel modules) and confirm partition table type (GPT/MBR) and
+      filesystems per disk/partition in hwinfo machine fields.
+- [ ] Disk health: hwinfo reports `disk.<n>.health` as `passed`, `failed`,
+      `unknown` or `tool_unavailable`. `smartctl`/`nvme` are **not installed by
+      default**; if health evidence is required, install `smartmontools` or
+      `nvme-cli` first and record the command/result. `tool_unavailable` is not
+      a health claim.
+- [ ] USB storage: confirm USB transport (`TRAN=usb`), partition creation and
+      boot from a USB target works on the machine's firmware.
+- [ ] If existing LVM/LUKS/RAID partitions exist: confirm installer free-space
+      summary/log reports them and does not modify them; verify partition table
+      entries and raw data after install. (Astra does not activate, mount or
+      decrypt LVM/LUKS/RAID; do not decrypt volumes for test coverage.)
+- [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI.
+- [ ] Record any unsupported controller or partition layout under "Known
+      incompatible / problematic hardware".
 
 ## USB portability checklist
 
-- [ ] From live session, install to a USB disk (wipe mode) with an internal
+- [ ] From a live session, install to a USB disk (wipe mode) with an internal
       disk attached; confirm internal disk partitions/data are untouched.
-- [ ] Boot the installed USB disk on the same machine with NVRAM entry and,
-      if possible, after clearing/reordering the UEFI boot entry to test the
-      removable fallback loader.
+- [ ] Boot the installed USB disk on the same machine with the NVRAM entry
+      and, if possible, after clearing/reordering the UEFI boot entry to test
+      the removable fallback loader.
 - [ ] Boot the USB disk on a second machine (different internal disk layout if
       available) with firmware Secure Boot state recorded.
 - [ ] Install a package or create a user/file, power off, reboot and verify
       persistence.
 - [ ] Record firmware quirks and any required manual boot entry.
 
-## Storage compatibility checklist
-
-- [ ] Record `lsblk -o NAME,PATH,TRAN,TYPE,SIZE,MODEL,FSTYPE,LABEL,UUID`.
-- [ ] Test detection of SATA/AHCI, NVMe and USB disks; note controller driver.
-- [ ] If existing LVM/LUKS/RAID partitions exist: confirm installer free-space
-      summary reports them and does not modify them; verify partition tables
-      and data after install. (Astra does not activate LVM/LUKS/RAID.)
-- [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI.
-- [ ] Record any unsupported controller or partition layout under "Known
-      incompatible hardware".
-
 ## Recovery checklist
 
 - [ ] Boot a live ISO and run `sudo astra-ctl report /tmp/report.txt`;
       inspect errors and failed units.
-- [ ] Confirm `astra-boot-repair --disk /dev/sdX` (from live ISO) repairs a
-      missing `/boot/grub/grub.cfg` or missing Astra EFI files; back up disk
-      image first if valuable.
+- [ ] Confirm `sudo astra-boot-repair --disk /dev/sdX` repairs a missing
+      `/boot/grub/grub.cfg`, invalid root UUID, broken initramfs reference,
+      missing kernel/initramfs (restored from the matching live system), missing
+      EFI loaders, interrupted bootloader installs, and BIOS GRUB boot code;
+      `--root /dev/sdX2` must reject a partition that is not an Astra root and
+      must refuse an ESP that belongs to a different disk.
 - [ ] Verify firmware boot menu entries after installation (Astra entry and
       other OS entries preserved).
-- [ ] If booting fails: record exact firmware message, whether GRUB appeared,
-      `ls /boot` and `/boot/efi` contents via live session, and whether
-      `astra-boot-repair` restored boot.
+- [ ] If booting fails: record the exact firmware message, whether GRUB
+      appeared, `ls /boot` and `/boot/efi` contents via a live session, and
+      whether `astra-boot-repair` restored boot (including `chain=signed` for
+      UEFI Secure Boot installs).
 
 ## Data collection commands
 
 ```sh
-# Full hardware/firmware report (mode 0600 when written to a file):
+# Human-readable hardware/firmware report (mode 0600 when written to a file):
 sudo astra-ctl hwinfo /var/log/astra-hwinfo.txt
-# Also: astra-ctl info, astra-ctl health, astra-ctl report, astra-selftest
+# Machine-readable key=value report (mode 0600):
+sudo astra-ctl hwinfo --machine /var/log/astra-hwinfo-machine.txt
+# Other diagnostics: astra-ctl info, health, report; astra-selftest
 sudo systemctl --failed --no-pager --plain
 sudo dmesg | grep -iE 'firmware|microcode|error|pcie|usb' | tail -n 80
 lspci -nnk
 lsusb
-lsblk -o NAME,TRAN,TYPE,SIZE,MODEL,FSTYPE,LABEL,UUID,MOUNTPOINTS
-ip -brief addr; ip route; nmcli device status; iw dev; rfkill list
-sudo fwupdmgr get-devices 2>/dev/null || true
+lsblk -o NAME,TRAN,TYPE,SIZE,MODEL,ROTA,PTTYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS
+ip -brief addr; ip route; nmcli -t -f DEVICE,TYPE,STATE device status; rfkill list
+sudo ss -lntup
 uname -a; cat /proc/cmdline
+# Optional disk health (not shipped by default):
+sudo apt-get install smartmontools nvme-cli && sudo smartctl -H /dev/sdX
 ```
 
-Copy `/var/log/astra-hwinfo.txt` (and reports) to external storage; note that
-reports can contain machine identifiers and network addresses—review before
-sharing publicly.
+The human report includes: firmware mode, SecureBoot/SetupMode/EFI variable
+availability and efivarfs status, bootloader identification, firmware/boot
+dmesg errors (redacted), CPU model/flags/virtualization/hypervisor, memory,
+DMI model/BIOS/board fields (no serials), PCI, USB, storage devices with
+transport/partition table/filesystem/disk-health status, network interfaces
+with driver/firmware-package hints, default routes/DNS/NetworkManager status,
+input devices, console dimensions, terminal type/colors/longname, locale
+charmap/Unicode/color support, listening sockets, failed units, modules and
+kernel command line.
+
+The machine-readable output (`--machine`) emits stable
+`ASTRA-HWINFO: key=value` lines between `begin` and `end`, with format
+`format=1`; values are single-token (whitespace replaced by `_`) and include
+`firmware`, `secureboot`, `setup_mode`, `efi_vars`, `efivarfs_mounted`,
+`bootloader`, `cpu_model`, `cpu_architecture`, `cpu_flags`,
+`virtualization_hardware`, `hypervisor`, memory, DMI, `disk.<n>.*`,
+`net.<n>.*`, `dns_server.*`, `nm_device.*`, `firmware_package.<n>`,
+`input_device.*`, `console_rows/cols`, `terminal_type`, `terminal_colors`,
+`unicode_capable`, `color_support`, `input_responsiveness=manual_test_required`,
+`listening_tcp_count`/`listening_udp_count` and `failed_unit_count`.
+Sensitive values are redacted by design: MAC addresses are replaced, Wi-Fi
+SSIDs and NetworkManager connection names are not printed, and no credential
+files or serial numbers are read. Review reports before public sharing; they
+still contain model names, IP addresses, filesystem labels/UUIDs and the kernel
+command line.
+
+Copy `/var/log/astra-hwinfo*.txt` and reports to external storage. Keep the
+machine-readable report with the result template below so results are
+comparable between machines.
 
 ## Results template
 
@@ -138,24 +277,31 @@ Date (UTC):
 Tester:
 Machine / board model:
 Architecture: amd64 / arm64
-Firmware: vendor/version; UEFI or BIOS; Secure Boot: on / off / unsupported
-CPU / RAM:
-Storage controllers / disks:
-Network devices / Wi-Fi chipset + driver:
-Astra ISO: version, arch, sha256, buildinfo commit:
+Firmware: vendor/version; UEFI or BIOS; Secure Boot: on / off / unsupported;
+          key database/customizations:
+CPU / RAM / virtualization flags:
+Storage controllers / disks (transport, table, filesystem, health tool/result):
+Network devices / Wi-Fi chipset + driver + firmware package:
+Keyboard / touchpad / input device names + manual input test result:
+Console / TERM / dimensions / colors / Unicode / input responsiveness:
+Astra ISO: version, arch, sha256, buildinfo commit, uefi_secure_boot field:
 Boot media: USB model / optical / VM
 Live boot: PASS / FAIL / PARTIAL — notes:
-Secure Boot live ISO: PASS / FAIL / N/A — notes:
+Secure Boot live ISO: PASS / FAIL / N/A — efivar value + firmware error notes:
 Secure Boot installed system: PASS / FAIL / N/A — notes:
 Installed (internal disk): PASS / FAIL / PARTIAL — notes:
 Portable USB (second machine if tested): PASS / FAIL / N/A — notes:
-Networking: wired DHCP/DNS/static PASS/FAIL; Wi-Fi PASS/FAIL/N/A — notes:
+Networking: wired DHCP/DNS/route/static PASS/FAIL; Wi-Fi PASS/FAIL/N/A — notes:
 Storage compatibility: PASS / FAIL / PARTIAL — notes:
-Recovery test: PASS / FAIL / N/A — notes:
+Disk health command (if run):
+Recovery test (BIOS/UEFI, scenario, chain=signed): PASS / FAIL / N/A — notes:
+Listening sockets / services observed:
+Evidence level: Implemented / QEMU-verified / Physically verified / Expected-unverified / Not implemented
 Suspected known incompatible hardware:
-Report files attached:
+Report files attached (human + machine hwinfo, report):
 ```
 
 ## Known incompatible / problematic hardware
 
-_None recorded yet; add entries only with concrete evidence._
+_None recorded yet; add entries only with concrete evidence. No physical
+hardware tests have been performed in Cycles 1–4._

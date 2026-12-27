@@ -626,7 +626,7 @@ require_whole_disk() {
   local disk="$1" dtype
   [ -b "$disk" ] || die "target disk does not exist: $disk"
   dtype="$(lsblk -dn -o TYPE "$disk" 2>/dev/null | tr -d '[:space:]')"
-  [ "$dtype" = "disk" ] || die "target $disk is not a whole disk (type '${dtype:-unknown}'); logical volumes and partitions are not accepted"
+  is_whole_disk_type "$dtype" || die "target $disk is not a whole disk (type '${dtype:-unknown}'); logical volumes and partitions are not accepted"
 }
 
 # Re-check device identity, safety and layout immediately before any

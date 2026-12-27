@@ -1,98 +1,146 @@
 # Astra OS Hardware and Firmware Compatibility
 
-This document separates what has been **verified in QEMU**, what has been
-**verified on physical hardware**, and what is **expected but unverified**.
-Nothing on physical hardware has been validated yet.
+This document separates what has been **verified in QEMU**, what is
+**implemented but unverified on physical hardware**, and what is
+**expected** from upstream Debian packages/kernel drivers. Nothing on physical
+hardware has been validated yet (Cycle 4 had no physical machine available).
+Device or interface presence in a report is **not** proof of hardware support.
 
 ## Verification status
 
 | Platform / firmware | Status | Evidence |
 |---|---|---|
-| amd64, BIOS (SeaBIOS) | Verified in QEMU | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, NetworkManager checks, bootloader recovery scenarios, standardized benchmarks |
-| amd64, UEFI (OVMF, Secure Boot off) | Verified in QEMU | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, real Debian OS dual-boot, Windows-like/BitLocker-style fixture preservation, LVM PV/VG/LV detection/preservation, bootloader recovery scenarios, network checks, benchmark |
-| amd64, UEFI Secure Boot (OVMF secboot + Microsoft-keyed NVRAM) | Verified in QEMU | Installed-system signed shim/GRUB/kernel chain boots with `SecureBoot=1`, full installed validation, signed kernel package reinstall/GRUB update and subsequent Secure Boot boot; portable USB fallback boot under Secure Boot; corrupted-fallback negative test. **Live ISO remains unsigned** |
-| arm64, UEFI (`qemu-system-aarch64 -machine virt -cpu cortex-a57`, AAVMF non-Secure-Boot) | Verified in QEMU | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, portable USB install/boot, benchmark (QEMU tests use `-nic none`; network not exercised; Secure Boot not implemented) |
-| amd64 physical PCs | **Not verified** | Use the physical-validation kit in [HARDWARE-TESTING.md](HARDWARE-TESTING.md); no physical results recorded yet |
-| arm64 physical boards | **Not verified** | No board-specific firmware, device tree or peripheral testing has been run |
+| amd64, BIOS (SeaBIOS) | QEMU-verified | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, NetworkManager checks, BIOS bootloader recovery scenarios, standardized benchmarks |
+| amd64, UEFI (OVMF, Secure Boot off) | QEMU-verified | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, real Debian OS dual-boot, Windows-like/BitLocker-style fixture preservation, LVM PV/VG/LV detection/preservation, UEFI bootloader recovery scenarios, network checks, benchmark |
+| amd64, UEFI Secure Boot (OVMF secboot + Microsoft-keyed NVRAM) | QEMU-verified | **Live ISO** boots under Secure Boot enforcement (`SecureBoot=1`) and passes selftest; installed signed shim/GRUB/kernel chain boots with `SecureBoot=1`, full installed validation, signed kernel package reinstall/GRUB update and subsequent boot; portable USB fallback boot under Secure Boot; corrupted-fallback negative test. **Physical firmware unverified** |
+| arm64, UEFI (`qemu-system-aarch64 -machine virt -cpu cortex-a57`, AAVMF) | QEMU-verified | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, portable USB install/boot, benchmark (QEMU tests use `-nic none`; network not exercised) |
+| arm64, UEFI Secure Boot (AAVMF Microsoft-keyed NVRAM) | QEMU-verified | Live ISO and installed system boot under Secure Boot enforcement (`SecureBoot=1`) with Debian's signed arm64 shim/GRUB and signed kernel, full installed validation, signed kernel package reinstall/update, portable USB fallback boot and corrupted-fallback negative test. **Physical board firmware unverified** |
+| amd64 physical PCs | Physically **not verified** | Use the kit in [HARDWARE-TESTING.md](HARDWARE-TESTING.md); no physical results recorded yet |
+| arm64 physical boards | Physically **not verified** | No board-specific firmware, device tree or peripheral testing has been run |
 
-### Expected but unverified
+Cycles 1–4 QEMU coverage is the only executed evidence; the table's
+"QEMU-verified" rows do not assert that a particular physical laptop, desktop,
+NIC, Wi-Fi card, NVMe controller or arm64 board will work.
 
-- Standard x86_64 PCs booting the amd64 ISO in BIOS/CSM or UEFI mode; UEFI
-  systems with a normal GPT disk and FAT32 ESP.
-- Installer target disks using AHCI SATA, NVMe, virtio-blk or USB mass storage
-  (the block-device code paths are generic `lsblk`/`parted`/`blkid`, but only
-  virtio-blk and USB mass storage have been exercised in QEMU).
-- UEFI firmware that follows the UEFI removable-media boot path
-  `\EFI\BOOT\BOOTX64.EFI` / `\EFI\BOOT\BOOTAA64.EFI`, which is what makes a
-  portable USB installation boot on another computer with fresh NVRAM. Only
-  OVMF and AAVMF have been tested.
-- Generic arm64 UEFI systems (for example UEFI firmware on ARM servers or
-  single-board computers). The image is built for generic arm64 with Debian's
-  `arm64-efi` GRUB; no board-specific device trees, bootloaders, firmware
-  blobs or kernel parameters are included.
-- Real Ethernet/Wi-Fi hardware. The images include `network-manager`,
-  `wpasupplicant` and common non-free firmware packages
-  (`firmware-iwlwifi`, `firmware-atheros`, `firmware-brcm80211`,
-  `firmware-realtek`, `firmware-linux-free`), but networking has only been
-  verified with QEMU's emulated `e1000` NIC on amd64.
+## Firmware, kernel driver and firmware-package approach
+
+Astra OS prefers mature Debian Stable packages, the stock Debian kernel and
+upstream firmware packages. It does not ship replacement/out-of-tree NIC,
+storage or input drivers. The image includes these non-free firmware packages
+for concrete hardware classes:
+
+| Hardware class | Kernel driver(s) (Debian kernel) | Firmware/user-space package | Reason / limits |
+|---|---|---|---|
+| Intel wired Ethernet | `e1000`, `e1000e`, `igb`, `igc` | none normally required | Stock kernel drivers; QEMU tested only with emulated `e1000` |
+| Intel Wi-Fi | `iwlwifi` | `firmware-iwlwifi` (already present before Cycle 4) | Required for Intel wireless devices that request firmware; no physical Wi-Fi test |
+| AMD wired Ethernet | `amd-xgbe`, `r8169` for Realtek designs, other stock drivers | `firmware-realtek` (already present) for Realtek PHYs/NICs | No AMD-specific replacement driver; physical NIC untested |
+| Realtek Ethernet / Wi-Fi | `r8169`, `rtw88`, `rtw89`, `rtlwifi` | `firmware-realtek` (already present) | `r8169` often needs `rtl_nic` firmware; physical test still required |
+| Qualcomm/Atheros Wi-Fi | `ath10k`, `ath11k`, `ath12k`, `ath9k` | `firmware-atheros` (already present) | Required by many ath10k/ath11k/ath12k devices |
+| Broadcom Wi-Fi | `brcmfmac`, `brcmsmac` | `firmware-brcm80211` (already present) | Required for brcmfmac devices |
+| MediaTek Wi-Fi/Ethernet/SoCs | `mt76`, `mt7915e`, `mt7921e`, `mt7922e`, `mt7925e` | **`firmware-mediatek` explicitly pinned in Cycle 4** | Concrete hardware class: MediaTek/Ralink Wi-Fi/Ethernet/SoC firmware (for example MT7921/MT7922 laptop Wi-Fi). Debian trixie package metadata: package 19,139.4 kB, installed 46,319.0 kB. live-build's automatic firmware-set inclusion already supplied firmware packages; the explicit package-list entry makes this requirement visible and testable. No physical Wi-Fi test |
+| NVMe SSDs | `nvme` | none shipped; optional `nvme-cli` for health | Kernel generic driver; no NVMe hardware tested in QEMU (virtio-blk used) |
+| SATA/AHCI | `ahci`, `libata` | none | Generic kernel path; only virtio-blk exercised in QEMU |
+| USB storage/USB boot | `xhci_pci`, `usb_storage`, `uas` | none | USB mass storage tested in QEMU via xHCI; real firmware/USB quirks untested |
+| Laptop keyboards / touchpads | `i8042`/`atkbd`, `hid`, `hid_multitouch`, `i2c_hid` (stock kernel) | none | Console keyboard input only; a touchpad is not a console pointer device. Enumeration is reported by hwinfo, functionality requires a physical input test |
+| Disk health | optional `smartctl`/`nvme` | not shipped by default | `astra-ctl hwinfo` reports `tool_unavailable` unless installed; never claims health without tool output |
+| Firmware updates | `fwupd` not shipped | optional operator install | Firmware flashing/updating is outside scope |
+
+UEFI firmware varies widely in Secure Boot key databases, removable-media boot
+order, efivarfs behavior and CSM/BIOS fallback. Only OVMF and AAVMF (with
+Microsoft-keyed Secure Boot variables) were exercised; physical UEFI is
+unverified.
+
+### ARM64 board requirements
+
+The arm64 image targets **generic UEFI arm64 systems** using Debian's
+`arm64-efi` GRUB and Debian's generic arm64 kernel. It is not a board-specific
+image:
+
+- Firmware must provide UEFI boot and a standard EFI System Partition path
+  (`\EFI\BOOT\BOOTAA64.EFI` for removable fallback).
+- Board-specific U-Boot/SPI images, device trees, ACPI overrides, vendor
+  firmware blobs and special bootloaders are **not included**.
+- Some single-board computers need a board-specific UEFI/EDK2 port (or
+  U-Boot's UEFI mode) to boot a generic arm64 ISO; that is outside this image
+  and must be recorded as a board requirement/known limitation.
+- QEMU `virt` with AAVMF (non-Secure-Boot and Microsoft-keyed Secure Boot) is
+  the reference; no physical arm64 board was tested.
 
 ## Firmware and partition requirements
 
-- **amd64**: BIOS/legacy boot uses a disk with an msdos partition table for
-  free-space installs (whole-disk installs create it). UEFI boot requires a
-  GPT disk with an existing FAT32 EFI System Partition (ESP, with the `esp`
-  GPT type) for free-space installs; whole-disk UEFI installs create a 512 MiB
-  ESP and format it.
-- **arm64**: UEFI boot only. The installer refuses to run in BIOS/legacy mode
-  on arm64. Free-space installs require a GPT disk with an existing ESP.
-- **Secure Boot**: amd64 installed/portable systems use Debian's signed
-  shim/GRUB chain and boot under Secure Boot in QEMU. The **live ISO is
-  unsigned** and requires Secure Boot disabled. arm64 Secure Boot is not yet
-  implemented/verified. See [SECURE-BOOT.md](SECURE-BOOT.md).
+- **amd64**: BIOS/legacy boot uses an msdos partition table for free-space
+  installs (whole-disk installs create it). UEFI boot requires a GPT disk with
+  an existing FAT32 EFI System Partition (ESP, `esp` GPT type) for free-space
+  installs; whole-disk UEFI installs create a 512 MiB ESP and format it.
+- **arm64**: UEFI boot only. The installer refuses BIOS/legacy mode on arm64.
+  Free-space installs require a GPT disk with an existing ESP.
+- **Secure Boot**: both architectures ship Debian's signed shim and signed
+  GRUB in the live ISO and installed/portable systems. QEMU tests enforce
+  Secure Boot (`SecureBoot=1`) for live ISO, installed, kernel-package update
+  and portable fallback on amd64/OVMF and arm64/AAVMF. Physical firmware and
+  uncommon key databases remain unverified. In an existing Debian dual-boot
+  whose `/EFI/debian/grub.cfg` is already present, Astra preserves it and uses
+  its unsigned `EFI/astra` chain (does not boot with Secure Boot enforcement).
+  See [SECURE-BOOT.md](SECURE-BOOT.md).
 - **Windows/BitLocker**: a Windows-like GPT fixture (placeholder EFI files,
   MSR, simulated Windows volume, BitLocker-style raw partition) verified
   preservation only. Real Windows boot, real NTFS/BCD and real BitLocker
-  volumes were not tested; keep recovery keys backed up before firmware/boot
-  changes. See [USER-GUIDE.md](USER-GUIDE.md).
+  volumes were not tested; keep recovery keys backed up before
+  firmware/boot changes. See [USER-GUIDE.md](USER-GUIDE.md).
 - **LVM/LUKS/RAID**: the installer detects LVM physical volumes, LUKS and
   Linux RAID member partitions and preserves them in free-space installs; it
   does not activate, mount or decrypt them and does not include lvm2/
-  cryptsetup tools by default. Only an LVM PV/VG/LV fixture preservation was
-  tested in QEMU; LUKS/RAID detection is static/logged behavior, not
-  end-to-end activation.
+  cryptsetup management tools by default. Only an LVM PV/VG/LV fixture
+  preservation was tested in QEMU; LUKS/RAID detection is static/logged
+  behavior, not end-to-end activation.
 - **Physical hardware validation**: use [HARDWARE-TESTING.md](HARDWARE-TESTING.md)
-  and `sudo astra-ctl hwinfo`; no physical results exist yet.
+  and `astra-ctl hwinfo` / `astra-ctl hwinfo --machine`; no physical results
+  exist yet.
 - **Portable USB**: UEFI installs write both an NVRAM boot entry and the
   removable fallback loader on the USB disk's ESP. Only the USB disk is
   modified; attached internal disks are verified unchanged by the portable
   test. Booting the USB disk on another machine with empty NVRAM relies on
-  that machine's firmware honoring the removable fallback path.
+  that firmware honoring the removable fallback path (QEMU-verified only).
 - **Minimum resources**: 2 GiB RAM is used in all QEMU tests; the images are
-  text-only (no X11/Wayland) and use roughly 1.3 GiB (amd64) / 1.7 GiB (arm64)
-  of installed package size. The installer requires at least 3 GiB of free
-  space for a new root filesystem (including the copied live system and a
-  safety margin).
+  text-only (no X11/Wayland). Cycle 4 pins `firmware-mediatek` explicitly in
+  the package list; the measured package count/size stayed at the Cycle 3
+  level because live-build's automatic firmware inclusion already included it
+  (see [PERFORMANCE.md](PERFORMANCE.md)). The installer requires at least 3 GiB
+  of free space for a new root filesystem (including the copied live system
+  and a safety margin).
 
 ## Known limitations
 
 - No physical hardware validation (boot, suspend/resume, Wi-Fi, audio,
   printing, GPU, real firmware quirks) has been recorded. QEMU results do not
   prove driver or firmware compatibility on real machines.
-- QEMU arm64 tests use the generic `virt` machine with `cortex-a57` and
-  AAVMF; real arm64 firmware/device trees may require additional setup.
+- Wi-Fi/Ethernet driver-firmware hints in hwinfo are hints only; if firmware
+  is missing, install the matching Debian firmware package and re-test. No
+  replacement drivers are provided.
+- QEMU arm64 tests use generic `virt` + `cortex-a57` and AAVMF; real arm64
+  boards need UEFI firmware and may need board-specific setup outside this
+  image.
 - QEMU amd64 tests run under TCG unless KVM is available on the host; timings
   do not represent native hardware performance.
-- Secure Boot is not part of the boot chain; unsigned GRUB/EFI binaries will
-  not boot with Secure Boot enforcement enabled.
+- Secure Boot on physical firmware is unverified; existing Debian dual-boot
+  with `/EFI/debian/grub.cfg` falls back to an unsigned chain; custom kernels
+  must be signed by a trusted key to boot under enforcement.
 - BIOS free-space dual-boot installs support msdos partition tables only;
-  UEFI free-space installs support GPT only.
+  UEFI free-space installs support GPT only. Free-space mode now rejects a
+  target disk with mounted partitions and aborts if the layout changed after
+  planning.
+- Disk health reporting requires optional tools not shipped in the image.
 
 ## Test entry points
 
 - Live boot: `tests/qemu/live-boot.sh <amd64|arm64> <bios|uefi>`
 - Installation: `tests/qemu/install.sh <amd64|arm64> <bios|uefi> <wipe|free>`
-- Portable USB: `tests/qemu/portable.sh <amd64|arm64>`
-- Existing-OS dual-boot: `tests/qemu/dualboot.sh amd64 <disk.img>` (fixture
-  built by `scripts/build-dualboot-os.sh`)
+- Portable USB: `tests/qemu/portable.sh <amd64|arm64>` (`SECUREBOOT=1` for SB)
+- Existing-OS dual-boot: `tests/qemu/dualboot.sh amd64 <disk.img>`
+- Windows-like fixture: `tests/qemu/windows-dualboot.sh amd64 <disk.img>`
+- LVM fixture: `tests/qemu/lvm.sh amd64 <disk.img>`
+- Secure Boot: `tests/qemu/secureboot.sh <amd64|arm64>`
+- UEFI recovery: `tests/qemu/recovery.sh amd64`
+- BIOS recovery: `tests/qemu/recovery-bios.sh amd64`
 - Networking: `tests/qemu/network.sh amd64 bios`
 - Benchmarks: `tests/qemu/benchmark.sh <amd64|arm64> <bios|uefi>`
