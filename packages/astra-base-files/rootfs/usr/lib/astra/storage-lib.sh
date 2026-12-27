@@ -204,6 +204,13 @@ storage_wait_block() {
   return 1
 }
 
+storage_is_whole_disk_type() {
+  case "${1:-}" in
+    disk|loop) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 storage_partition_numbers() {
   local disk="$1"
   parted -m -s "$disk" unit MiB print 2>/dev/null \
@@ -805,7 +812,7 @@ storage_cmd_mkfs() {
   fi
   type="$(lsblk -dn -o TYPE "$resolved" 2>/dev/null | tr -d '[:space:]')"
   children="$(lsblk -nrpo NAME "$resolved" 2>/dev/null | tail -n +2 || true)"
-  if [ "$type" = "disk" ] && [ -n "$children" ]; then
+  if storage_is_whole_disk_type "$type" && [ -n "$children" ]; then
     echo "FAIL $resolved is a whole disk with partitions; format a partition instead of destroying the partition table"
     return 1
   fi
@@ -1068,7 +1075,7 @@ storage_cmd_partition() {
       local disk="" resolved before i
       if [ "$#" -ne 1 ]; then echo "astra-ctl storage partition list: DISK required" >&2; return 2; fi
       resolved="$(storage_resolve_block "$1")" || return 1
-      [ "$(lsblk -dn -o TYPE "$resolved" 2>/dev/null | tr -d '[:space:]')" = "disk" ] || { echo "FAIL not a whole disk: $resolved"; return 1; }
+      storage_is_whole_disk_type "$(lsblk -dn -o TYPE "$resolved" 2>/dev/null | tr -d '[:space:]')" || { echo "FAIL not a whole disk: $resolved"; return 1; }
       echo "Partition table inspection: $resolved"
       echo "Disk: model=$(lsblk -dn -o MODEL "$resolved" 2>/dev/null | sed 's/^ *//; s/ *$//') size=$(lsblk -bdn -o SIZE "$resolved" 2>/dev/null) transport=$(lsblk -dn -o TRAN "$resolved" 2>/dev/null | tr -d '[:space:]') table=$(lsblk -dn -o PTTYPE "$resolved" 2>/dev/null | tr -d '[:space:]')"
       if storage_disk_is_system_disk "$resolved"; then echo "System disk: yes (hosts running root or boot filesystem)"; fi
@@ -1106,7 +1113,7 @@ storage_cmd_partition() {
       case "$role" in linux|swap|efi) ;; *) echo "FAIL role must be linux, swap or efi" >&2; return 2 ;; esac
       case "$table" in ''|gpt|msdos) ;; *) echo "FAIL --table must be gpt or msdos" >&2; return 2 ;; esac
       resolved="$(storage_resolve_block "$disk")" || return 1
-      [ "$(lsblk -dn -o TYPE "$resolved" 2>/dev/null | tr -d '[:space:]')" = "disk" ] || { echo "FAIL not a whole disk: $resolved"; return 1; }
+      storage_is_whole_disk_type "$(lsblk -dn -o TYPE "$resolved" 2>/dev/null | tr -d '[:space:]')" || { echo "FAIL not a whole disk: $resolved"; return 1; }
       if storage_disk_is_system_disk "$resolved"; then
         echo "FAIL $resolved hosts the running root/boot filesystem; refusing partition table changes on the running system disk (use the live medium)"
         return 1

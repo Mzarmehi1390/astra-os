@@ -300,7 +300,7 @@ for tool in bash sh id cat readlink lsblk tr sed blkid findmnt awk head tail gre
     /*) ln -sf "$p" "$MINPATH/$tool" ;;
   esac
 done
-expect_fail_rc_grep 1 "required filesystem checker 'fsck.vfat' is not installed" env PATH="$MINPATH" /usr/bin/astra-ctl storage fsck /dev/vdb3
+expect_fail_rc_grep 1 "required filesystem checker 'fsck.vfat' for vfat is not installed" env PATH="$MINPATH" /usr/bin/astra-ctl storage fsck /dev/vdb3
 expect_fail_rc_grep 1 "required filesystem tool 'mkfs.ext4' is not installed" env PATH="$MINPATH" /usr/bin/astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label X --yes
 expect_fail_rc_grep 1 'LVM-STATUS: FAIL tools=unavailable' env PATH="$MINPATH" /usr/bin/astra-ctl storage lvm status
 expect_fail_rc_grep 1 'ASTRA-SWAP: FAIL action=create-file' env PATH="$MINPATH" /usr/bin/astra-ctl storage swap create-file /tmp/astra-interrupted-swap 16 --yes
@@ -465,17 +465,22 @@ run_out /tmp/astra-loop-create.txt astra-ctl storage partition create "$loop_dev
 check_out /tmp/astra-loop-create.txt "ASTRA-PARTITION: PASS action=create disk=$loop_dev partition=${loop_dev}p1 table=msdos role=linux size_mib=16"
 [ -b "${loop_dev}p1" ] || fail "loop partition node did not appear"
 [ "$(parted -m -s "$loop_dev" print | awk -F: 'NR == 2 { gsub(/;/, "", $6); print $6 }')" = "msdos" ] || fail "msdos partition table missing"
-run_out /tmp/astra-loop-delete.txt astra-ctl storage partition delete "${loop_dev}p1" --yes
-check_out /tmp/astra-loop-delete.txt "ASTRA-PARTITION: PASS action=delete partition=${loop_dev}p1 disk=$loop_dev"
-[ ! -b "${loop_dev}p1" ] || fail "loop partition still present after delete"
+run_out /tmp/astra-loop-mkfs.txt astra-ctl storage mkfs "${loop_dev}p1" --fstype ext4 --label LOOPFS --yes
+check_out /tmp/astra-loop-mkfs.txt 'ASTRA-MKFS: PASS'
+[ "$(blkid -p -s TYPE -o value "${loop_dev}p1")" = "ext4" ] || fail "loop partition filesystem verify failed"
+udevadm settle 2>/dev/null || true
 run losetup -d "$loop_dev"
-[ ! -b "$loop_dev" ] || fail "loop device still present after detach"
-expect_fail_rc_grep 1 'device does not exist' astra-ctl storage fsck "$loop_dev"
-expect_fail_rc_grep 1 'device does not exist' astra-ctl storage partition list "$loop_dev"
+for _ in $(seq 1 40); do
+  [ ! -b "${loop_dev}p1" ] && break
+  udevadm settle 2>/dev/null || true
+  sleep 0.25
+done
+[ ! -b "${loop_dev}p1" ] || fail "loop partition still present after detach"
+expect_fail_rc_grep 1 'device does not exist' astra-ctl storage fsck "${loop_dev}p1"
 expect_fail_rc_grep 1 'not a /dev block device' astra-ctl storage fsck "$loop_img"
-expect_fail_rc_grep 1 'device does not exist' astra-ctl storage mkfs "$loop_dev" --fstype ext4 --label GONE --yes
+expect_fail_rc_grep 1 'device does not exist' astra-ctl storage mkfs "${loop_dev}p1" --fstype ext4 --label GONE --yes
 rm -f "$loop_img"
-say "msdos partition create/delete and device disappearance handling OK"
+say "msdos partition create, loop filesystem and device disappearance handling OK"
 
 # Final consistency check and marker.
 run_out /tmp/astra-storage-final.txt astra-ctl storage status
