@@ -184,9 +184,21 @@ input. Record driver binding, firmware messages and an actual functional test.
       boot from a USB target works on the machine's firmware.
 - [ ] If existing LVM/LUKS/RAID partitions exist: confirm installer free-space
       summary/log reports them and does not modify them; verify partition table
-      entries and raw data after install. (Astra does not activate, mount or
-      decrypt LVM/LUKS/RAID; do not decrypt volumes for test coverage.)
-- [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI.
+      entries and raw data after install. On a disposable disk, exercise
+      `sudo astra-ctl storage lvm status|activate|deactivate` and
+      `sudo astra-ctl storage luks status|format|open|close` (key file mode
+      0600; test data is disposable), and `astra-ctl storage raid status` for
+      diagnostics only. Do not perform destructive format/partition tests on
+      disks with valuable data; record physical NVMe/SATA/USB behavior.
+- [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI; run
+      `astra-ctl storage fstab check` and, on a disposable/unmounted partition,
+      read-only `sudo astra-ctl storage fsck DEVICE` before considering
+      `--repair --yes`. Check `sudo astra-ctl user backup` and
+      `sudo astra-ctl user backups` create a root-only validated account backup.
+- [ ] Boot the GRUB recovery shell entry (`init=/bin/bash`) once and confirm
+      `cat /proc/cmdline`, `findmnt -o FSTYPE,OPTIONS /` (ext4 rw), installed
+      kernel/initramfs, and a normal boot afterwards; set a GRUB/firmware
+      password if physical console access must be restricted.
 - [ ] Record any unsupported controller or partition layout under "Known
       incompatible / problematic hardware".
 

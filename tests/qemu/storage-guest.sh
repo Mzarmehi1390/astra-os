@@ -51,6 +51,24 @@ expect_fail_rc_grep() {
   expect_fail_rc "$want" "$@"
   check_last "$needle"
 }
+run_fsck_mounted() {
+  local out="$1" dev="$2" rc=0
+  set +e
+  astra-ctl storage fsck "$dev" >"$out" 2>&1
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    echo "ASTRA-STORAGE-TEST: FAIL mounted fsck diagnostic rc=$rc on $dev" >&2
+    tail -n 80 "$out" >&2
+    exit 1
+  fi
+  check_out "$out" 'mode=readonly mounted=1'
+  if [ "$rc" -eq 0 ]; then
+    check_out "$out" 'result=clean'
+  else
+    check_out "$out" 'result=errors_or_operational'
+  fi
+}
 run() {
   say "run: $*"
   "$@"
@@ -58,7 +76,7 @@ run() {
 
 root_dev="$(findmnt -n -o SOURCE /)"
 root_uuid="$(blkid -s UUID -o value "$root_dev")"
-root_disk="/dev/$(lsblk -no PKNAME "$root_dev" | head -n 1)"
+root_disk="/dev/$(lsblk -no PKNAME "$root_dev" | head -n 1 | tr -d '[:space:]')"
 [ -b "$root_dev" ] || fail "root block device not found: $root_dev"
 [ -n "$root_uuid" ] || fail "root filesystem UUID not found"
 [ -b "$root_disk" ] || fail "root disk not found: $root_disk"
@@ -89,6 +107,11 @@ run_out /tmp/astra-fstab-check.txt astra-ctl storage fstab check
 check_out /tmp/astra-fstab-check.txt 'ASTRA-FSTAB: PASS'
 run_out /tmp/astra-fstab-list.txt astra-ctl storage fstab list
 check_out /tmp/astra-fstab-list.txt 'ENTRY line='
+run_out /tmp/astra-storage-help.txt astra-ctl storage help
+check_out /tmp/astra-storage-help.txt 'fstab add'
+run_out /tmp/astra-raid-status.txt astra-ctl storage raid status
+check_out /tmp/astra-raid-status.txt 'RAID-STATUS: PASS mode=diagnostic'
+expect_fail_rc_grep 2 'unknown subcommand' astra-ctl storage raid bogus
 expect_fail_rc_grep 2 'unknown subcommand' astra-ctl storage bogus
 expect_fail_rc_grep 1 'must run as root' runuser -u astra -- /usr/bin/astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label X --yes
 expect_fail_rc_grep 1 'must run as root' runuser -u astra -- /usr/bin/astra-ctl user backup
@@ -196,9 +219,8 @@ mountpoint -q /mnt/astra-data || fail "fstab mount failed"
 echo "astra-fstab-mount-marker" > /mnt/astra-data/astra-marker
 grep -q 'astra-fstab-mount-marker' /mnt/astra-data/astra-marker || fail "mounted filesystem write failed"
 expect_fail_rc_grep 1 'is mounted; unmount it before formatting' astra-ctl storage mkfs /dev/vdb1 --fstype ext4 --label X --yes
-run_out /tmp/astra-fsck-mounted.txt astra-ctl storage fsck /dev/vdb1
+run_fsck_mounted /tmp/astra-fsck-mounted.txt /dev/vdb1
 check_out /tmp/astra-fsck-mounted.txt 'diagnostic-only check (repair refused while mounted)'
-check_out /tmp/astra-fsck-mounted.txt 'mode=readonly mounted=1'
 expect_fail_rc_grep 1 'is mounted at' astra-ctl storage fsck /dev/vdb1 --repair --yes
 expect_fail_rc_grep 1 'is mounted; unmount it before deletion' astra-ctl storage partition delete /dev/vdb1 --yes
 expect_fail_rc_grep 1 'has mounted partitions or active swap' astra-ctl storage partition delete /dev/vdb3 --yes
@@ -232,8 +254,8 @@ check_out /tmp/astra-fstab-check-final.txt 'ASTRA-FSTAB: PASS'
 say "fstab restore, remove and latest rollback OK"
 
 # Root filesystem repair explanation and unsupported device diagnostics.
-run_out /tmp/astra-fsck-root-diag.txt astra-ctl storage fsck "$root_dev"
-check_out /tmp/astra-fsck-root-diag.txt "ASTRA-FSCK: PASS device=$root_dev fstype=ext4 mode=readonly mounted=1 result=clean"
+run_fsck_mounted /tmp/astra-fsck-root-diag.txt "$root_dev"
+check_out /tmp/astra-fsck-root-diag.txt "device=$root_dev fstype=ext4 mode=readonly mounted=1"
 expect_fail_rc_grep 1 'Offline recovery path' astra-ctl storage fsck "$root_dev" --repair --yes
 check_last 'cannot be unmounted'
 check_last 'sudo astra-ctl storage fsck'

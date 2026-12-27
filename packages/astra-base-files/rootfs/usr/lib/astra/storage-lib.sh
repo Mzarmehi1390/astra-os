@@ -119,18 +119,21 @@ storage_mountpoints_of() {
 }
 
 storage_is_system_device() {
-  local dev="$1" mp src
+  local dev="$1" mp src canon
   for mp in / /boot /boot/efi; do
     src="$(findmnt -n -o SOURCE "$mp" 2>/dev/null | head -n 1 || true)"
     [ -n "$src" ] || continue
-    src="$(readlink -f -- "$src" 2>/dev/null || printf '%s' "$src")"
-    [ "$src" = "$dev" ] && return 0
+    canon="$(readlink -f -- "$src" 2>/dev/null || printf '%s' "$src")"
+    [ "$canon" = "$dev" ] && return 0
+    if lsblk -s -nrpo NAME "$src" 2>/dev/null | grep -qxF -- "$dev"; then
+      return 0
+    fi
   done
   return 1
 }
 
 storage_disk_is_system_disk() {
-  local disk="$1" part resolved
+  local disk="$1" part resolved mp src
   while IFS= read -r part; do
     [ -n "$part" ] || continue
     [ -b "$part" ] || continue
@@ -139,6 +142,13 @@ storage_disk_is_system_disk() {
       return 0
     fi
   done < <(lsblk -nrpo NAME "$disk" 2>/dev/null || true)
+  for mp in / /boot /boot/efi; do
+    src="$(findmnt -n -o SOURCE "$mp" 2>/dev/null | head -n 1 || true)"
+    [ -n "$src" ] || continue
+    if lsblk -s -nrpo NAME "$src" 2>/dev/null | grep -qxF -- "$disk"; then
+      return 0
+    fi
+  done
   return 1
 }
 

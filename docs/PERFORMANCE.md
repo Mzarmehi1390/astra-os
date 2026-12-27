@@ -8,6 +8,38 @@ Nothing is estimated or hard-coded in the product; `astra-bench` reads
 `/proc`, `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui`
 binary.
 
+## Cycle 6 changes
+
+Cycle 6 adds **no background daemon, timer or storage monitoring service**.
+The changes are:
+
+- `lvm2` and `cryptsetup-bin` added to the common package list so LVM/LUKS
+  operations work offline without installing packages later. LVM's monitoring
+  and polling units (`dm-event.service`, `dm-event.socket`,
+  `lvm2-lvmpolld.service`, `lvm2-lvmpolld.socket`, `lvm2-monitor.service`)
+  are disabled by preset and chroot hook; LVM and cryptsetup tools run only
+  on demand when `astra-ctl storage ...` is invoked.
+- `storage-lib.sh` (operational storage/account-recovery shell library) is
+  sourced only by `astra-ctl`; there is no resident process and no boot-time
+  work added beyond the disabled unit state/package database entries.
+- `astra-tui` gains storage status/fsck/fstab/swap jobs and an account-backup
+  maintenance action inside the existing binary; no new Rust crates or
+  services were added.
+- QEMU storage tests use a disposable 2 GiB `/dev/vdb` and a small loop image
+  only during CI; they do not alter the shipped image or run in production.
+
+The Cycle 6 storage QEMU job records the installed sizes of `lvm2` and
+`cryptsetup-bin` (`ASTRA-STORAGE-PKG:` lines in the installed transcript) and
+asserts the LVM service units are not active or enabled at boot. Package
+count/installed size, running service count, enabled unit count, idle CPU/RAM
+and TUI/terminal measurements for the Cycle 6 implementation commit are
+recorded from that CI run using the same `astra-bench` methodology as below;
+because the added packages are on-demand tools with disabled units, the
+running service count is expected to remain unchanged while package
+count/size and disk usage reflect the two new packages (see the Cycle 6 CI
+job log and the recorded numbers in the final Cycle 6 validation report).
+Physical-hardware measurements remain pending.
+
 ## Cycle 5 changes
 
 Cycle 5 adds no background daemon, timer, service unit or package dependency.
@@ -259,6 +291,9 @@ itself is ~1.51 GiB (amd64).
 - `systemd-analyze time` on the live system reports "Bootup is not yet
   finished" for the same reason; installed systems report numeric boot time.
 - Physical storage/NIC/Wi-Fi performance is not measured in QEMU.
+- Storage operation latency (partition/fstab/fsck/LUKS/LVM) is not a native
+  performance claim: CI verifies correctness on QEMU TCG disposable disks;
+  physical NVMe/SATA/USB timing and controller behavior remain unmeasured.
 
 ## Reproducing
 

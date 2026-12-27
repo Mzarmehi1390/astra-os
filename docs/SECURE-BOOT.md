@@ -95,8 +95,13 @@ architectures, and the build fails if live-build does not report
   install and staged-persistence rounds booted under Secure Boot with fresh
   NVRAM (signed removable fallback loader).
 - Ordinary non-enforced UEFI runs (BIOS/UEFI live, install, dual-boot, LVM,
-  Windows-like fixture, recovery) continue to exercise the same signed chain
-  where present.
+  Windows-like fixture, recovery, disposable-disk storage and GRUB recovery
+  entry boot selection) continue to exercise the same signed chain where
+  present. The GRUB recovery shell entry uses the same installed signed
+  kernel/initramfs and signed GRUB chain; its QEMU boot-selection test runs
+  on amd64 UEFI without Secure Boot enforcement (the signed chain itself is
+  verified separately under enforcement by the Secure Boot jobs) and does not
+  change Secure Boot variables or keys.
 
 ## Limitations and residual risks
 

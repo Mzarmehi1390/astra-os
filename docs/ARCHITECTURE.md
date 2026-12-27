@@ -285,8 +285,11 @@ architectures), NetworkManager DHCP/DNS/static/restart/networkd checks
 (`network.sh` and installed checks), real existing-OS dual-boot validation
 (`dualboot.sh` + `scripts/build-dualboot-os.sh`), Windows-like/BitLocker-style
 partition and ESP preservation (`windows-dualboot.sh` +
-`scripts/build-windows-fixture.sh`), LVM PV/VG/LV detection and preservation
-(`lvm.sh` + `scripts/build-lvm-fixture.sh`), Secure Boot live ISO/installed
+`scripts/build-windows-fixture.sh`), LVM PV/VG/LV detection, preservation and
+activation (`lvm.sh` + `scripts/build-lvm-fixture.sh`), disposable-disk storage
+safety/recovery workflows (`storage.sh` + `storage-guest.sh`), GRUB recovery
+entry boot selection (`grub-recovery.sh` + `grub-recovery-boot.py`), Secure
+Boot live ISO/installed
 enforcement/fallback/kernel reinstall/negative boot for amd64 and arm64
 (`secureboot.sh`), UEFI boot-failure simulation and repair (`recovery.sh`),
 BIOS boot-failure simulation and repair (`recovery-bios.sh`), and benchmarks

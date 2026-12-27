@@ -19,7 +19,7 @@ qemu_cmd = sys.argv[3:]
 if not qemu_cmd:
     sys.exit("no QEMU command supplied")
 
-PROMPT = r"(?:bash-[0-9.]+|\(none\)[^\n]*|root@[^\n]*|[A-Za-z0-9._()-]+:[^\n]*)[#$] "
+PROMPT = r"(?:^|\n)[^\n]{0,120}[#$] "
 
 
 def fail(message):
@@ -66,7 +66,7 @@ def main():
             )
             send_and_expect(
                 child,
-                "test \"$(findmnt -n -o FSTYPE /)\" = ext4 && findmnt -n -o OPTIONS / | grep -qE '(^|,)rw(,|$)' && echo RECOVERY-ROOT-RW",
+                "test \"$(findmnt -n -o FSTYPE /)\" = ext4 && findmnt -n -o OPTIONS / | grep -qE '^(rw|.*,rw)(,|$)' && echo RECOVERY-ROOT-RW",
                 "RECOVERY-ROOT-RW",
             )
             send_and_expect(
@@ -84,12 +84,14 @@ def main():
                 "cat /root/astra-recovery-marker; echo RECOVERY-MARKER-WRITTEN"
             )
             send_and_expect(child, marker_command, "RECOVERY-MARKER-WRITTEN")
-            child.send("sync; echo o > /proc/sysrq-trigger\r")
+            # QEMU runs with -no-reboot, so a kernel reset exits the VM after
+            # the marker has been written and synced to disk.
+            child.send("sync; echo b > /proc/sysrq-trigger\r")
             try:
                 child.expect(pexpect.EOF, timeout=max(step_timeout, 180))
             except pexpect.TIMEOUT:
                 child.close(force=True)
-                fail("recovery shell did not power off after sysrq-trigger")
+                fail("recovery shell did not exit QEMU after sysrq reset trigger")
         except pexpect.TIMEOUT as exc:
             child.close(force=True)
             fail(f"timeout while waiting in recovery environment: {exc}")

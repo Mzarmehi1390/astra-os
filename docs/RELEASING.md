@@ -18,7 +18,9 @@ A release candidate must state evidence honestly. The status matrix uses:
 | Hardware diagnostics (`hwinfo`, `--machine`, redaction) | Implemented + QEMU-verified | Live and installed tests check machine keys, mode 0600, MAC redaction, required sections |
 | Existing Debian dual-boot preservation | Implemented + QEMU-verified | Real Debian fixture; not physical Windows |
 | Windows/BitLocker coexistence | Preservation only (fixture) | Windows-like GPT fixture; **not** real Windows/BitLocker functional verification |
-| LVM/LUKS/RAID | Detection/preservation only | LVM PV/VG/LV fixture preservation tested; LUKS/RAID detection logged only; no activation/decryption/management |
+| LVM/LUKS/RAID | LVM activation + LUKS operations QEMU-verified; RAID diagnostics only | LVM PV/VG/LV fixture preservation and `storage lvm` activation/deactivation tested; LUKS format/open/close on disposable partition tested; RAID status read-only, no array management (`mdadm` not shipped); no LVM VG/LV creation/resize and no LUKS auto-unlock/header backup |
+| Storage safety/recovery | Implemented + QEMU-verified (amd64 disposable disks) | fstab validation/atomic rollout/rollback, ext4/vfat fsck clean/corrupt/repair/mounted refusal/root guidance, mkfs/swap/partitions (GPT/MS-DOS), LUKS key privacy, account DB backup/restore, missing-utility/interrupted/device-disappearance paths; xfs/btrfs utility-gated/untested, arm64 destructive fixture not run |
+| GRUB recovery entry | Implemented + QEMU-verified (amd64 UEFI) | `grub-reboot` next-entry selection, `init=/bin/bash`, rw ext4, installed kernel/initramfs, persisted marker and normal boot recovery; passwordless physical console documented |
 | Physical hardware compatibility | **Expected-unverified** | No physical machine tested; checklists/template in [HARDWARE-TESTING.md](HARDWARE-TESTING.md) |
 | Disk encryption, firewall, custom Secure Boot signing | **Not implemented** | Documented in [SECURITY.md](SECURITY.md) / [SECURE-BOOT.md](SECURE-BOOT.md) |
 | Release publishing job | Implemented; not exercised automatically | Tag-triggered workflow waits for all validation jobs; no tag/release created by Cycle 4 |
@@ -58,9 +60,11 @@ harness files and are never uploaded or published.
 - whole-disk/free-space installations on BIOS/UEFI and full installed-system
   validation (amd64); UEFI live/persistence/install/benchmark (arm64);
 - portable USB installation/boot on amd64 and arm64;
-- real existing-OS dual-boot, Windows-like fixture dual-boot, LVM storage,
-  Secure Boot on amd64 **and arm64** (live ISO, installed, kernel update,
-  portable fallback, negative fallback), UEFI and BIOS bootloader recovery;
+- real existing-OS dual-boot, Windows-like fixture dual-boot, LVM storage
+  (fixture preservation + `storage lvm` activation), disposable-disk storage
+  safety/recovery fixtures, GRUB recovery-entry boot selection, Secure Boot on
+  amd64 **and arm64** (live ISO, installed, kernel update, portable fallback,
+  negative fallback), UEFI and BIOS bootloader recovery;
 - `release-integrity` — downloads both ISO artifacts and runs
   `scripts/verify-release-artifacts.sh`, checking checksums, file sizes,
   buildinfo consistency with `VERSION`, source commit and
@@ -77,15 +81,17 @@ including `release-integrity`. No tag is created automatically.
    verified, expected-unverified and not implemented. Never claim physical
    hardware validation without recorded physical results; never claim real
    Windows/BitLocker compatibility from fixtures; never claim LVM/LUKS/RAID
-   management when only detection/preservation exists; never claim Secure Boot
-   for unsigned paths.
+   management beyond implemented/tested operations (LVM status/activate/
+   deactivate, LUKS format/open/close, RAID diagnostics); never claim Secure
+   Boot for unsigned paths.
 2. **Install requirements**: minimum RAM/free space, GPT/msdos requirements,
    UEFI/BIOS modes, ESP reuse, live-source/mounted-disk restrictions and arm64
    generic-UEFI scope are stated.
 3. **Data-loss warnings**: wipe/free explanation, whole-disk-only target,
    free-mode unchanged-layout pre-write revalidation, BitLocker recovery-key
-   warning, LVM/LUKS/RAID preservation-only disclaimer and portable USB scope
-   are present.
+   warning, LVM/LUKS/RAID preservation/management scope, storage operation
+   data-loss risks (mkfs, partition delete, fsck --repair, LUKS format, swap
+   file creation) and portable USB scope are present.
 4. **Secure Boot limits**: record the exact per-architecture/per-artifact
    status from `SECURE-BOOT.md` (live ISO, installed, portable; unsigned
    dual-boot fallback when `/EFI/debian/grub.cfg` is preserved; no custom key
@@ -94,9 +100,10 @@ including `release-integrity`. No tag is created automatically.
    unverified unless completed results are attached using
    `HARDWARE-TESTING.md`; list known incompatible hardware only with evidence.
 6. **CI evidence**: ensure `main` is green at the candidate commit (unit,
-   both ISO builds, all QEMU/portable/dual-boot/Windows-like/LVM/Secure Boot
-   amd64+arm64/recovery/release-integrity jobs) and record the CI run URL and
-   final commit SHA in `TESTING.md`/release notes.
+   both ISO builds, all QEMU/portable/dual-boot/Windows-like/LVM/storage/
+   GRUB-recovery-entry/Secure Boot amd64+arm64/recovery/release-integrity
+   jobs) and record the CI run URL and final commit SHA in
+   `TESTING.md`/release notes.
 7. **Build metadata and checksums**: confirm `VERSION` matches
    `astra-tui/Cargo.toml` and docs; download both architecture artifacts from
    the CI run into `dist/` and run:
@@ -107,9 +114,10 @@ including `release-integrity`. No tag is created automatically.
    verifies artifacts built from a specific commit.) Check `.buildinfo`
    includes `uefi_secure_boot=enabled` and the expected source commit.
 8. **Recovery evidence**: confirm UEFI + BIOS recovery jobs passed, signed
-   chain assertions passed, and document manual recovery instructions
-   (`astra-boot-repair --disk`/`--root`, Secure Boot disable fallback) in the
-   release notes/user guide.
+   chain assertions passed, GRUB single-user recovery-entry boot selection
+   passed in QEMU, and document manual recovery instructions
+   (`astra-boot-repair --disk`/`--root`, storage/fstab/account recovery,
+   Secure Boot disable fallback) in the release notes/user guide.
 9. **Security review**: review `SECURITY.md` residual risks (coarse TUI root
    boundary, optional `--password` argv compatibility, no default encryption/
    firewall, upstream Debian Secure Boot keys, no formal pentest) and include
