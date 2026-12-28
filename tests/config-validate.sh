@@ -188,6 +188,9 @@ grep -q '^cryptsetup-bin$' live-build/config/package-lists/astra.list.chroot || 
 grep -q 'disable dm-event.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "lvm2 dm-event service not disabled"
 grep -q 'disable lvm2-monitor.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "lvm2-monitor service not disabled"
 grep -q 'disable mdmonitor.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "mdmonitor service not disabled"
+for unit in mdcheck_start.timer mdcheck_continue.timer xfs_scrub_all.timer system-xfs_scrub.slice; do
+  grep -q "disable $unit" packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "storage timer/slice not disabled: $unit"
+done
 grep -q -- '--storage-layout' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks --storage-layout"
 grep -q -- '--encryption-key-file' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks --encryption-key-file"
 grep -q 'luks_crypttab_entry' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not generate a keyless crypttab"

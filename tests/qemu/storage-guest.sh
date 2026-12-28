@@ -88,7 +88,7 @@ orig_fstab_meta="$(stat -c '%u:%g %a' /etc/fstab)"
 say "preconditions OK: root=$root_dev disk=$root_disk spare=/dev/vdb"
 
 # LVM/LUKS/RAID packages must not leave permanently running monitoring services.
-for unit in dm-event.service lvm2-monitor.service lvm2-lvmpolld.service mdmonitor.service mdmonitor-oneshot.service mdmonitor-oneshot.timer; do
+for unit in dm-event.service lvm2-monitor.service lvm2-lvmpolld.service mdmonitor.service mdmonitor-oneshot.service mdmonitor-oneshot.timer mdcheck_start.timer mdcheck_continue.timer xfs_scrub_all.timer system-xfs_scrub.slice; do
   [ "$(systemctl is-active "$unit" 2>/dev/null || true)" != "active" ] || fail "$unit is active at boot"
   [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" != "enabled" ] || fail "$unit is enabled at boot"
 done

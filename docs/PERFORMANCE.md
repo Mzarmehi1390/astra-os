@@ -1,32 +1,31 @@
 # Astra OS Performance Measurements
 
-All numbers below are measured by `astra-bench` inside booted Astra OS systems
-in the Cycle 4 CI validation run for product-code commit `1aaac4f` (a follow-up
-commit added a small installer whole-disk helper guard, a firmware-package
-assertion in tests and documentation; no benchmark-affecting code changed).
-Nothing is estimated or hard-coded in the product; `astra-bench` reads
-`/proc`, `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui`
-binary.
+The Cycle 4 tables below are measured by `astra-bench` inside booted Astra OS
+systems in the Cycle 4 CI validation run for product-code commit `1aaac4f`
+(follow-up documentation commits changed no benchmark-affecting code); Cycle 7
+measurements are recorded in the Cycle 7 section above. Nothing is estimated
+or hard-coded in the product; `astra-bench` reads `/proc`, `df`, `dpkg-query`,
+`ps`, `systemctl` and times the real `astra-tui` binary.
 
 ## Cycle 7 changes
 
-Cycle 7 adds **no background daemon, timer or polling service**; the RAID
-monitor oneshot timer is disabled in addition to the already disabled LVM/dm
-units. The changes are:
+Cycle 7 adds **no enabled background daemon, timer or polling service**. The
+package-installed LVM, RAID and XFS maintenance units (`dm-event.*`,
+`lvm2-lvmpolld.*`, `lvm2-monitor.service`, `mdmonitor.service`,
+`mdmonitor-oneshot.service`, `mdmonitor-oneshot.timer`, `mdcheck_start.timer`,
+`mdcheck_continue.timer`, `xfs_scrub_all.timer`, `system-xfs_scrub.slice`) are
+disabled by preset and chroot hook and asserted inactive/disabled in the
+storage QEMU test. The changes are:
 
-- Package list: `cryptsetup-initramfs` (needed for initramfs LUKS2 unlock),
-  `mdadm` (real RAID management), and `xfsprogs`/`btrfs-progs` (filesystem
-  coverage) are added to the common image. Their monitoring units
-  (`mdmonitor.service`, `mdmonitor-oneshot.service`,
-  `mdmonitor-oneshot.timer`) are disabled by preset and chroot hook and asserted
-  inactive in the storage QEMU test. Tools run only on demand; package count,
-  installed size and ISO size increase accordingly (measure the built image
-  with `dpkg-query`/`astra-bench`; no resident memory cost is expected beyond
-  package metadata and disabled unit files).
+- Package list: `cryptsetup-initramfs` (which also installs the `cryptsetup`
+  crypttab helper package), `mdadm`, and `xfsprogs`/`btrfs-progs` (filesystem
+  coverage) are added to the common image, together with their runtime library
+  dependencies. Tools run only on demand; no package adds a running service.
 - `storage-lib.sh`/`core-lib.sh` add pure shell helpers and operational
   commands (partitions, LVM, LUKS, RAID, recovery) sourced only by `astra-ctl`;
-  there is no resident process or boot-time work. LUKS/LVM/RAID commands are
-  invoked explicitly and are not scheduled.
+  there is no resident process or boot-time work. `astra-ctl` adds standard
+  sbin directories to `PATH` only for non-root invocations so read-only
+  LVM/LUKS/RAID status works under Debian's default user PATH.
 - `astra-tui` gains read-only LVM/LUKS/RAID status and storage-recovery job
   specs inside the existing binary; no new Rust crates or services were added.
 - Installer layouts only affect installation time (LUKS2 formatting, LVM
@@ -34,10 +33,48 @@ units. The changes are:
   initramfs unlock prompt at boot (user interaction before root mounts), not a
   daemon. The installed runtime service set is unchanged.
 - QEMU validation remains disposable-disk only: `storage-guest.sh` adds loop
-  devices for LVM/LUKS/RAID/filesystem tests, and `encrypted-root.sh` adds a
-  9 GiB disposable disk per layout for install+boot verification; these run in
-  CI only and do not change the shipped image. Physical-hardware measurements
-  remain pending.
+  devices for LVM/LUKS/RAID/filesystem tests, and `encrypted-root.sh` installs
+  and boots `lvm`, `luks` and `luks-lvm` layouts on a 9 GiB disposable disk
+  each; these run in CI only and do not change the shipped image.
+
+### Cycle 7 measured results
+
+Measured by `astra-bench` inside booted Cycle 7 CI QEMU systems (amd64/arm64,
+2 vCPUs, 2048 MiB, TCG); comparison is against the Cycle 6 baseline commit
+`f15c0d2` measured with the same harness.
+
+| Metric | Cycle 6 baseline | Cycle 7 | Change |
+|---|---:|---:|---:|
+| amd64 installed packages | 345 | 363 | +18 |
+| amd64 installed `dpkg` size | 1,380,809 KiB | 1,452,691 KiB | +71,882 KiB (~70.2 MiB, +5.2 %) |
+| amd64 installed root used (LVM-job sample) | 1,599,564 KiB | 1,676,556 KiB | +76,992 KiB (~75.2 MiB, +4.8 %) |
+| arm64 installed packages | 343 | 361 | +18 |
+| arm64 installed `dpkg` size | 1,756,305 KiB | 1,831,026 KiB | +74,721 KiB (~73.0 MiB, +4.3 %) |
+| arm64 installed root used | 2,105,948 KiB | 2,186,812 KiB | +80,864 KiB (~79.0 MiB, +3.8 %) |
+| amd64 live memory used | Cycle 4: 241,632 KiB | 234,488 KiB (11.6 %) | within variance |
+| arm64 live memory used | 145,236 KiB (7.2 %) | 164,480 KiB (8.2 %) | +19,244 KiB (~18.8 MiB) |
+| amd64 installed memory used | 242,880 KiB (12.1 %) | 232,552–250,356 KiB (11.5–12.4 %) | within variance |
+| arm64 installed memory used | 148,640 KiB (7.4 %) | 153,500–161,908 KiB (7.6–8.0 %) | +~5–13 MiB |
+| amd64 live idle CPU median | Cycle 4: 2.48 % | 2.43 % (1.93–17.56 %) | unchanged |
+| arm64 live idle CPU median | 2.44 % (1.46–11.00 %) | 2.46 % (1.47–7.39 %) | unchanged |
+| amd64 installed idle CPU median | 0.99 % (0.98–0.99 %) | 1.46–1.94 % (min 0.98, max 4.39 %) | within variance |
+| arm64 installed idle CPU median | 1.47 % (0.98–4.39 %) | 0.98–0.99 % (0.49–1.95 %) | within variance |
+| Running services (installed/live) | 13 / 12 | 13 / 12 | unchanged |
+| Enabled units (installed/live) | 35 / 36 | 39 / 40 before unit-disable policy; 35 / 36 with all four package-enabled units disabled and QEMU-asserted | unchanged with disable policy |
+| Processes (installed, amd64) | 98 | 102–105 | +4–7 from one-shot test setup |
+| Failed systemd units | 0 | 0 everywhere | unchanged |
+| `astra-tui` binary (amd64 / arm64) | 1,237,672 B / 1,184,792 B | 1,238,728 B / 1,184,792 B | +1,056 B (~1.0 KiB) / 0 |
+| `astra-tui --check` (installed) | 14 ms | 25–27 ms (amd64), 16–19 ms (arm64) | within <150 ms target |
+| Headless render selftest (installed) | 2,840 ms | 5,345–6,443 ms (amd64), 4,659–4,669 ms (arm64) | QEMU TCG variance, within <10 s target |
+| Terminal spawn / round-trip | 21 ms / 10 ms | 35–41 ms / 10 ms (amd64), 25–29 ms / 10 ms (arm64) | within <500/<200 ms targets |
+| Installed boot time (QEMU TCG) | 17.5 s amd64 / 26.2 s arm64 | 27.6–39.7 s amd64 / 18.9–19.9 s arm64 | host TCG variance; no new services |
+
+The footprint delta is fully attributable to the four storage packages and
+their library dependencies (tools and documentation only; no resident memory
+except filesystem cache). Disabling the package-installed mdcheck/XFS scrub
+timers and slice restores the installed/live enabled-unit counts to the Cycle 6
+baseline; the storage QEMU test fails if any of them is active or enabled.
+Physical-hardware measurements remain pending.
 
 ## Cycle 6 changes
 

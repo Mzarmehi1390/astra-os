@@ -20,5 +20,9 @@ disable lvm2-monitor.service
 disable mdmonitor.service
 disable mdmonitor-oneshot.service
 disable mdmonitor-oneshot.timer
+disable mdcheck_start.timer
+disable mdcheck_continue.timer
+disable xfs_scrub_all.timer
+disable system-xfs_scrub.slice
 enable astra-loopback.service
 enable astra-autotest.service

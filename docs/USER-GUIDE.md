@@ -364,9 +364,10 @@ same packages and signed Secure Boot chain design, but arm64 LVM/encrypted-root
 boot is not separately QEMU-verified in Cycle 7.
 
 The image ships `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`,
-`xfsprogs` and `btrfs-progs`. LVM/RAID monitoring services
-(`dm-event`, `lvm2-lvmpolld`, `lvm2-monitor`, `mdmonitor*`) are disabled by
-preset and build hook; tools run on demand.
+`xfsprogs` and `btrfs-progs`. LVM/RAID/XFS maintenance services and timers
+(`dm-event`, `lvm2-lvmpolld`, `lvm2-monitor`, `mdmonitor*`, `mdcheck_start.timer`,
+`mdcheck_continue.timer`, `xfs_scrub_all.timer`, `system-xfs_scrub.slice`) are
+disabled by preset and build hook; tools run on demand.
 
 ### Storage management, diagnostics and recovery
 
@@ -575,10 +576,12 @@ Details, data-loss rules and limits:
   hardware is unverified.
 - **Required packages:** `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`,
   `mdadm`, `xfsprogs` and `btrfs-progs` are included in the common image. No
-  storage daemon is added: `dm-event.service`, `dm-event.socket`,
-  `lvm2-lvmpolld.service`, `lvm2-lvmpolld.socket`, `lvm2-monitor.service`,
-  `mdmonitor.service`, `mdmonitor-oneshot.service` and
-  `mdmonitor-oneshot.timer` are disabled by preset and build hook.
+  storage daemon, timer or polling service is enabled: `dm-event.service`,
+  `dm-event.socket`, `lvm2-lvmpolld.service`, `lvm2-lvmpolld.socket`,
+  `lvm2-monitor.service`, `mdmonitor.service`, `mdmonitor-oneshot.service`,
+  `mdmonitor-oneshot.timer`, `mdcheck_start.timer`, `mdcheck_continue.timer`,
+  `xfs_scrub_all.timer` and `system-xfs_scrub.slice` are disabled by preset and
+  build hook and asserted inactive/disabled in the storage QEMU test.
 - **Architecture and verification notes:** all commands are architecture
   independent and packaged for both amd64 and arm64. The storage safety QEMU
   suite (`storage.sh`, disposable `/dev/vdb` + loop devices) and the
