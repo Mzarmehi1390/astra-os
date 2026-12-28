@@ -118,10 +118,13 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
   `e` enables or disables swap on the selected swap-type device after
   confirmation, `s` runs the full storage health check (devices, swap,
   LVM/LUKS/RAID status, root usage and fstab validation) as a non-blocking job,
-  and `f` validates `/etc/fstab`. LUKS open/close and partition changes are
-  performed with the CLI commands below while the Control Center stays
-  responsive; all TUI actions run real `astra-ctl` operations and destructive
-  actions require confirmation.
+  `f` validates `/etc/fstab`, `l` runs `storage lvm status`, `k` runs
+  `storage luks status`, `a` runs `storage raid status`, and `g` runs read-only
+  `storage recover` recovery diagnostics. All jobs stream output without
+  blocking the UI and run real `astra-ctl` operations. LUKS keyslot/header
+  management and partition/LVM/RAID mutations are performed with the CLI
+  commands below (or scripts); destructive TUI actions always require
+  confirmation.
 - **Settings** — hostname (`hostnamectl set-hostname`), timezone
   (`timedatectl set-timezone`), NTP (`timedatectl set-ntp`), console keyboard
   layout (`localectl set-keymap`), system locale (`localectl set-locale`) and
@@ -202,23 +205,41 @@ All settings remain editable later in Settings and Network.
 
 Start `astra-installer` from the live session (`i` on Overview, or the command
 in Bash). The installer uses mature tools: `parted`, `wipefs`, `mkfs.ext4`,
-`mkfs.vfat`, `rsync`, `chroot`, `grub-install`, `update-grub` and `os-prober`.
+`mkfs.vfat`, `rsync`, `chroot`, `grub-install`, `update-grub`, `os-prober`, and
+for non-standard layouts `lvm2`, `cryptsetup`, and initramfs hooks.
 
 ### Modes
 
 - **Erase disk (wipe)** — erases the whole selected disk.
   - UEFI: GPT with a 512 MiB FAT32 EFI System Partition and an ext4 root
-    partition using the remaining space.
-  - BIOS: msdos table with one bootable ext4 root partition; GRUB is installed
-    to the disk boot sector.
+    partition using the remaining space (standard layout), or ESP + 1 GiB
+    ext4 `/boot` + root/container for `lvm`, `luks` and `luks-lvm`.
+  - BIOS: msdos table with one bootable ext4 root partition (standard), or
+    1 GiB ext4 `/boot` + root/container for the other layouts; GRUB is
+    installed to the disk boot sector.
+- **Storage layout** — chosen after the mode:
+  - `standard`: ext4 root partition, no encryption.
+  - `lvm`: separate `/boot`, PV on the data partition, VG `astra`, LV `root`.
+  - `luks`: separate `/boot`, LUKS2 container on the data partition with
+    ext4 root; the initramfs prompts for the passphrase at every boot.
+  - `luks-lvm`: separate `/boot`, LUKS2 container holding the LVM PV -> VG
+    `astra` -> LV `root` (ext4); initramfs unlocks LUKS, then activates LVM.
+  Interactive installs ask for the LUKS2 passphrase twice (minimum 8
+  characters) and keep it in a mode-0600 temporary file in `/run` only for the
+  install; unattended installs require `--encryption-key-file FILE` (mode 0600
+  recommended; world-writable refused). No key file is copied to the target;
+  `/etc/crypttab` contains `cryptroot UUID=<luks-uuid> none luks`.
 - **Use unallocated space (free / dual boot)** — keeps every existing
   partition untouched and creates one new ext4 root partition inside the
-  largest contiguous free region. Requirements:
+  largest contiguous free region (standard), or a new `/boot` partition plus a
+  root/container partition for `lvm`/`luks`/`luks-lvm`. Requirements:
   - free space equal to the live system size plus a 512 MiB safety margin
-    (never less than 3 GiB), measured at install time;
+    (never less than 3 GiB), plus 1 GiB for the separate `/boot` of
+    non-standard layouts, measured at install time;
   - UEFI: a GPT disk with an existing EFI System Partition (reused, not
     formatted);
-  - BIOS: an msdos partition table;
+  - BIOS: an msdos partition table (non-standard layouts need room for two new
+    primary partitions, so at most two existing primaries);
   - no partition on the target disk may be mounted (unmount it first; this
     applies to wipe mode too).
   Shrink an existing partition from your current OS first if there is no free
@@ -231,6 +252,9 @@ in Bash). The installer uses mature tools: `parted`, `wipefs`, `mkfs.ext4`,
   `/EFI/BOOT/BOOTAA64.EFI` on arm64) for whole-disk installs, or when no other
   fallback loader exists, so firmware can boot Astra even if its NVRAM entry is
   missing or reordered; dual-boot systems keep an existing fallback loader.
+  For separate-`/boot` layouts the signed early GRUB config searches the boot
+  filesystem UUID and loads `/grub/grub.cfg` from it; the root filesystem UUID
+  stays on the kernel command line.
 
 ### Portable USB installations
 
@@ -286,25 +310,48 @@ bootloaders; Windows may request a recovery key after firmware/boot changes.
 - Real Windows boot entries/NVRAM and BitLocker-protected volumes were not
   booted in QEMU; the tested fixture is a realistic partition/EFI layout only.
 
-### LVM and layered storage
+### LVM, LUKS and layered storage
 
-The installer detects LVM physical volumes (`LVM2_member`), LUKS (`crypto_LUKS`)
-and Linux RAID member partitions on the selected disk, reports them in the
-plan/log, and in free-space mode preserves them byte-for-byte. It still never
-selects a logical volume as an install target (only whole disks are listed) and
-does not create, activate or mount LVM/LUKS/RAID volumes during installation;
-`wipe` mode erases the whole disk including those volumes (the confirmation
-shows the current layout).
+The installer detects existing LVM physical volumes (`LVM2_member`), LUKS
+(`crypto_LUKS`) and Linux RAID member partitions on the selected disk, reports
+them in the plan/log, and in free-space mode preserves them byte-for-byte.
+Free-space mode still creates a new root partition/container and never
+activates or formats existing LVM/LUKS/RAID volumes; wiping erases the whole
+disk (the confirmation shows the current layout).
 
-The installed image includes `lvm2` and `cryptsetup-bin`, so existing volumes
-can be inspected and managed afterwards with `sudo astra-ctl storage lvm ...`
-and `sudo astra-ctl storage luks ...` (see Storage management below). The LVM
-background monitoring units (`dm-event`, `lvm2-lvmpolld`, `lvm2-monitor`) are
-disabled to keep the image lean; LVM commands perform on-demand activation and
-`astra-ctl` verifies the resulting `/dev/mapper` devices. RAID support is
-read-only diagnostics (`/proc/mdstat`, `lsblk`, `mdadm --detail --scan` if
-`mdadm` is installed later); `mdadm` is not shipped and Astra does not create,
-assemble, start or stop RAID arrays.
+Cycle 7 adds installer storage layouts selected interactively or with
+`--storage-layout standard|lvm|luks|luks-lvm`:
+
+- `standard` — ext4 root partition (the previous layout, plus ESP on UEFI).
+- `lvm` — separate unencrypted ext4 `/boot` (1 GiB) and LVM PV -> VG `astra`
+  -> LV `root` (ext4).
+- `luks` — separate `/boot`, LUKS2 container with an ext4 root; the LUKS2
+  passphrase is requested by the initramfs at every boot.
+- `luks-lvm` — separate `/boot`, LUKS2 container containing LVM PV -> VG
+  `astra` -> LV `root` (ext4); the initramfs unlocks the container first and
+  then activates LVM.
+
+UEFI layouts always create a 512 MiB FAT32 ESP (`/boot/efi`); BIOS layouts use
+an msdos table with `/boot` as the first partition. Free-space non-standard
+installations need an existing ESP on UEFI and room for two new primary
+partitions (GPT, or msdos with at most two existing partitions), and at least
+`required root + 1 GiB` contiguous free space. The installer writes a keyless
+`/etc/crypttab` (`cryptroot UUID=<luks-uuid> none luks`), updates the initramfs
+with `cryptsetup-initramfs`/`lvm2` hooks, installs GRUB to read `/boot`, and
+verifies the mapper, crypttab, LVM LV, fstab entries and initramfs cryptroot
+support before unmounting. Interactive installs use a mode-0600 temporary key
+file in `/run`; unattended installs use `--encryption-key-file FILE` (mode 0600
+recommended; world-writable files are refused and the path—not the passphrase—
+is passed to `cryptsetup`). The passphrase is never stored on the target disk,
+logged or placed in argv. Encrypted-root installation and initramfs unlock are
+QEMU-verified on amd64 UEFI for both `luks` and `luks-lvm`; arm64 uses the same
+packages and signed Secure Boot chain design, but arm64 encrypted-root boot is
+not separately QEMU-verified in Cycle 7.
+
+The image ships `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`,
+`xfsprogs` and `btrfs-progs`. LVM/RAID monitoring services
+(`dm-event`, `lvm2-lvmpolld`, `lvm2-monitor`, `mdmonitor*`) are disabled by
+preset and build hook; tools run on demand.
 
 ### Storage management, diagnostics and recovery
 
@@ -318,48 +365,76 @@ root/boot devices unless stated. Use `sudo` for anything that modifies storage.
 ```sh
 # Overview and validation (read-only)
 astra-ctl storage status                 # devices, swap, LVM/LUKS/RAID, root usage, fstab check
+astra-ctl storage recover [--fstab FILE] # recovery diagnostics and guidance
 astra-ctl storage fstab list [FILE]
 astra-ctl storage fstab check [FILE]
 astra-ctl storage partition list /dev/sdb
+astra-ctl storage partition free /dev/sdb
+astra-ctl storage partition verify /dev/sdb
 astra-ctl storage swap status
 astra-ctl storage lvm status
+astra-ctl storage lvm inspect [VG|VG/LV]
+astra-ctl storage lvm diagnose
 astra-ctl storage luks status
+astra-ctl storage luks diagnose [DEVICE]
 astra-ctl storage raid status
+astra-ctl storage raid diagnose
 
 # fstab (atomic, backed up, validated, verified; rollback on failure)
 sudo astra-ctl storage fstab add 'UUID=<uuid> /mnt/data ext4 defaults,nofail 0 2' --yes
 sudo astra-ctl storage fstab remove /mnt/data --yes
 sudo astra-ctl storage fstab restore latest --yes
-sudo astra-ctl storage fstab restore /var/backups/astra/fstab/fstab.<timestamp>.<suffix> --yes
 
-# Filesystem checks (read-only by default) and guarded offline repair
+# Filesystem checks, repair and mkfs (ext2/3/4, vfat, xfs, btrfs, swap)
 sudo astra-ctl storage fsck /dev/sdb1
 sudo astra-ctl storage fsck /dev/sdb1 --repair --yes     # unmounted only
-
-# Formatting and swap (destructive; refuses system/mounted/active-swap devices)
 sudo astra-ctl storage mkfs /dev/sdb1 --fstype ext4 --label DATA --yes
-sudo astra-ctl storage mkfs /dev/sdb1 --fstype vfat --label DATA --yes
+sudo astra-ctl storage mkfs /dev/sdb1 --fstype xfs --label DATA --yes
 sudo astra-ctl storage mkfs /dev/sdb2 --fstype swap --label SWAP --yes
-sudo astra-ctl storage swap enable /dev/sdb2 --yes
-sudo astra-ctl storage swap disable /dev/sdb2 --yes
-sudo astra-ctl storage swap create-file /swapfile 512 --yes
-sudo astra-ctl storage swap enable /swapfile --yes
 
-# Partitions (unmounted non-system disks only; no resize yet)
+# Swap
+sudo astra-ctl storage swap enable /dev/sdb2 --yes
+sudo astra-ctl storage swap create-file /swapfile 512 --yes
+
+# Partitions (non-system disks; unmounted; resize supports empty or ext2/3/4)
 sudo astra-ctl storage partition create /dev/sdb --size 1024 --role linux --table gpt --yes
-sudo astra-ctl storage partition create /dev/sdb --size 512 --role swap --yes
-sudo astra-ctl storage partition create /dev/sdb --size 256 --role efi --yes
+sudo astra-ctl storage partition set-flag /dev/sdb1 --flag esp --state on --yes
+sudo astra-ctl storage partition set-type /dev/sdb1 --code 0FC63DAF-8483-4772-8E79-3D69D8477DE4 --yes
+sudo astra-ctl storage partition resize /dev/sdb1 --size 512 --yes
 sudo astra-ctl storage partition delete /dev/sdb3 --yes
 
-# LVM activation (operates on existing VGs/LVs; no VG/LV creation)
-sudo astra-ctl storage lvm activate astravg
-sudo astra-ctl storage lvm deactivate astravg/data
+# LVM lifecycle and metadata recovery (loop/partition devices)
+sudo astra-ctl storage lvm create-pv /dev/sdb5 --yes
+sudo astra-ctl storage lvm create-vg datavg /dev/sdb5 --yes
+sudo astra-ctl storage lvm create-lv datavg --name data --size 1024 --yes
+sudo astra-ctl storage lvm extend-lv datavg/data --size 2048 --resize-fs --yes
+sudo astra-ctl storage lvm deactivate datavg/data
+sudo astra-ctl storage lvm reduce-lv datavg/data --size 1536 --yes
+sudo astra-ctl storage lvm backup-metadata --vg datavg
+sudo astra-ctl storage lvm restore-metadata datavg --file /var/backups/astra/lvm/datavg-...vg --yes
+sudo astra-ctl storage lvm activate datavg
+sudo astra-ctl storage lvm remove-lv datavg/data --yes   # LV must be inactive
+sudo astra-ctl storage lvm remove-vg datavg --yes
 
-# LUKS2 with a key file (parameter is the key file path, never its contents)
+# LUKS2 key-file operations (paths only; contents never printed)
 chmod 0600 /root/luks.key
 sudo astra-ctl storage luks format /dev/sdb4 --key-file /root/luks.key --yes
+sudo astra-ctl storage luks dump /dev/sdb4
+sudo astra-ctl storage luks add-key /dev/sdb4 --key-file /root/luks.key --new-key-file /root/luks2.key --yes
+sudo astra-ctl storage luks change-key /dev/sdb4 --key-file /root/luks2.key --new-key-file /root/luks3.key --yes
+sudo astra-ctl storage luks kill-slot /dev/sdb4 --slot 1 --key-file /root/luks.key --yes
+sudo astra-ctl storage luks backup-header /dev/sdb4 --file /root/sdb4.header --yes
+sudo astra-ctl storage luks verify-header /dev/sdb4 --file /root/sdb4.header
+sudo astra-ctl storage luks restore-header /dev/sdb4 --file /root/sdb4.header --yes  # closed container only
 sudo astra-ctl storage luks open /dev/sdb4 cryptdata --key-file /root/luks.key
 sudo astra-ctl storage luks close cryptdata
+
+# RAID (explicit, disposable/new arrays; UUID and members required)
+sudo astra-ctl storage raid members /dev/sdb6
+sudo astra-ctl storage raid create /dev/md0 --level raid1 --raid-devices 2 --members /dev/sdb6,/dev/sdc6 --yes
+sudo astra-ctl storage raid detail /dev/md0
+sudo astra-ctl storage raid stop /dev/md0 --yes
+sudo astra-ctl storage raid assemble /dev/md0 --uuid <uuid> --members /dev/sdb6,/dev/sdc6 [--degraded] --yes
 ```
 
 Details, data-loss rules and limits:
@@ -380,32 +455,43 @@ Details, data-loss rules and limits:
   valid for every filesystem.
 - **Filesystem checks:** the filesystem type is identified before choosing a
   checker: ext2/3/4 → `e2fsck`, vfat/msdos/fat → `fsck.vfat`, xfs →
-  `xfs_repair`, btrfs → `btrfs`. `xfs_repair` and `btrfs-progs` are not
-  installed by default; if the filesystem exists but its utility is missing,
-  the command fails clearly. Read-only checks run on mounted or unmounted
-  filesystems (for ext filesystems, `-n` while mounted and `-f -n` when
-  unmounted). **Repair is refused on mounted filesystems** and requires
-  `--repair --yes`; the native repair tool runs, exit codes/output are
-  reported, and a read-only check verifies the filesystem is clean afterwards.
-  The root filesystem cannot be safely unmounted from the running system: for
-  root repair Astra explains this and gives the offline live-medium command
-  `sudo astra-ctl storage fsck <root-device> --repair --yes`. The GRUB recovery
-  shell mounts root read-write for file edits; use the live medium for a full
-  offline fsck. Only **ext4 and vfat** checks/repair are exercised in CI so far;
-  xfs/btrfs selection is unit-tested but not QEMU-verified.
-- **mkfs:** supports only ext4, vfat and swap labels. It refuses the running
-  system device, mounted devices, active swap and whole disks that already
-  contain partitions. The target identity is rechecked before formatting and
-  the resulting `blkid` type/label is verified.
-- **Partitions:** supports `list`, `create` (size in MiB, role
-  linux/swap/efi, GPT or MS-DOS when blank) and `delete`. It refuses whole
-  disks that host the running root/boot/EFI, disks with mounted partitions or
-  active swap, partition deletion while mounted/active swap, and system-disk
-  modifications; other-OS partitions are reported as warnings, not silently
-  modified. GPT ESP flags and new-partition size are verified; deleted devices
-  must disappear. **Resize is not implemented.** Partition edits are limited to
-  unmounted non-system disks; for system-disk layout changes use the installer
-  or the live medium.
+  `xfs_repair`, btrfs → `btrfs`. All utilities are shipped in the image
+  (`e2fsprogs`, `dosfstools`, `xfsprogs`, `btrfs-progs`). Read-only checks run
+  on unmounted filesystems; ext/vfat also allow mounted diagnostics (`-n`
+  ext, `-n` fat). xfs/btrfs require an unmounted filesystem because their
+  native checkers refuse mounted filesystems. **Repair is refused on mounted
+  filesystems** and requires `--repair --yes`; the native repair tool runs,
+  exit codes/output are reported, and a read-only check verifies the filesystem
+  is clean afterwards. The root filesystem cannot be safely unmounted from the
+  running system: for root repair Astra explains this and gives the offline
+  live-medium command `sudo astra-ctl storage fsck <root-device> --repair --yes`.
+  The GRUB recovery shell mounts root read-write for file edits; use the live
+  medium for a full offline fsck. ext4, vfat, ext2/ext3 clean checks, and
+  xfs/btrfs mkfs + clean read-only/repair checks are QEMU-verified on disposable
+  loop devices; corruption-repair injection is QEMU-tested for ext4 and vfat.
+- **mkfs:** supports ext2, ext3, ext4, vfat, xfs, btrfs and swap labels with
+  per-type label validation. It refuses the running system device, mounted
+  devices, active swap and whole disks that already contain partitions. The
+  target identity is rechecked before formatting and the resulting `blkid`
+  type/label is verified. xfs needs a sufficiently large target (≥300 MiB);
+  btrfs has its own minimum size. `mkfs` writes a fresh filesystem; resizing is
+  separate.
+- **Partitions:** supports `list`, `free`, `verify`, `create` (MiB, role
+  linux/swap/efi, GPT/MS-DOS when blank), `delete`, `resize`, `set-flag`
+  (`esp|boot|raid|lvm` on GPT, `boot` on msdos) and `set-type` (GPT GUID or
+  msdos two-digit code). It refuses whole disks that host the running root/boot/
+  EFI, disks with mounted partitions or active swap, partition deletion while
+  mounted/active swap, system-disk modifications, and devices with dependent
+  device-mapper/LVM/RAID holders. `resize` is offline, refuses mounted/active
+  swap and LVM/LUKS/RAID container partitions, supports empty partitions and
+  ext2/3/4 with mandatory clean check, filesystem minimum (`resize2fs -P`) plus
+  16 MiB safety margin for shrink, filesystem shrink before partition shrink,
+  filesystem grow after partition grow, and reports partial failures with
+  recovery guidance. `verify` checks table readability, kernel partition
+  consistency, ESP-on-GPT, alignment warnings and overlaps. Other filesystem
+  types must be resized with their native tools after boundary changes.
+  Partition edits are limited to unmounted non-system disks; for system-disk
+  layout changes use the installer or the live medium.
 - **Swap:** supports swap partition/block-device enable/disable and swap-file
   creation (`PATH SIZE_MIB`), which pre-checks free space with `df`, refuses
   existing files/symlinks/relative paths, allocates with `fallocate` (falling
@@ -413,46 +499,84 @@ Details, data-loss rules and limits:
   cleans up on failure. Enabling checks for a swap signature and that a block
   device is unmounted; activation/deactivation are verified via `/proc/swaps`.
   Add swap to `/etc/fstab` separately (with `nofail`/`noauto` as appropriate).
-- **LVM:** status uses `pvs`/`vgs`/`lvs` with full-device scanning (the LVM
-  devices file is disabled in Astra commands so attached/imported PVs are
-  discovered). `activate`/`deactivate` work on an existing VG or VG/LV via
-  `vgchange`/`lvchange`, then verify the LV attribute and `/dev/mapper` device
-  presence/absence. Missing targets, invalid names and missing tools fail
-  clearly; incomplete/missing PVs are reported from LVM errors. Creating VGs,
-  LVs, snapshots, resizing and repairing LVM metadata are not implemented; LVM
-  volume activation is QEMU-verified on a preserved fixture, not on physical
-  hardware.
-- **LUKS:** `format` (LUKS2), `open` and `close` use `cryptsetup` with
-  `--key-file FILE`. Only the key file path is passed in arguments or printed;
-  file contents are never placed in argv, logs or reports. A key file readable
-  by group/other produces a warning (expected mode 0600). Mapping names are
-  restricted to lowercase letters/digits/`_`/`-`. `close` refuses mounted or
-  active-swap mappings. LUKS is QEMU-verified on a disposable partition; there
-  is no automatic unlock at boot, no LUKS header backup automation, no
-  keyslot/passphrase rotation UI, and no LUKS root installation support.
-- **RAID:** read-only diagnostics only: `/proc/mdstat`, `mdadm --detail --scan`
-  when `mdadm` is present, and `lsblk` RAID rows. Identifying an array is not
-  the same as managing it: Astra does not assemble, start, stop, create or
-  repair RAID arrays.
-- **Required packages:** `lvm2` and `cryptsetup-bin` are included in the common
-  image. `xfsprogs`, `btrfs-progs` and `mdadm` are optional and can be
-  installed with APT for additional checks/status. No storage daemon is added:
-  `dm-event.service`, `dm-event.socket`, `lvm2-lvmpolld.service`,
-  `lvm2-lvmpolld.socket` and `lvm2-monitor.service` are disabled by preset and
-  build hook.
+- **LVM:** status/inspect/diagnose use `pvs`/`vgs`/`lvs` with full-device
+  scanning (devices file disabled). Operations: `create-pv`/`remove-pv`,
+  `create-vg`/`remove-vg`/`extend-vg`, `create-lv`/`remove-lv`,
+  `activate`/`deactivate`, `extend-lv [--resize-fs]`, `reduce-lv` and
+  `backup-metadata`/`restore-metadata`. Names are validated; VG/LV operations
+  refuse active/mounted LVs or holders where required. `extend-lv --resize-fs`
+  grows ext2/3/4 with `resize2fs` (ext2 must be unmounted; ext3/4 may be
+  mounted), xfs only when mounted via `xfs_growfs`, btrfs only when mounted via
+  `btrfs filesystem resize max`; other payloads are rejected before resizing.
+  `reduce-lv` is offline, activates temporarily if inactive, validates the
+  filesystem is clean with `e2fsck -n`, requires ext2/3/4 or empty, checks
+  `resize2fs -P` minimum + 16 MiB margin, shrinks the filesystem first, then
+  deactivates and reduces the LV, reactivates to verify `e2fsck` and fs/LV
+  sizes, and restores the original inactive state. VG metadata backs up to
+  root-only `/var/backups/astra/lvm` (mode 0600, latest symlink); restore
+  requires an inactive VG, validates the text backup and VG name, takes an
+  automatic safety backup first, and reports the recovery command on failure.
+  `diagnose` reports missing PVs/incomplete VGs with guidance (`vgcfgrestore`,
+  partial activation caveats); it never auto-repairs. Missing targets, invalid
+  names, insufficient free space and missing tools fail clearly. LVM create/
+  remove/extend/reduce/metadata/missing-PV flows are QEMU-verified on disposable
+  loop devices; not on physical hardware.
+- **LUKS:** `format` (LUKS2), `open`, `close`, `dump`, `diagnose`, `add-key`,
+  `change-key`, `kill-slot`, `backup-header`, `verify-header` and
+  `restore-header` use `cryptsetup` with key files only. Only key file paths are
+  passed in arguments or printed; contents are never placed in argv, logs or
+  reports. Key files must be regular, readable and non-empty; world-writable
+  files are refused and group/other-readable files warn (expected mode 0600).
+  `format` warns when overwriting an existing LUKS container; `open` refuses
+  duplicate mappings; `close` refuses mounted, active-swap or holder-bearing
+  mappings. Mapping names are restricted to lowercase letters/digits/`_`/`-`.
+  `add-key` picks a free key slot or verifies an explicit slot; `change-key`
+  finds the slot matching the old key (or verifies an explicit slot) and
+  verifies the new key works and the old key no longer unlocks that slot;
+  `kill-slot` requires a remaining key, verifies it and refuses removing the
+  last active keyslot. Header backups are written atomically with mode 0600,
+  verified by UUID/keyslots, and restore requires the container to be closed
+  (active mappings/mounts/holders refused), matching UUID unless `--force`, and
+  reports keyless restore consequences. `diagnose` inspects locked/unlocked
+  state, crypttab entries/sources, key file paths and permissions without
+  printing secrets. LUKS keyslot/header flows are QEMU-verified on a disposable
+  partition; encrypted-root install/boot is QEMU-verified on amd64 UEFI (see
+  installer layouts above).
+- **RAID:** status/diagnose parse `/proc/mdstat` into per-array state/health
+  and report degraded arrays, failed members and rebuild progress plus recovery
+  guidance. `detail` and `members` inspect existing arrays and member metadata
+  (`mdadm --examine`) read-only. `create` requires an explicit level,
+  exact raid-device count, member list, no system-disk members and unused
+  unmounted members; `assemble` requires an explicit array UUID, verifies every
+  member's metadata UUID matches, refuses members already held by an active
+  array, refuses an active array with the same UUID, and only allows fewer
+  members with `--degraded`; `stop` refuses system/mounted/active-swap arrays
+  and arrays with dependent holders. Arrays are never assembled or modified
+  silently. RAID create/assemble/stop/degraded diagnostics are QEMU-verified on
+  disposable loop devices; no RAID repair is automated and physical RAID
+  hardware is unverified.
+- **Required packages:** `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`,
+  `mdadm`, `xfsprogs` and `btrfs-progs` are included in the common image. No
+  storage daemon is added: `dm-event.service`, `dm-event.socket`,
+  `lvm2-lvmpolld.service`, `lvm2-lvmpolld.socket`, `lvm2-monitor.service`,
+  `mdmonitor.service`, `mdmonitor-oneshot.service` and
+  `mdmonitor-oneshot.timer` are disabled by preset and build hook.
 - **Architecture and verification notes:** all commands are architecture
   independent and packaged for both amd64 and arm64. The storage safety QEMU
-  suite (`storage.sh`, disposable `/dev/vdb` + loop devices) runs on amd64 UEFI
-  in CI; arm64 QEMU runs the same installed image and tooling, but destructive
-  storage fixtures and the GRUB recovery-entry boot-selection test are
-  amd64-QEMU-verified. Physical hardware (real NVMe/USB/LVM/LUKS/RAID devices)
-  remains unverified.
-- **Data-loss warning:** `mkfs`, `partition delete`, `swap create-file`
-  overwriting nothing (existing files refused), LUKS `format`, `fsck --repair`
-  and partition changes can destroy data. Always identify the device with
-  `lsblk`/`partition list` and keep backups before destructive operations.
-  `--yes` is mandatory for unattended use; without a terminal and without
-  `--yes` commands print the preview and exit with “confirmation required”.
+  suite (`storage.sh`, disposable `/dev/vdb` + loop devices) and the
+  encrypted-root QEMU suite (`encrypted-root.sh`, `luks` + `luks-lvm`) run on
+  amd64 UEFI in CI. arm64 builds include the same packages/tools and runs the
+  installed image, but destructive storage fixtures, encrypted-root boot and
+  the GRUB recovery-entry boot-selection test are amd64-QEMU-verified. Physical
+  hardware (real NVMe/SATA/USB/LVM/LUKS/RAID devices) remains unverified.
+- **Data-loss warning:** `mkfs`, `partition delete`/`resize`/`set-type`,
+  `swap create-file` overwriting nothing (existing files refused), LUKS
+  `format`/`kill-slot`/`restore-header`, LVM remove/reduce/restore-metadata,
+  RAID create/members overwrites, `fsck --repair` and partition changes can
+  destroy data. Always identify the device with `lsblk`/`partition list` and
+  keep backups before destructive operations. `--yes` is mandatory for
+  unattended use; without a terminal and without `--yes` commands print the
+  preview and exit with “confirmation required”.
 
 ### Account database backup and restore
 
@@ -565,11 +689,19 @@ performed: boot the installer in the firmware mode you intend to use.
   the installed system, including on failed attempts when the target is still
   mounted). `SIGINT`/`SIGTERM` and errors trigger clean recursive unmounts and
   print recovery guidance; the live system is never modified.
-- After configuration the installer verifies the root UUID, fstab, administrator
-  account and locked root password, `sudo`, `astra-tui` and `astra-firstboot`
-  group membership, kernel/initramfs images, GRUB menu references to the root
-  UUID and a kernel, GRUB/EFI files and fallback loader, `sudoers`, first-boot
-  marker and Astra userland before reporting success.
+- After configuration the installer verifies the root UUID, fstab, separate
+  `/boot` UUID/entry (when used), administrator account and locked root
+  password, `sudo`, `astra-tui` and `astra-firstboot` group membership,
+  kernel/initramfs images, GRUB menu references to the root UUID and a kernel,
+  GRUB/EFI files and fallback loader, `sudoers`, first-boot marker and Astra
+  userland. For LUKS/LVM layouts it also verifies the LUKS container format and
+  UUID, active mapping, keyless crypttab entry, LVM LV, initramfs cryptroot
+  support (via `lsinitramfs` when available) and the signed early GRUB config's
+  boot/root filesystem UUID. Encrypted cleanup on failure unmounts recursively,
+  deactivates the created VG and closes the LUKS mapping; the passphrase is not
+  persisted. Encrypted-root installation and boot (initramfs unlock + login +
+  mapper/crypttab/health checks) are QEMU-verified on amd64 UEFI for both
+  `luks` and `luks-lvm`; arm64 encrypted-root boot is not separately verified.
 - Installed systems get a fresh machine-id, a normal login prompt on `tty1`
   (no live autologin), locked root password login, a standard sudo setup, and
   the narrow `astra-tui` group rules.
@@ -579,12 +711,25 @@ performed: boot the installer in the firmware mode you intend to use.
 ```sh
 sudo astra-installer --unattended --yes --mode wipe --disk /dev/vda \
   --hostname astra --fullname "Astra User" --username astra --password-file /root/astra.pw
+
+# LUKS2 encrypted root (or --storage-layout luks-lvm for LUKS + LVM)
+printf '%s\n' 'my-luks-passphrase' > /root/luks.key
+chmod 0600 /root/luks.key
+sudo astra-installer --unattended --yes --mode wipe --disk /dev/vda \
+  --storage-layout luks-lvm --encryption-key-file /root/luks.key \
+  --hostname astra --fullname "Astra User" --username astra --password-file /root/astra.pw
 ```
 
 `--password-file FILE` reads the first line of a mode-0600 file and keeps the
 password out of process arguments; `--password 'secret'` remains supported for
-compatibility. Use `--mode free` to install into free space. Unattended mode
-never reboots.
+compatibility. `--storage-layout standard|lvm|luks|luks-lvm` defaults to
+`standard`; `--encryption-key-file FILE` is required for `luks`/`luks-lvm`
+unattended installs and its path (not contents) is passed to `cryptsetup`.
+Use `--mode free` to install into free space (existing partitions are
+preserved; non-standard layouts need room for `/boot` plus the container as
+described above). Unattended mode never reboots. The passphrase is requested by
+the initramfs at every boot; losing it makes the encrypted root inaccessible
+(header backups can be made later with `astra-ctl storage luks backup-header`).
 
 ## 4. Live persistence
 
@@ -767,25 +912,37 @@ testing checklists and result template are in
   path using the live medium or the GRUB recovery shell. The
   installer locks root login; the GRUB recovery shell is the no-password
   physical-console path.
-- **Filesystem or fstab problem**: `astra-ctl storage` lists block devices and
-  reports invalid fstab lines, unavailable UUIDs/devices, missing mountpoint
-  directories and read-only root mounts. `astra-ctl storage fsck DEVICE` runs
-  read-only diagnostics; repair requires an unmounted filesystem and
-  `--repair --yes`, and root repair is refused from the running system with
-  the live-medium command printed (`sudo astra-ctl storage fsck <root-device>
-  --repair --yes`). fstab changes can be rolled back with
-  `sudo astra-ctl storage fstab restore latest --yes`; backups are kept in
-  `/var/backups/astra/fstab`. Review `/etc/fstab` before rebooting; the
-  installed recovery shell can edit it without starting systemd (its root
-  filesystem is mounted rw; run `sync` before rebooting or `exec /sbin/init`).
+- **Filesystem, fstab, LVM/LUKS/RAID or boot-storage problem**: first run
+  read-only `sudo astra-ctl storage recover` for consolidated diagnostics and
+  guidance (fstab devices, root filesystem state/size mismatch, boot artifacts,
+  LVM missing PVs/incomplete VGs, LUKS locked containers/key files/crypttab
+  entries, degraded RAID arrays, interrupted fstab temp files). `astra-ctl
+  storage` lists block devices and fstab issues; `astra-ctl storage fsck DEVICE`
+  runs read-only diagnostics (xfs/btrfs require unmounted filesystems), repair
+  requires an unmounted filesystem and `--repair --yes`, and root repair is
+  refused from the running system with the live-medium command printed.
+  fstab changes can be rolled back with `sudo astra-ctl storage fstab restore
+  latest --yes`; backups are kept in `/var/backups/astra/fstab`. Review
+  `/etc/fstab` before rebooting; the installed recovery shell can edit it
+  without starting systemd (its root filesystem is mounted rw; run `sync`
+  before rebooting or `exec /sbin/init`). On encrypted-root installs the
+  initramfs asks for the LUKS2 passphrase before the recovery shell starts.
+  A missing LVM PV or damaged metadata should be handled only after reading
+  `astra-ctl storage lvm diagnose`; metadata backups live in
+  `/var/backups/astra/lvm` and restore requires an inactive VG. LUKS header
+  backups/restore are handled with `luks backup-header`/`verify-header`/
+  `restore-header` (restore only while closed; UUID mismatch requires
+  `--force`). RAID arrays are never assembled silently: inspect with
+  `raid status|diagnose|members` and assemble explicitly with the expected
+  UUID and member list.
 - **Swap does not activate, LUKS mapping missing or LVM volume inactive**:
   check `astra-ctl storage swap status`, `sudo astra-ctl storage swap enable
   PATH --yes` (requires a swap signature), `astra-ctl storage lvm status`,
   `sudo astra-ctl storage lvm activate VG|VG/LV`, and `astra-ctl storage luks
-  status`; LUKS mappings are opened explicitly with `sudo astra-ctl storage
-  luks open DEVICE NAME --key-file FILE` (passphrases are never stored in fstab
-  or argv). Inspect `/etc/fstab` swap/LUKS entries with
-  `astra-ctl storage fstab check`.
+  status`/`diagnose`; LUKS mappings are opened explicitly with `sudo astra-ctl
+  storage luks open DEVICE NAME --key-file FILE` (passphrases are never stored
+  in fstab or argv; key files should be mode 0600). Inspect `/etc/fstab`
+  swap/LUKS entries with `astra-ctl storage fstab check`.
 - **Wi-Fi controls report a polkit or privilege error**: start `astra-tui`
   via `sudo astra-tui` or ensure the user is in the `astra-tui` group. If the
   TUI Wi-Fi connection prompt fails, run `nmcli --ask device wifi connect

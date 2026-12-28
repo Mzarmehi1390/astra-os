@@ -11,7 +11,7 @@ Device or interface presence in a report is **not** proof of hardware support.
 | Platform / firmware | Status | Evidence |
 |---|---|---|
 | amd64, BIOS (SeaBIOS) | QEMU-verified | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, NetworkManager checks, BIOS bootloader recovery scenarios, standardized benchmarks |
-| amd64, UEFI (OVMF, Secure Boot off) | QEMU-verified | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, real Debian OS dual-boot, Windows-like/BitLocker-style fixture preservation, LVM PV/VG/LV detection/preservation + `astra-ctl storage lvm` activation/deactivation, disposable-disk storage safety/recovery fixtures (fstab/fsck/mkfs/swap/partitions/LUKS/account DB), GRUB recovery-entry boot selection via `grub-reboot`, UEFI bootloader recovery scenarios, network checks, benchmark |
+| amd64, UEFI (OVMF, Secure Boot off) | QEMU-verified | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, real Debian OS dual-boot, Windows-like/BitLocker-style fixture preservation, LVM PV/VG/LV detection/preservation + `astra-ctl storage lvm` activation/deactivation on fixture, disposable-disk storage safety/recovery fixtures (fstab/fsck/mkfs for ext2/3/4/vfat/xfs/btrfs/swap, partitions including resize/flags/type, LVM lifecycle/metadata/missing-PV, LUKS keyslots/header, RAID create/assemble/stop/degraded, recovery diagnostics, account DB), encrypted-root install+boot with initramfs unlock (`luks` and `luks-lvm`), GRUB recovery-entry boot selection via `grub-reboot`, UEFI bootloader recovery scenarios, network checks, benchmark |
 | amd64, UEFI Secure Boot (OVMF secboot + Microsoft-keyed NVRAM) | QEMU-verified | **Live ISO** boots under Secure Boot enforcement (`SecureBoot=1`) and passes selftest; installed signed shim/GRUB/kernel chain boots with `SecureBoot=1`, full installed validation, signed kernel package reinstall/GRUB update and subsequent boot; portable USB fallback boot under Secure Boot; corrupted-fallback negative test. **Physical firmware unverified** |
 | arm64, UEFI (`qemu-system-aarch64 -machine virt -cpu cortex-a57`, AAVMF) | QEMU-verified | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, portable USB install/boot, benchmark (QEMU tests use `-nic none`; network not exercised) |
 | arm64, UEFI Secure Boot (AAVMF Microsoft-keyed NVRAM) | QEMU-verified | Live ISO and installed system boot under Secure Boot enforcement (`SecureBoot=1`) with Debian's signed arm64 shim/GRUB and signed kernel, full installed validation, signed kernel package reinstall/update, portable USB fallback boot and corrupted-fallback negative test. **Physical board firmware unverified** |
@@ -87,19 +87,24 @@ image:
   preservation only. Real Windows boot, real NTFS/BCD and real BitLocker
   volumes were not tested; keep recovery keys backed up before
   firmware/boot changes. See [USER-GUIDE.md](USER-GUIDE.md).
-- **LVM/LUKS/RAID**: the installer detects LVM physical volumes, LUKS and
-  Linux RAID member partitions and preserves them in free-space installs; it
-  does not create, activate, mount or decrypt them during installation. The
-  installed image includes `lvm2` and `cryptsetup-bin`, so `astra-ctl storage
-  lvm status|activate|deactivate` and `astra-ctl storage luks
-  status|format|open|close` work on existing/attached volumes after boot (LVM
-  monitoring services disabled; RAID diagnostics only, `mdadm` not shipped).
-  QEMU verifies LVM fixture activation/deactivation and LUKS on a disposable
-  partition; real NVMe/SATA/USB controllers, LUKS on installation root, RAID
-  arrays and physical storage remain unverified. The installer's LVM fixture
-  preservation and the GRUB recovery-entry boot-selection test are
-  amd64-QEMU-verified; arm64 packages the same storage tools but does not run
-  destructive storage fixtures.
+- **LVM/LUKS/RAID and encrypted root**: the installer supports `standard`,
+  `lvm`, `luks` and `luks-lvm` layouts (the latter two require a passphrase at
+  boot via the initramfs; separate unencrypted `/boot` and ESP are used). It
+  also detects existing LVM physical volumes, LUKS and Linux RAID member
+  partitions and preserves them in free-space installs. The image includes
+  `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`, `xfsprogs` and
+  `btrfs-progs`, with LVM/RAID monitoring services disabled. `astra-ctl storage`
+  provides partition resize/flags/type, LVM PV/VG/LV lifecycle and metadata
+  backup/restore/missing-PV diagnostics, LUKS keyslot/passphrase/header backup/
+  verify/restore/diagnostics, explicit RAID create/assemble/stop/diagnostics,
+  filesystem checks/repair for ext2/3/4, vfat, xfs and btrfs, and read-only
+  recovery diagnostics. QEMU verifies all of these on disposable disks and
+  verifies `luks`/`luks-lvm` installed boot with initramfs unlock on amd64 UEFI.
+  Real NVMe/SATA/USB controllers, physical RAID arrays, physical LUKS/TPM
+  unlock, arm64 encrypted-root boot and physical storage remain unverified.
+  The installer's LVM fixture preservation test and all destructive storage
+  fixtures are amd64-QEMU-verified; arm64 packages the same storage tools but
+  does not run destructive storage fixtures.
 - **Physical hardware validation**: use [HARDWARE-TESTING.md](HARDWARE-TESTING.md)
   and `astra-ctl hwinfo` / `astra-ctl hwinfo --machine`; no physical results
   exist yet.
@@ -137,10 +142,12 @@ image:
   target disk with mounted partitions and aborts if the layout changed after
   planning.
 - Disk health reporting requires optional tools not shipped in the image.
-- Storage safety/recovery commands are QEMU-verified on disposable images only;
-  partition resize, LVM/RAID creation, LUKS auto-unlock/header backup and
-  xfs/btrfs fsck utilities (optional packages) are not implemented or not
-  shipped by default. Native repair/format operations remain data-loss risks.
+- Storage safety/recovery commands and encrypted-root installation are
+  QEMU-verified on disposable images (amd64 UEFI) only; physical NVMe/SATA/USB
+  controllers, physical RAID arrays, TPM/remote LUKS unlock, arm64 encrypted
+  root, and arm64 destructive storage fixtures remain unverified. Separate
+  `/boot` and LUKS/LVM roots are not handled by `astra-boot-repair` yet; native
+  repair/format/resize operations remain data-loss risks.
 
 ## Test entry points
 
@@ -150,7 +157,9 @@ image:
 - Existing-OS dual-boot: `tests/qemu/dualboot.sh amd64 <disk.img>`
 - Windows-like fixture: `tests/qemu/windows-dualboot.sh amd64 <disk.img>`
 - LVM fixture: `tests/qemu/lvm.sh amd64 <disk.img>`
-- Storage safety/recovery: `tests/qemu/storage.sh amd64`
+- Storage safety/recovery and LVM/LUKS/RAID/filesystem fixtures:
+  `tests/qemu/storage.sh amd64`
+- Encrypted-root install+boot (luks, luks-lvm): `tests/qemu/encrypted-root.sh amd64`
 - GRUB recovery entry boot selection: `tests/qemu/grub-recovery.sh amd64`
 - Secure Boot: `tests/qemu/secureboot.sh <amd64|arm64>`
 - UEFI recovery: `tests/qemu/recovery.sh amd64`

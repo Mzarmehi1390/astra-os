@@ -119,3 +119,34 @@ architectures, and the build fails if live-build does not report
 - Disabling Secure Boot or enrolling custom keys changes the trust model; the
   signed chain proves boot integrity to firmware, not that the running kernel
   or userland has no vulnerabilities.
+
+## Encrypted and separate-/boot layouts (Cycle 7)
+
+LUKS/LVM installer layouts keep `/boot` as a separate unencrypted ext4
+partition so GRUB can load kernels and initramfs images before the root
+filesystem is unlocked. The signed Debian shim/GRUB chain is unchanged; the
+only difference is the early config written to `/EFI/debian/grub.cfg` (and
+`/EFI/astra/grub.cfg`): it searches for the separate `/boot` filesystem UUID
+and sets `prefix=($root)/grub`, then `configfile ($root)/grub/grub.cfg`. The
+generated GRUB menu passes the encrypted/LVM root filesystem UUID on the kernel
+command line and loads the initramfs that unlocks LUKS2 (and activates LVM for
+`luks-lvm`) via a keyless `/etc/crypttab`.
+
+Compatibility evaluation:
+
+- **amd64 Secure Boot**: design-compatible (same signed shim/GRUB, ext2/ext4
+  boot filesystem support and early-config mechanism already verified under
+  enforcement on the standard layout). Encrypted-root install+boot (`luks` and
+  `luks-lvm`) is QEMU-verified on amd64 UEFI with Secure Boot off; Secure Boot
+  enforcement combined with encrypted root was not separately run in Cycle 7.
+- **arm64 Secure Boot**: the same package set and early-config design are
+  present, and arm64 Secure Boot standard-layout validation still passes;
+  arm64 encrypted-root boot (with or without Secure Boot enforcement) is not
+  separately QEMU-verified. Physical firmware is unverified on both
+  architectures.
+
+The initramfs and `/boot` files are not covered by disk encryption; only the
+root filesystem is encrypted. GRUB's `41_astra_recovery` entry also handles
+separate `/boot` (searching the boot filesystem UUID while passing the root
+UUID to the kernel) and, on encrypted layouts, the initramfs still asks for the
+LUKS2 passphrase before the recovery shell starts.

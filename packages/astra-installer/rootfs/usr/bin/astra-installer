@@ -1074,7 +1074,7 @@ partition_and_format() {
         wipefs -a "$1" >/dev/null 2>&1 || true
         cryptsetup luksFormat --batch-mode --type luks2 --key-file "$2" "$1"
       ' _ "$DATA_PART" "$ENCRYPTION_KEY_FILE"
-      LUKS_UUID="$(blkid -s UUID -o value "$DATA_PART")"
+      LUKS_UUID="$(cryptsetup luksUUID "$DATA_PART" 2>/dev/null | tr -d '[:space:]')"
       [ -n "$LUKS_UUID" ] || die "cannot read LUKS UUID of $DATA_PART"
       run_step "Opening LUKS container on $DATA_PART as $LUKS_MAPPING" \
         cryptsetup open --type luks --key-file "$ENCRYPTION_KEY_FILE" "$DATA_PART" "$LUKS_MAPPING"
@@ -1261,7 +1261,7 @@ EOF
     if ! chroot "$MNT" dpkg-query -W -f='${Status}\n' cryptsetup-initramfs 2>/dev/null | grep -q 'install ok installed'; then
       die "cryptsetup-initramfs is not installed in the target system; an encrypted root cannot unlock at boot"
     fi
-    if ! chroot "$MNT" dpkg -L cryptsetup-initramfs 2>/dev/null | grep -q 'initramfs-tools/hooks/cryptroot'; then
+    if ! chroot "$MNT" dpkg -L cryptsetup-initramfs 2>/dev/null | grep -q 'hooks/cryptroot'; then
       die "cryptsetup-initramfs initramfs hook is missing in the target system"
     fi
   fi

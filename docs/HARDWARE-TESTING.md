@@ -46,9 +46,13 @@ input. Record driver binding, firmware messages and an actual functional test.
   the live session unless you intend to. Only a Windows-like fixture
   (placeholder EFI files, MSR, simulated Windows partition, BitLocker-style raw
   bytes) was tested in QEMU; real Windows/BitLocker was not booted.
-- Existing LVM/LUKS/RAID partitions are detected and preserved in free-space
-  installs, not activated, decrypted or managed. Do not test by activating
-  encrypted volumes unless you have a backup and understand the risk.
+- Existing LVM/LUKS/RAID partitions are preserved in free-space installs; the
+  installer does not activate existing volumes. Non-standard installer layouts
+  (`lvm`, `luks`, `luks-lvm`) create new containers only on the selected disk's
+  wipe/free target and require a LUKS2 passphrase for encrypted layouts. Use a
+  disposable disk and record the recovery key/passphrase before testing
+  encryption; the passphrase is not stored on the target. Do not test on
+  volumes with valuable data unless backed up.
 - Secure Boot: both ISO architectures are built with Debian's Microsoft-signed
   shim and Debian-signed GRUB (QEMU-verified under enforcement; physical
   firmware is unverified). Firmware with custom/outdated Secure Boot key
@@ -184,15 +188,36 @@ input. Record driver binding, firmware messages and an actual functional test.
       boot from a USB target works on the machine's firmware.
 - [ ] If existing LVM/LUKS/RAID partitions exist: confirm installer free-space
       summary/log reports them and does not modify them; verify partition table
-      entries and raw data after install. On a disposable disk, exercise
-      `sudo astra-ctl storage lvm status|activate|deactivate` and
-      `sudo astra-ctl storage luks status|format|open|close` (key file mode
-      0600; test data is disposable), and `astra-ctl storage raid status` for
-      diagnostics only. Do not perform destructive format/partition tests on
-      disks with valuable data; record physical NVMe/SATA/USB behavior.
-- [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI; run
-      `astra-ctl storage fstab check` and, on a disposable/unmounted partition,
-      read-only `sudo astra-ctl storage fsck DEVICE` before considering
+      entries and raw data after install. On disposable disks/loop devices,
+      exercise:
+      - partitions: `partition list|free|verify|create|delete|resize|set-flag|
+        set-type` (resize is offline ext2/3/4 or empty; guards protect system
+        disk/mounted/active swap/holders);
+      - LVM: `lvm status|inspect|diagnose|create-pv|create-vg|create-lv|
+        extend-vg|extend-lv --resize-fs|deactivate|reduce-lv|remove-lv|
+        remove-vg|remove-pv|backup-metadata|restore-metadata|activate`;
+      - LUKS2: key file mode 0600, `luks format|open|close|dump|diagnose|
+        add-key|change-key|kill-slot|backup-header|verify-header|restore-header`
+        (restore only while closed; key contents never in argv/logs);
+      - RAID: `raid status|diagnose|detail|members|create|assemble|stop` with
+        explicit UUID/member lists (never auto-assembles unknown arrays);
+      - filesystems: ext2/3/4, vfat, swap, xfs, btrfs `mkfs`/`fsck` (xfs/btrfs
+        must be unmounted for checks/repair);
+      - recovery: read-only `astra-ctl storage recover` on clean and simulated
+        missing-device conditions. Record physical NVMe/SATA/USB behavior.
+- [ ] On a disposable disk, install `lvm`, `luks` and `luks-lvm` layouts via
+      interactive and unattended (`--storage-layout ... --encryption-key-file
+      FILE`) paths; confirm separate `/boot`, ESP, keyless `/etc/crypttab`, that
+      boot asks for the LUKS2 passphrase (for encrypted layouts), root mounts
+      on the expected mapper, `astra-ctl health`/`boot-status`/`storage luks
+      diagnose` pass, and that no key file was copied to the target. Record
+      firmware-specific GRUB/unlock behavior; arm64 encrypted boot and Secure
+      Boot-enforced encrypted layouts are currently QEMU-unverified.
+- [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI (and a
+      separate `/boot` entry for non-standard layouts); run
+      `astra-ctl storage fstab check`, read-only `sudo astra-ctl storage recover`
+      and, on a disposable/unmounted partition, read-only
+      `sudo astra-ctl storage fsck DEVICE` before considering
       `--repair --yes`. Check `sudo astra-ctl user backup` and
       `sudo astra-ctl user backups` create a root-only validated account backup.
 - [ ] Boot the GRUB recovery shell entry (`init=/bin/bash`) once and confirm

@@ -87,12 +87,13 @@ orig_fstab_hash="$(sha256sum /etc/fstab | awk '{ print $1 }')"
 orig_fstab_meta="$(stat -c '%u:%g %a' /etc/fstab)"
 say "preconditions OK: root=$root_dev disk=$root_disk spare=/dev/vdb"
 
-# LVM/LUKS packages must not leave permanently running monitoring services.
-for unit in dm-event.service lvm2-monitor.service lvm2-lvmpolld.service; do
+# LVM/LUKS/RAID packages must not leave permanently running monitoring services.
+for unit in dm-event.service lvm2-monitor.service lvm2-lvmpolld.service mdmonitor.service mdmonitor-oneshot.service mdmonitor-oneshot.timer; do
   [ "$(systemctl is-active "$unit" 2>/dev/null || true)" != "active" ] || fail "$unit is active at boot"
   [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" != "enabled" ] || fail "$unit is enabled at boot"
 done
-dpkg-query -W -f='ASTRA-STORAGE-PKG: ${Package} installed_kb=${Installed-Size}\n' lvm2 cryptsetup-bin 2>/dev/null || true
+dpkg-query -W -f='ASTRA-STORAGE-PKG: ${Package} installed_kb=${Installed-Size}\n' \
+  lvm2 cryptsetup-bin cryptsetup-initramfs mdadm xfsprogs btrfs-progs 2>/dev/null || true
 say "storage services disabled and inactive; package footprint recorded"
 
 # Storage overview, fstab validation and privilege boundary.
@@ -151,11 +152,6 @@ say "invalid fstab fixture checks OK"
 # Partition table inspection and guarded partition create/delete on /dev/vdb.
 run_out /tmp/astra-part-list.txt astra-ctl storage partition list /dev/vdb
 check_out /tmp/astra-part-list.txt 'Partition table inspection: /dev/vdb'
-run_out /tmp/astra-part-free.txt astra-ctl storage partition free /dev/vdb
-check_out /tmp/astra-part-free.txt 'ASTRA-PARTITION-FREE: PASS disk=/dev/vdb'
-check_out /tmp/astra-part-free.txt 'FREE start='
-run_out /tmp/astra-part-verify0.txt astra-ctl storage partition verify /dev/vdb
-check_out /tmp/astra-part-verify0.txt 'ASTRA-PARTITION-VERIFY: PASS disk=/dev/vdb'
 expect_fail_rc_grep 1 'has no partition table' astra-ctl storage partition create /dev/vdb --size 100 --role linux --yes
 expect_fail_rc_grep 1 'refusing partition table changes on the running system disk' astra-ctl storage partition create "$root_disk" --size 10 --role linux --yes
 expect_fail_rc_grep 2 'required' astra-ctl storage partition create /dev/vdb --size 100 --yes
@@ -163,6 +159,11 @@ expect_fail_rc_grep 2 'role must be' astra-ctl storage partition create /dev/vdb
 run_out /tmp/astra-part1.txt astra-ctl storage partition create /dev/vdb --size 300 --role linux --table gpt --yes
 check_out /tmp/astra-part1.txt 'ASTRA-PARTITION: PASS action=create disk=/dev/vdb partition=/dev/vdb1 table=gpt role=linux size_mib=300'
 [ -b /dev/vdb1 ] || fail "vdb1 was not created"
+run_out /tmp/astra-part-free.txt astra-ctl storage partition free /dev/vdb
+check_out /tmp/astra-part-free.txt 'ASTRA-PARTITION-FREE: PASS disk=/dev/vdb'
+check_out /tmp/astra-part-free.txt 'FREE start='
+run_out /tmp/astra-part-verify0.txt astra-ctl storage partition verify /dev/vdb
+check_out /tmp/astra-part-verify0.txt 'ASTRA-PARTITION-VERIFY: PASS disk=/dev/vdb'
 run_out /tmp/astra-part2.txt astra-ctl storage partition create /dev/vdb --size 128 --role swap --yes
 check_out /tmp/astra-part2.txt 'ASTRA-PARTITION: PASS action=create disk=/dev/vdb partition=/dev/vdb2 table=gpt role=swap size_mib=128'
 [ -b /dev/vdb2 ] || fail "vdb2 was not created"

@@ -657,7 +657,7 @@ def main():
             unlock_attempts = 0
             while True:
                 child.expect(
-                    [r"[Pp]lease unlock disk [^:]+:", r"Enter passphrase for [^:]+:", rf"{hostname} login:"],
+                    [r"[Pp]lease unlock disk [^:]+:", r"[Pp]lease enter passphrase[^:]*:", r"[Ee]nter passphrase for [^:]+:", rf"{hostname} login:"],
                     timeout=boot_timeout,
                 )
                 if "login:" in child.match.group(0):

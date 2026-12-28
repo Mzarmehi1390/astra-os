@@ -490,7 +490,7 @@ core_partition_type_valid() {
 }
 
 # Summarize Linux software RAID arrays from /proc/mdstat text on stdin.
-# Output: "<mdN> state=<state> level=<level> members=<active>/<total> status=<chars> health=<ok|degraded|inactive>"
+# Output: "<mdN> state=<state> level=<level> members=<configured>/<active> status=<chars> health=<ok|degraded|inactive>"
 core_mdstat_summary() {
   awk '
     function reset() {
@@ -503,7 +503,7 @@ core_mdstat_summary() {
       else if (failed || (total != "" && active != "" && active + 0 < total + 0)) health = "degraded"
       else if (status ~ /_/) health = "degraded"
       m = "unknown"
-      if (total != "" && active != "") m = active "/" total
+      if (total != "" && active != "") m = total "/" active
       s = status
       if (s == "") s = "unknown"
       printf "%s state=%s level=%s members=%s status=%s health=%s\n", name, (state == "" ? "unknown" : state), (level == "" ? "unknown" : level), m, s, health

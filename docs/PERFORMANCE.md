@@ -8,6 +8,37 @@ Nothing is estimated or hard-coded in the product; `astra-bench` reads
 `/proc`, `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui`
 binary.
 
+## Cycle 7 changes
+
+Cycle 7 adds **no background daemon, timer or polling service**; the RAID
+monitor oneshot timer is disabled in addition to the already disabled LVM/dm
+units. The changes are:
+
+- Package list: `cryptsetup-initramfs` (needed for initramfs LUKS2 unlock),
+  `mdadm` (real RAID management), and `xfsprogs`/`btrfs-progs` (filesystem
+  coverage) are added to the common image. Their monitoring units
+  (`mdmonitor.service`, `mdmonitor-oneshot.service`,
+  `mdmonitor-oneshot.timer`) are disabled by preset and chroot hook and asserted
+  inactive in the storage QEMU test. Tools run only on demand; package count,
+  installed size and ISO size increase accordingly (measure the built image
+  with `dpkg-query`/`astra-bench`; no resident memory cost is expected beyond
+  package metadata and disabled unit files).
+- `storage-lib.sh`/`core-lib.sh` add pure shell helpers and operational
+  commands (partitions, LVM, LUKS, RAID, recovery) sourced only by `astra-ctl`;
+  there is no resident process or boot-time work. LUKS/LVM/RAID commands are
+  invoked explicitly and are not scheduled.
+- `astra-tui` gains read-only LVM/LUKS/RAID status and storage-recovery job
+  specs inside the existing binary; no new Rust crates or services were added.
+- Installer layouts only affect installation time (LUKS2 formatting, LVM
+  creation, initramfs regeneration); installed encrypted-root systems add an
+  initramfs unlock prompt at boot (user interaction before root mounts), not a
+  daemon. The installed runtime service set is unchanged.
+- QEMU validation remains disposable-disk only: `storage-guest.sh` adds loop
+  devices for LVM/LUKS/RAID/filesystem tests, and `encrypted-root.sh` adds a
+  9 GiB disposable disk per layout for install+boot verification; these run in
+  CI only and do not change the shipped image. Physical-hardware measurements
+  remain pending.
+
 ## Cycle 6 changes
 
 Cycle 6 adds **no background daemon, timer or storage monitoring service**.

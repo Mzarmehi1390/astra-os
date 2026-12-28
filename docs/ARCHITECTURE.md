@@ -209,42 +209,54 @@ filesystems, partitioning, bootloading or copying itself:
   `validate_disk_before_write` re-checks the target device, size, live/mount
   state and (free mode) unchanged free region/ESP, and logs
   `Pre-write validation OK`; changed/ambiguous layouts fail safely.
-- Wipe: `wipefs`, `parted mklabel/mkpart/set`, `mkfs.vfat`, `mkfs.ext4`.
+- Wipe: `wipefs`, `parted mklabel/mkpart/set`, `mkfs.vfat`, `mkfs.ext4`;
+  non-standard layouts create an additional 1 GiB ext4 `/boot` and a
+  root/container partition (LVM PV, LUKS2, or LUKS2 -> LVM PV).
 - Free-space install: parse `parted` machine output for the largest free
-  region, add one partition, reuse an existing GPT ESP on UEFI, preserve all
-  existing ESP files and any existing fallback loader unchanged, and run
-  `os-prober` to show detected operating systems before confirmation.
+  region, add one partition (standard) or `/boot` + root/container partitions
+  (non-standard), reuse an existing GPT ESP on UEFI, preserve all existing ESP
+  files and any existing fallback loader unchanged, and run `os-prober` to show
+  detected operating systems before confirmation.
+- Storage layouts: `standard`, `lvm`, `luks`, `luks-lvm`; prerequisite checks
+  validate tools (`lvm2`, `cryptsetup`), key file permissions/emptiness and
+  free-space/partition-slot requirements. LUKS2 formatting/opening and
+  VG/LV creation use `cryptsetup` and `pvcreate`/`vgcreate`/`lvcreate` with
+  `--config 'devices { use_devicesfile = 0 }'`; no passphrase is placed in
+  argv/logs and interactive passphrases live only in a mode-0600 `/run` temp
+  file removed by the cleanup trap.
 - Copy: `rsync -aHAXx` of the running overlay root with explicit excludes for
   runtime directories, live mounts, the ephemeral live user home, machine-id
   and the target ESP. In free-space mode the mounted existing ESP is left
   untouched (no cleanup of its existing bootloader/OS files); wipe mode
   formats the ESP and clears any live leftovers.
 - Target configuration: live user/sudo/autologin cleanup, hostname/hosts,
-  fresh machine-id, fstab UUID entries, `adduser` + `chpasswd` + `usermod`
-  (unattended passwords may come from `--password-file`), locked root password
-  (`passwd -l root`), bind-mounted `/dev /proc /run` and
-  recursively bound `/sys` (so efivarfs is visible and `grub-install` can add
-  an NVRAM boot entry), `update-initramfs`, `grub-install`, `update-grub`
-  (with `os-prober`, which also emits the packaged GRUB
-  `41_astra_recovery` single-user recovery entry), a UEFI fallback loader at
-  `/EFI/BOOT/BOOTX64.EFI` (amd64) or `BOOTAA64.EFI` (arm64) for whole-disk
-  installs or when no existing fallback exists, and the
+  fresh machine-id, fstab UUID entries (root, optional separate `/boot`, ESP),
+  keyless `/etc/crypttab` for encrypted layouts, `adduser` + `chpasswd` +
+  `usermod` (unattended passwords may come from `--password-file`), locked root
+  password (`passwd -l root`), bind-mounted `/dev /proc /run` and recursively
+  bound `/sys` (so efivarfs is visible and `grub-install` can add an NVRAM boot
+  entry), `update-initramfs` (after verifying `cryptsetup-initramfs`/`lvm2`
+  are installed in the target for those layouts), `grub-install`, `update-grub`
+  (with `os-prober`, which also emits the packaged GRUB `41_astra_recovery`
+  single-user recovery entry and supports separate `/boot`), a UEFI fallback
+  loader at `/EFI/BOOT/BOOTX64.EFI` (amd64) or `BOOTAA64.EFI` (arm64) for
+  whole-disk installs or when no existing fallback exists, and the
   `/etc/astra/first-boot` marker.
 - Secure Boot chain (amd64 and arm64): when signed packages are present and
   no other OS's `/EFI/debian/grub.cfg` exists, the installer installs Debian's
   Microsoft-signed shim and Debian-signed GRUB under `EFI/astra` and
-  `EFI/debian`, writes an early config at `/EFI/debian/grub.cfg` (search root
-  by UUID), installs a signed removable fallback loader when no other fallback
-  exists, and creates an NVRAM entry pointing at the signed shim. Existing
-  `/EFI/debian/grub.cfg` from another OS is preserved by falling back to the
-  unsigned `EFI/astra` chain.
-- Storage detection: reports LVM physical volumes, LUKS and Linux RAID member
-  partitions on the selected disk in interactive summaries and installer logs;
-  free-space installs preserve them byte-for-byte and never format/activate
-  logical volumes; the disk picker only lists whole disks, never LVs. Runtime
-  management after installation is provided by `astra-ctl storage` (below);
-  the installer itself remains detection/preservation-only and does not create
-  LVM/LUKS/RAID roots.
+  `EFI/debian`, writes an early config at `/EFI/debian/grub.cfg` searching for
+  the boot filesystem UUID (the root UUID for standard layout, the separate
+  `/boot` UUID for `lvm`/`luks`/`luks-lvm`) and pointing to the matching
+  `/grub` or `/boot/grub` prefix, installs a signed removable fallback loader
+  when no other fallback exists, and creates an NVRAM entry pointing at the
+  signed shim. Existing `/EFI/debian/grub.cfg` from another OS is preserved by
+  falling back to the unsigned `EFI/astra` chain.
+- Storage detection and layout: reports existing LVM physical volumes, LUKS and
+  Linux RAID member partitions in interactive summaries and logs; free-space
+  installs preserve them byte-for-byte and never activate/format existing
+  volumes. Non-standard layouts create new LVM/LUKS containers only on the new
+  data partition; the disk picker still lists whole disks only.
 - Boot repair: `astra-boot-repair --disk DEV` (live ISO) mounts the installed
   Astra root and ESP, binds virtual filesystems, runs the target's
   `grub-install`/`update-grub`, restores the signed chain when appropriate,
@@ -252,11 +264,17 @@ filesystems, partitioning, bootloading or copying itself:
   kernel/initramfs images from the matching live system, and verifies
   grub.cfg/kernel/initramfs/EFI loaders. `--root PART` validates that the
   partition is an Astra root; an fstab ESP must be vfat on the same parent
-  disk or repair fails safely.
+  disk or repair fails safely. Separate `/boot` and encrypted/LVM roots are
+  outside the `astra-boot-repair` validation scope in Cycle 7 and are
+  documented as a limit.
 - Recovery: `EXIT`/`ERR`/`INT`/`TERM` traps unmount recursively (with lazy
-  fallback), retain the installer log on the target when possible and print
-  recovery guidance; failure never claims success.
-- Verification: root UUID, fstab, account/shadow, locked root state, sudo and
+  fallback), deactivate a VG created by this install, close an opened LUKS
+  mapping, remove the temporary passphrase file, retain the installer log on
+  the target when possible and print recovery guidance; failure never claims
+  success.
+- Verification: root UUID, fstab, optional `/boot` UUID/entry, LUKS container
+  type/UUID/mapping/keyless crypttab, LVM LV, initramfs cryptroot support
+  (`lsinitramfs` when available), account/shadow, locked root state, sudo and
   `astra-tui` group membership, nonempty kernel/initramfs, GRUB config
   referencing the root UUID and kernel, GRUB/EFI files and fallback loader,
   first-boot marker, Astra binaries, and absence of live-config artefacts.
@@ -332,31 +350,40 @@ Storage functionality is layered rather than reimplementing Linux storage:
 - **Pure helpers (`core-lib.sh`, unit-tested):** fstab line/option/source/type
   audit and single-entry audit, add/remove rendering, account database
   metadata audit, mode helpers, filesystem checker/argument mapping,
-  parted free-region parsing, and partition path naming. These are shared with
-  `astra-ctl`, `astra-tui` tests and the unit suite.
+  parted free-region parsing, partition path naming, LVM name/mapper helpers,
+  LUKS keyslot parsing, partition type identifier validation and `/proc/mdstat`
+  health summarization. These are shared with `astra-ctl`, `astra-tui` tests and
+  the unit suite.
 - **Operational library (`storage-lib.sh`, sourced by `astra-ctl`):**
   root-only commands that validate arguments, resolve block devices to their
   real `/dev` paths, capture device identity (`lsblk MAJ:MIN,SIZE,MODEL`),
-  reject option-like/control-character/whitespace paths, inspect mount/swap
-  state with `findmnt`/`/proc/swaps`, preview changes, require confirmation
-  (`--yes` or interactive `y`), invoke mature tools, and verify resulting
-  state. `astra-ctl storage` dispatches to it; `astra-ctl user backup|restore`
+  reject option-like/control-character/whitespace paths, inspect mount/swap/
+  holder state with `findmnt`/`/proc/swaps`/`/sys/class/block/*/holders`,
+  preview changes, require confirmation (`--yes` or interactive `y`), invoke
+  mature tools, and verify resulting state. New Cycle 7 command families cover
+  partition free/verify/resize/flags/type, LVM PV/VG/LV lifecycle and metadata
+  backup/restore, LUKS keyslots/header backup/verify/restore/diagnostics, RAID
+  create/assemble/stop/status/members and read-only `storage recover`.
+  `astra-ctl storage` dispatches to it; `astra-ctl user backup|restore`
   dispatches to its account recovery functions.
 - **Mature Linux tools only:** `lsblk`, `blkid`, `findmnt`, `mount`, `umount`,
-  `parted`, `mkfs.ext4`, `mkfs.vfat`, `mkswap`, `swapon`/`swapoff`, `e2fsck`,
-  `fsck.vfat` (and `xfs_repair`/`btrfs` when installed), `pvs`/`vgs`/`lvs`/
-  `vgchange`/`lvchange` from `lvm2`, `cryptsetup` from `cryptsetup-bin`, and
-  `/proc/mdstat` for RAID diagnostics. No low-level filesystem, partition-table,
-  LVM or LUKS formats are implemented in Astra code.
+  `parted`, `sfdisk`, `mkfs.ext2/3/4`, `mkfs.vfat`, `mkfs.xfs`, `mkfs.btrfs`,
+  `mkswap`, `swapon`/`swapoff`, `e2fsck`, `resize2fs`, `dumpe2fs`, `fsck.vfat`,
+  `xfs_repair`, `btrfs`, `pvs`/`vgs`/`lvs`/`pvcreate`/`pvremove`/`vgcreate`/
+  `vgremove`/`vgextend`/`lvcreate`/`lvremove`/`lvextend`/`lvreduce`/
+  `vgcfgbackup`/`vgcfgrestore`/`vgchange`/`lvchange` from `lvm2`,
+  `cryptsetup` from `cryptsetup-bin`, `mdadm`, and `/proc/mdstat` for RAID.
+  No low-level filesystem, partition-table, LVM, LUKS or RAID metadata formats
+  are implemented in Astra code.
 - **Device and system protection:** destructive operations refuse the running
   root/boot/EFI device (`storage_is_system_device`), system disks for
   partition-table changes (`storage_disk_is_system_disk`), mounted filesystems
   and active swap (`storage_mountpoints_of`, `/proc/swaps`), whole disks with
-  existing partitions for whole-disk mkfs, and option-shaped paths. Identity
-  is rechecked immediately before destructive mkfs/LUKS/partition operations.
-  Other-OS partitions (NTFS/exFAT/Windows GPT type) are reported before
-  partition changes; nothing on the running system disk is modified by the
-  partition command.
+  existing partitions for whole-disk mkfs, option-shaped paths, and dependent
+  device-mapper/LVM/RAID holders (`storage_block_holders`). Identity is
+  rechecked immediately before destructive mkfs/LUKS/partition operations.
+  Other-OS partitions are reported before partition changes; nothing on the
+  running system disk is modified by the partition command.
 - **fstab transaction:** validation is done on a temporary file in `/etc`
   before replacement; backups are created under `/var/backups/astra/fstab`
   (0700 root directory, 0600 files, `latest` symlink); `/etc/fstab` ownership
@@ -364,31 +391,40 @@ Storage functionality is layered rather than reimplementing Linux storage:
   the same filesystem; the resulting hash and post-apply validation are
   verified; on mismatch/validation failure the backup is restored through the
   same atomic temp-file path and a `ASTRA-FSTAB: rollback` marker is emitted.
-- **Safe filesystem checking:** the filesystem type comes from `blkid`/`lsblk`
-  before selecting the checker. Mounted repair is refused with an explanation;
-  for root it prints the live-medium offline command. Repair requires
-  `--repair --yes`, reports tool exit codes/output, and runs a read-only
-  verification check afterwards. Unsupported filesystems and missing tools are
-  reported explicitly rather than guessed.
+- **Safe filesystem checking and resizing:** the filesystem type comes from
+  `blkid`/`lsblk` before selecting the checker. Mounted repair is refused with
+  an explanation; for root it prints the live-medium offline command. Repair
+  requires `--repair --yes`, reports tool exit codes/output, and runs a
+  read-only verification check afterwards. Unsupported filesystems and missing
+  tools are reported explicitly rather than guessed. Partition resize and
+  LVM shrink validate ext2/3/4 cleanliness and minimum size before changing
+  boundaries; filesystem shrink precedes partition/LV shrink and partial
+  failures report recovery guidance.
 - **LVM/LUKS/RAID boundaries:** LVM commands pass a full-device-scan override
   (`devices { use_devicesfile = 0 }`) so existing/imported PVs are visible;
   activation/deactivation verify both LV attributes and `/dev/mapper` nodes.
-  `lvm2`/`cryptsetup-bin` are in the common package list but LVM monitoring
+  Metadata backups live in root-only `/var/backups/astra/lvm` (0600 files);
+  restore requires an inactive VG and takes an automatic safety backup.
+  `lvm2`/`cryptsetup-bin`/`cryptsetup-initramfs`/`mdadm`/`xfsprogs`/
+  `btrfs-progs` are in the common package list but LVM and RAID monitoring
   services are disabled by preset and chroot hook (no permanently running
-  storage daemon). LUKS uses LUKS2 and a key-file path only; the key contents
-  are never read into arguments or output; mapping names are validated and
-  close refuses mounted/active-swap mappings. RAID is diagnostics only
-  (`/proc/mdstat`, optional `mdadm --detail --scan`, `lsblk` RAID rows);
-  `mdadm` is not included and array management is documented as unsupported.
-  VG/LV creation, resizing, LUKS header backup/auto-unlock and RAID
-  creation/assembly are out of scope.
+  storage daemon). LUKS uses LUKS2 and a key-file path only; key file
+  permissions are validated (world-writable refused, readable warns); mapping
+  names are validated; close refuses mounted/active-swap/holder-bearing
+  mappings; keyslot management verifies old/new keys and refuses removing the
+  last keyslot; header backups are atomic/mode 0600/UUID-verified and restore
+  requires a closed container. RAID management is explicit (create/assemble/
+  stop with UUID/member checks and holder/system guards); no automatic
+  assembly or destructive repair.
 - **Data-loss and failure behavior:** destructive commands are explicit and
-  confirmed; `fsck --repair` and `mkfs`/partition/LUKS format carry native
-  tool risks (uncorrectable corruption may lose data). Interrupted operations
-  rely on native tooling; Astra cleans up temporary files and incomplete
-  swap-file/account/fstab staging files, verifies final state, and reports
-  nonzero failures. Account restore takes `/etc/.pwd.lock`, keeps a safety
-  backup and rolls back on metadata/content/equality failure.
+  confirmed; `fsck --repair`, `mkfs`, partition/LVM/LUKS/RAID changes carry
+  native tool risks (uncorrectable corruption or wrong device selection may
+  lose data). Astra cleans up temporary files and incomplete swap-file/account/
+  fstab/LUKS-header staging files, verifies final state, and reports nonzero
+  failures with partial-state markers where a filesystem/LV operation can
+  succeed partially. Account restore takes `/etc/.pwd.lock`, keeps a safety
+  backup and rolls back on metadata/content/equality failure. `storage recover`
+  is read-only guidance and never performs automatic destructive repair.
 
 ## Account database recovery architecture
 
@@ -474,36 +510,46 @@ a separately configured GRUB/firmware password (see SECURITY.md).
   terminal and the Bash hand-off, and asserts the GRUB recovery shell entry.
   Its `storage-guest.sh` mode runs on a disposable installed system with a
   blank 2 GiB `/dev/vdb` and loop devices: storage status, fstab invalid
-  fixtures and atomic add/remove/restore/rollback, ext4/vfat fsck
-  diagnostics/corruption/repair/mounted refusal/root offline guidance, mkfs,
-  GPT and MS-DOS partition create/delete with mounted/active-swap/system-disk
-  guards, swap partition/file lifecycle and disk-full precheck, LUKS
-  format/open/wrong-key/close with key privacy checks, missing-utility and
-  interrupted-operation paths, device disappearance, and account database
+  fixtures and atomic add/remove/restore/rollback, ext4/vfat/xfs/btrfs/ext2/
+  ext3 fsck/mkfs checks, GPT and MS-DOS partition create/delete/free/verify/
+  flags/type/resize with mounted/active-swap/system-disk/holder guards, swap
+  partition/file lifecycle, LVM create/extend/resize/reduce/remove and metadata
+  backup/restore/missing-PV diagnostics, LUKS keyslots/passphrase change/header
+  backup/verify/restore and locked/unlocked diagnostics, RAID create/members/
+  stop/explicit assemble/degraded diagnostics, read-only recovery diagnostics,
+  missing-utility paths, device disappearance, and account database
   backup/validation/tampered-backup/force-guard/corrupt-current/rollback
-  recovery. `lvm.sh` with `LVM_TESTS=1` verifies LVM status, VG/LV activation/
-  deactivation and mapper devices on the preserved fixture. The GRUB recovery
-  harness (`grub-recovery.sh` + `grub-recovery-boot.py`) verifies recovery
-  entry boot selection via `grub-reboot` and normal boot recovery. The
-  interactive TUI's storage/user/group/network actions use the same tested
-  `astra-ctl` operations and are covered by Rust unit tests and rendering
-  tests; their interactive keystroke flows are not separately
-  serial-automated beyond the existing TUI terminal/hand-off test.
+  recovery. `encrypted-root.sh` installs `luks` and `luks-lvm` layouts on
+  disposable UEFI disks and boots the installed system through the initramfs
+  LUKS prompt to verify mapper/crypttab/LVM/health. `lvm.sh` with `LVM_TESTS=1`
+  verifies LVM status, VG/LV activation/deactivation and mapper devices on the
+  preserved fixture. The GRUB recovery harness (`grub-recovery.sh` +
+  `grub-recovery-boot.py`) verifies recovery entry boot selection via
+  `grub-reboot` and normal boot recovery. The interactive TUI's storage/user/
+  group/network actions use the same tested `astra-ctl` operations and are
+  covered by Rust unit tests and rendering tests; their interactive keystroke
+  flows are not separately serial-automated beyond the existing TUI
+  terminal/hand-off test.
 
 ## Architecture support policy
 
 - **amd64**: native Debian architecture; BIOS and UEFI ISO boot; installments
-  support BIOS (`i386-pc`) and UEFI (`x86_64-efi`). Storage operations and the
-  GRUB recovery-entry boot-selection QEMU tests are amd64-UEFI-verified.
+  support BIOS (`i386-pc`) and UEFI (`x86_64-efi`). Storage operations, the
+  encrypted-root install/boot tests (`luks`, `luks-lvm`) and the GRUB
+  recovery-entry boot-selection QEMU tests are amd64-UEFI-verified.
 - **arm64**: separate target built by foreign bootstrap; UEFI-only boot with
   GRUB `arm64-efi`, generic arm64 kernel and Debian firmware packages. Not
   every ARM64 device is supported: device-tree/board-specific firmware and
   boot flows are outside the generic UEFI image. Verification is performed in
   QEMU with AAVMF/UEFI firmware; storage commands, `lvm2`, `cryptsetup-bin`,
-  `parted`, `e2fsprogs` and `dosfstools` are packaged/present in the arm64
-  image and compile/unit-verified, but destructive storage fixtures and
+  `cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs`, `parted`,
+  `e2fsprogs` and `dosfstools` are packaged/present in the arm64 image and
+  compile/unit-verified. Destructive storage fixtures, encrypted-root boot and
   recovery-entry boot selection are not separately run on arm64 (the kernel
-  and generic UEFI path are exercised by the arm64 install/live tests).
+  and generic UEFI path are exercised by the arm64 install/live tests). The
+  signed Secure Boot chain design is unchanged for separate `/boot` (early
+  config searches the boot filesystem UUID), but arm64 encrypted-root Secure
+  Boot boot is not QEMU-verified in Cycle 7.
 
 Compilation, ISO build, boot test, functional test and physical-hardware test
 are distinct levels of evidence and are tracked separately in

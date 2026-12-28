@@ -935,7 +935,7 @@ storage_cmd_mkfs() {
   done
   storage_require_root || return 1
   if [ -z "$dev" ] || [ -z "$fstype" ] || [ -z "$label" ]; then
-    echo "astra-ctl storage mkfs: DEVICE --fstype ext4|vfat|swap --label LABEL required" >&2
+    echo "astra-ctl storage mkfs: DEVICE --fstype ext2|ext3|ext4|vfat|xfs|btrfs|swap --label LABEL required" >&2
     return 2
   fi
   resolved="$(storage_resolve_block "$dev")" || return 1
@@ -1322,7 +1322,7 @@ storage_partition_verify_disk() {
       *) echo "WARN kernel partition $num is not present in the on-disk partition table (interrupted operation or stale kernel view)"; ;;
     esac
   done
-  extra="$(printf '%s\n' "$out" | awk -F: '/^BYT;/ {next} NR == 2 { print $6 }' | sed 's/;//')"
+  extra="$(printf '%s\n' "$out" | awk -F: '/^\/dev\// { gsub(/;/, "", $6); print $6; exit }')"
   if [ "$failures" -gt 0 ]; then
     echo "ASTRA-PARTITION-VERIFY: FAIL disk=$disk table=$extra partitions=$count failures=$failures"
     return 1

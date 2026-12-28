@@ -95,8 +95,8 @@ for layout in "${LAYOUTS[@]}"; do
   }' "$WORK/partitions.txt" || die "[$layout] encrypted root partition does not start after /boot"
   log "[$layout] Host layout verified: p1 ESP fat32 (512 MiB), p2 ext4 /boot (1024 MiB), p3 root container"
 
-  cp "$VARS_TEMPLATE" "$WORK/vars-boot.fd"
-  UEFI_VARS_WORK="$WORK/vars-boot.fd"
+  # Boot with the NVRAM state written by the installer (the normal installed path).
+  UEFI_VARS_WORK="$WORK/vars-install.fd"
   build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
   add_disk_args "$DISK" raw hd0 QEMU
   QEMU+=(-nic "user,model=e1000")
@@ -115,7 +115,7 @@ for layout in "${LAYOUTS[@]}"; do
     [ -f "$WORK/boot.serial" ] && tail -n 200 "$WORK/boot.serial" >&2
     exit 1
   fi
-  grep -aqE 'Please unlock disk|Enter passphrase' "$WORK/boot.serial" || die "[$layout] no initramfs LUKS unlock prompt observed in serial transcript"
+  grep -aqE 'Please unlock disk|Please enter passphrase|Enter passphrase' "$WORK/boot.serial" || die "[$layout] no initramfs LUKS unlock prompt observed in serial transcript"
   log "[$layout] PASS: installed system unlocked LUKS2 at boot, mounted $expect_root, and passed LUKS/diagnostic/health checks"
 done
 log "encrypted-root: PASS — layouts (${LAYOUTS[*]}) installed with separate /boot and booted with initramfs LUKS2 unlock on disposable QEMU disks."
