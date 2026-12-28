@@ -344,10 +344,13 @@ an msdos table with `/boot` as the first partition. Free-space non-standard
 installations need an existing ESP on UEFI and room for two new primary
 partitions (GPT, or msdos with at most two existing partitions), and at least
 `required root + 1 GiB` contiguous free space. The installer writes a keyless
-`/etc/crypttab` (`cryptroot UUID=<luks-uuid> none luks`), updates the initramfs
-with `cryptsetup-initramfs`/`lvm2` hooks, installs GRUB to read `/boot`, and
-verifies the mapper, crypttab, LVM LV, fstab entries and initramfs cryptroot
-support before unmounting. Interactive installs use a mode-0600 temporary key
+`/etc/crypttab` (`cryptroot UUID=<luks-uuid> none luks`), regenerates the
+target initramfs with the original initramfs-tools command
+(`update-initramfs.orig.initramfs-tools` when live-tools wraps
+`update-initramfs`) so the `cryptsetup-initramfs`/`lvm2` hooks run for the
+target layout, installs GRUB to read `/boot`, and verifies the mapper, crypttab,
+LVM LV, fstab entries and that every initramfs lists
+`conf/conf.d/cryptroot` before unmounting. Interactive installs use a mode-0600 temporary key
 file in `/run`; unattended installs use `--encryption-key-file FILE` (mode 0600
 recommended; group/other-writable files are refused; the first line is read,
 trailing CR/LF stripped and normalized to a mode-0600 no-newline temp file;
@@ -708,7 +711,8 @@ performed: boot the installer in the firmware mode you intend to use.
   GRUB/EFI files and fallback loader, `sudoers`, first-boot marker and Astra
   userland. For LUKS/LVM layouts it also verifies the LUKS container format and
   UUID, active mapping, keyless crypttab entry, LVM LV, initramfs cryptroot
-  support (via `lsinitramfs` when available) and the signed early GRUB config's
+  unlock configuration (`conf/conf.d/cryptroot` via `lsinitramfs` for every
+  initrd) and the signed early GRUB config's
   boot/root filesystem UUID. Encrypted cleanup on failure unmounts recursively,
   deactivates the created VG and closes the LUKS mapping; the passphrase is not
   persisted. Encrypted-root installation and boot (initramfs unlock + login +

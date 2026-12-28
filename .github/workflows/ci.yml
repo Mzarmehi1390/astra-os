@@ -431,7 +431,7 @@ jobs:
         run: bash tests/qemu/grub-recovery.sh amd64
 
   encrypted-root-amd64:
-    name: Encrypted root installation and boot (amd64 UEFI)
+    name: Encrypted/LVM root installation and boot (amd64 UEFI)
     needs: build-amd64
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -446,7 +446,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
-      - name: Install LUKS/LUKS+LVM encrypted root, unlock initramfs and verify installed system
+      - name: Install LVM/LUKS/LUKS+LVM roots, unlock initramfs and verify installed systems
         timeout-minutes: 110
         run: bash tests/qemu/encrypted-root.sh amd64
 

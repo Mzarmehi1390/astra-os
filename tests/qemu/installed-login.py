@@ -36,6 +36,7 @@ luks_key_file = os.environ.get("LUKS_KEY_FILE", "")
 encrypted_root_checks = os.environ.get("ENCRYPTED_ROOT_CHECKS") == "1"
 encrypted_root_expect = os.environ.get("ENCRYPTED_ROOT_EXPECT", "/dev/mapper/cryptroot")
 encrypted_root_lvm = os.environ.get("ENCRYPTED_ROOT_LVM") == "1"
+encrypted_root_luks = os.environ.get("ENCRYPTED_ROOT_LUKS", "1") == "1"
 portable_token = os.environ.get("PORTABLE_TOKEN", "portable-token-42")
 log_path = sys.argv[1]
 assert sys.argv[2] == "--"
@@ -612,13 +613,14 @@ def run_grub_recovery_verify(child):
 
 def run_encrypted_root_checks(child):
     cache_sudo(child)
-    sh(child, f'test "$(findmnt -n -o SOURCE /)" = "{encrypted_root_expect}"')
+    sh(child, f'test "$(readlink -f "$(findmnt -n -o SOURCE /)")" = "$(readlink -f {encrypted_root_expect})"')
     sh(child, 'test "$(findmnt -n -o FSTYPE /)" = ext4')
     sh(child, 'findmnt -n -o SOURCE /boot | grep -q "^/dev/"')
-    sh(child, "sudo -n test -s /etc/crypttab")
-    sh(child, "sudo -n grep -q '^cryptroot UUID=' /etc/crypttab")
-    sh(child, "! sudo -n grep -qE '/key|keyfile|luks\\.key' /etc/crypttab")
-    sh(child, "sudo -n cryptsetup status cryptroot | grep -q 'is active'")
+    if encrypted_root_luks:
+        sh(child, "sudo -n test -s /etc/crypttab")
+        sh(child, "sudo -n grep -q '^cryptroot UUID=' /etc/crypttab")
+        sh(child, "! sudo -n grep -qE '/key|keyfile|luks\\.key' /etc/crypttab")
+        sh(child, "sudo -n cryptsetup status cryptroot | grep -q 'is active'")
     sh(child, "test ! -e /root/astra-encryption-key")
     sh(child, "test ! -e /etc/astra/encryption-key")
     sh(child, "ls /boot/vmlinuz-* >/dev/null 2>&1")
@@ -627,12 +629,14 @@ def run_encrypted_root_checks(child):
     if encrypted_root_lvm:
         sh(child, "sudo -n lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_name astra/root | grep -qw root")
         sh(child, "sudo -n astra-ctl storage lvm status | grep -q 'LVM-STATUS: PASS'")
-    sh(child, "astra-ctl storage luks status | grep -q 'LUKS-STATUS: PASS'")
-    sh(child, "sudo -n astra-ctl storage luks diagnose | grep -q 'LUKS-DIAGNOSE: PASS'")
+    if encrypted_root_luks:
+        sh(child, "astra-ctl storage luks status | grep -q 'LUKS-STATUS: PASS'")
+        sh(child, "sudo -n astra-ctl storage luks diagnose | grep -q 'LUKS-DIAGNOSE: PASS'")
     sh(child, "sudo -n astra-ctl storage fstab check", expect_output=r"ASTRA-FSTAB: PASS")
     sh(child, "sudo -n astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
     sh(child, "sudo -n astra-ctl boot-status", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
-    print("installed-login: encrypted root unlock, crypttab, mapper, LUKS diagnostics and health checks passed", flush=True)
+    root_kind = "LUKS" if encrypted_root_luks else "LVM"
+    print(f"installed-login: {root_kind} root mount, separate /boot, diagnostics and health checks passed", flush=True)
 
 
 def main():

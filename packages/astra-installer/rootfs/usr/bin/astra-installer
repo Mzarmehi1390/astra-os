@@ -51,6 +51,7 @@ FREE_START=""
 FREE_END=""
 FREE_SIZE=""
 ESP_PART=""
+ESP_PLANNED_UUID=""
 ROOT_PART=""
 ROOT_UUID=""
 ESP_UUID=""
@@ -423,17 +424,40 @@ EOF
 }
 
 find_esp() {
-  local disk="$1" part fstype ptype
-  while read -r part; do
-    [ -n "$part" ] || continue
-    fstype="$(blkid -s TYPE -o value "$part" 2>/dev/null || true)"
-    ptype="$(lsblk -no PARTTYPE "$part" 2>/dev/null | tr -d '[:space:]' | tr 'A-F' 'a-f')"
-    if [ "$fstype" = "vfat" ] && [ "$ptype" = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]; then
-      printf '%s\n' "$part"
-      return 0
+  local disk="$1" part fstype ptype num attempt
+  # Prefer the on-disk GPT data from parted (independent of udev/blkid cache
+  # state during early live boot), then confirm the FAT filesystem directly
+  # with a low-level blkid probe. Retry briefly to absorb device probing races.
+  for attempt in 1 2 3 4; do
+    num="$(parted -m -s "$disk" unit MiB print 2>/dev/null | esp_partition_number_from_parted || true)"
+    if [ -n "$num" ]; then
+      part="$(part_path "$disk" "$num")"
+      if [ -b "$part" ]; then
+        fstype="$(blkid -p -s TYPE -o value "$part" 2>/dev/null || true)"
+        if [ "$fstype" = "vfat" ]; then
+          printf '%s\n' "$part"
+          return 0
+        fi
+      fi
     fi
-  done < <(lsblk -nrpo NAME "$disk" | tail -n +2)
+    while read -r part; do
+      [ -n "$part" ] || continue
+      fstype="$(blkid -p -s TYPE -o value "$part" 2>/dev/null || true)"
+      ptype="$(lsblk -no PARTTYPE "$part" 2>/dev/null | tr -d '[:space:]' | tr 'A-F' 'a-f' || true)"
+      if [ "$fstype" = "vfat" ] && [ "$ptype" = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]; then
+        printf '%s\n' "$part"
+        return 0
+      fi
+    done < <(lsblk -nrpo NAME "$disk" | tail -n +2)
+    if [ "$attempt" -lt 4 ]; then
+      sleep 0.5
+    fi
+  done
   return 1
+}
+
+esp_uuid_of() {
+  blkid -p -s UUID -o value "$1" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true
 }
 
 refresh_free_region() {
@@ -515,6 +539,7 @@ select_disk_interactive() {
             "UEFI boot requires an existing EFI System Partition (FAT32, ESP flag) on $DISK.\n\nIt will be reused without formatting. Choose another disk or use 'Erase disk' mode."
           continue
         fi
+        ESP_PLANNED_UUID="$(esp_uuid_of "$ESP_PART")"
       else
         if [ "$(partition_table_type "$DISK")" != "msdos" ]; then
           whiptail_msg "msdos partition table required" \
@@ -824,6 +849,7 @@ finalize_plan_unattended() {
       if [ "$UEFI" -eq 1 ]; then
         [ "$table" = "gpt" ] || die "UEFI free-space install requires a GPT disk (found: ${table:-unknown})"
         ESP_PART="$(find_esp "$DISK")" || die "no existing EFI System Partition on $DISK"
+        ESP_PLANNED_UUID="$(esp_uuid_of "$ESP_PART")"
       else
         [ "$table" = "msdos" ] || die "BIOS free-space install requires an msdos partition table (found: ${table:-unknown})"
       fi
@@ -876,12 +902,27 @@ validate_disk_before_write() {
       size_at_least "$FREE_SIZE" "$(required_free_mib)" || die "free region shrank below required size: $(format_mib "$FREE_SIZE") < $(format_mib "$(required_free_mib)")"
       free_layout_slots_available "$DISK" || die "$DISK has too many existing primary partitions for layout $STORAGE_LAYOUT in free-space mode"
       if [ "$UEFI" -eq 1 ]; then
-        new_esp="$(find_esp "$DISK")" || die "existing EFI System Partition missing from $DISK at write time"
+        if ! new_esp="$(find_esp "$DISK")"; then
+          local esp_diag_part esp_diag_type esp_diag_parted esp_diag_lsblk
+          esp_diag_part="$(part_path "$DISK" 1)"
+          esp_diag_type="$(blkid -p -s TYPE -o value "$esp_diag_part" 2>&1 || true)"
+          esp_diag_parted="$(parted -m -s "$DISK" unit MiB print 2>&1 | tr '\n' '|' || true)"
+          esp_diag_lsblk="$(lsblk -nrpo NAME,FSTYPE,PARTTYPE "$DISK" 2>&1 | tr '\n' '|' || true)"
+          log "ESP diagnostics: parted=$esp_diag_parted"
+          log "ESP diagnostics: lsblk=$esp_diag_lsblk"
+          log "ESP diagnostics: first_partition=$esp_diag_part type=${esp_diag_type:-none}"
+          die "existing EFI System Partition missing from $DISK at write time"
+        fi
         if [ -n "$ESP_PART" ] && [ "$new_esp" != "$ESP_PART" ]; then
           die "EFI System Partition changed since planning (was $ESP_PART, now $new_esp); re-run the installer"
         fi
         ESP_PART="$new_esp"
         [ -b "$ESP_PART" ] || die "EFI System Partition $ESP_PART is not a block device"
+        local current_esp_uuid
+        current_esp_uuid="$(esp_uuid_of "$ESP_PART")"
+        if [ -n "$ESP_PLANNED_UUID" ] && [ "$current_esp_uuid" != "$ESP_PLANNED_UUID" ]; then
+          die "EFI System Partition UUID changed since planning (was $ESP_PLANNED_UUID, now ${current_esp_uuid:-none}); re-run the installer"
+        fi
       fi
       ;;
     *) die "invalid mode '$MODE'" ;;
@@ -1289,7 +1330,14 @@ EOF
       die "lvm2 is not installed in the target system; an LVM root cannot activate at boot"
     fi
   fi
-  run_step "Updating initramfs in the target system" in_target update-initramfs -u -k all
+  # live-tools replaces update-initramfs with a wrapper that skips target
+  # regeneration when the live environment is still visible through /run.
+  # Prefer the original initramfs-tools command when it is present.
+  local update_initramfs_cmd="update-initramfs"
+  if chroot "$MNT" sh -c 'command -v update-initramfs.orig.initramfs-tools >/dev/null 2>&1'; then
+    update_initramfs_cmd="update-initramfs.orig.initramfs-tools"
+  fi
+  run_step "Updating initramfs in the target system" in_target "$update_initramfs_cmd" -u -k all
 
   # Install and configure GRUB for the firmware mode the installer booted in.
   if [ "$UEFI" -eq 1 ]; then
@@ -1438,12 +1486,20 @@ verify_installation() {
     if ! cryptsetup status "$LUKS_MAPPING" 2>/dev/null | grep -q 'is active'; then
       ok=0; log "VERIFY FAIL: LUKS mapping $LUKS_MAPPING is not active"
     fi
-    local verify_initrd
-    verify_initrd="$(find "$MNT/boot" -maxdepth 1 -type f -name 'initrd.img-*' -size +0c -print -quit 2>/dev/null || true)"
-    if [ -n "$verify_initrd" ] && chroot "$MNT" sh -c 'command -v lsinitramfs >/dev/null 2>&1'; then
-      if ! in_target lsinitramfs "/boot/$(basename "$verify_initrd")" 2>/dev/null | grep -q 'cryptroot'; then
-        ok=0; log "VERIFY FAIL: initramfs does not contain cryptroot unlock support"
+    local verify_initrd initrd_count=0
+    if chroot "$MNT" sh -c 'command -v lsinitramfs >/dev/null 2>&1'; then
+      while IFS= read -r verify_initrd; do
+        [ -n "$verify_initrd" ] || continue
+        initrd_count=$((initrd_count + 1))
+        if ! in_target lsinitramfs "/boot/$(basename "$verify_initrd")" 2>/dev/null | grep -q 'conf/conf.d/cryptroot'; then
+          ok=0; log "VERIFY FAIL: initramfs $(basename "$verify_initrd") does not contain the cryptroot unlock configuration (conf/conf.d/cryptroot)"
+        fi
+      done < <(find "$MNT/boot" -maxdepth 1 -type f -name 'initrd.img-*' -size +0c -print 2>/dev/null)
+      if [ "$initrd_count" -eq 0 ]; then
+        ok=0; log "VERIFY FAIL: no initramfs image found to verify cryptroot unlock support"
       fi
+    else
+      ok=0; log "VERIFY FAIL: lsinitramfs is unavailable in the target system; cannot verify cryptroot unlock support"
     fi
   fi
   if storage_layout_uses_lvm "$STORAGE_LAYOUT"; then

@@ -65,6 +65,10 @@ FIXTURE='BYT;
 1:4096MiB:8192MiB:4096MiB:free;
 '
 assert_eq "$(printf '%s' "$FIXTURE" | largest_free_region)" "4096 8192 4096" "largest free region on GPT fixture"
+assert_eq "$(printf '%s' "$FIXTURE" | esp_partition_number_from_parted)" "1" "ESP partition number from parted fixture"
+assert_eq "$(printf '%s\n' 'BYT;' '/dev/vda:8192MiB:scsi:512:512:gpt:Disk:;' '1:1.00MiB:513MiB:512MiB:fat32:ESP:boot, esp;' | esp_partition_number_from_parted)" "1" "ESP partition number with boot flag"
+assert_eq "$(printf '%s\n' 'BYT;' '/dev/vda:8192MiB:scsi:512:512:gpt:Disk:;' '1:1.00MiB:513MiB:512MiB:ext4:ESP:boot, esp;' | esp_partition_number_from_parted)" "" "ext4 partition without FAT is not an ESP"
+assert_eq "$(printf '%s\n' 'BYT;' '/dev/vda:8192MiB:scsi:512:512:gpt:Disk:;' '1:1.00MiB:513MiB:512MiB:fat32:ESP:boot;' | esp_partition_number_from_parted)" "" "FAT partition without esp flag is not an ESP"
 FIXTURE2='BYT;
 /dev/sda:100000MiB:scsi:512:512:msdos:ATA Disk:;
 1:1.00MiB:20000MiB:19999MiB:ntfs:primary:;

@@ -235,8 +235,11 @@ filesystems, partitioning, bootloading or copying itself:
   `usermod` (unattended passwords may come from `--password-file`), locked root
   password (`passwd -l root`), bind-mounted `/dev /proc /run` and recursively
   bound `/sys` (so efivarfs is visible and `grub-install` can add an NVRAM boot
-  entry), `update-initramfs` (after verifying `cryptsetup-initramfs`/`lvm2`
-  are installed in the target for those layouts), `grub-install`, `update-grub`
+  entry), target initramfs regeneration with
+  `update-initramfs.orig.initramfs-tools` when live-tools provides the wrapper
+  (after verifying `cryptsetup-initramfs`/`lvm2` are installed in the target for
+  those layouts and requiring `conf/conf.d/cryptroot` in every encrypted-layout
+  initrd), `grub-install`, `update-grub`
   (with `os-prober`, which also emits the packaged GRUB `41_astra_recovery`
   single-user recovery entry and supports separate `/boot`), a UEFI fallback
   loader at `/EFI/BOOT/BOOTX64.EFI` (amd64) or `BOOTAA64.EFI` (arm64) for

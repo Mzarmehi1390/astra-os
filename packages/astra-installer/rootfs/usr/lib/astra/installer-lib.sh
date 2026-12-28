@@ -75,6 +75,20 @@ partition_table_type() {
   parted -m -s "$disk" print 2>/dev/null | awk -F: 'NR == 2 { gsub(/;/, "", $6); print $6 }'
 }
 
+# Partition number of the first GPT partition in `parted -m` output (stdin)
+# carrying the ESP flag and a FAT filesystem. Prints nothing when none exists.
+esp_partition_number_from_parted() {
+  awk -F: '
+    $1 ~ /^[0-9]+$/ {
+      fs = tolower($5); gsub(/;/, "", fs); gsub(/[[:space:]]/, "", fs)
+      flags = $7; gsub(/;/, "", flags); gsub(/[[:space:]]/, "", flags)
+      if (!found && flags ~ /(^|,)esp(,|$)/ && fs ~ /^fat(12|16|32)?$/) {
+        print $1
+        found = 1
+      }
+    }'
+}
+
 # Extract the largest free region from `parted -m -s DEV unit MiB print free`.
 # Prints: "<start_mib> <end_mib> <size_mib>" or nothing when no free space.
 largest_free_region() {

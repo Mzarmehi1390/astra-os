@@ -1807,9 +1807,9 @@ storage_cmd_partition() {
         function num(x) { gsub(/[^0-9.]/, "", x); return x + 0 }
         $1 ~ /^[0-9]+$/ && $1 != n {
           x = num($2)
-          if (x > s + 0.001 && (next == "" || x < next)) next = x
+          if (x > s + 0.001 && (nxt == "" || x < nxt)) nxt = x
         }
-        END { if (next != "") printf "%.2f\n", next }')"
+        END { if (nxt != "") printf "%.2f\n", nxt }')"
       new_end="$(awk -v s="$start" -v n="$size" 'BEGIN { printf "%.2f", s + n }')"
       if [ -n "$next_start" ] && ! awk -v e="$new_end" -v n="$next_start" 'BEGIN { exit !((e + 0) <= (n + 0.001)) }'; then
         echo "FAIL requested ${size} MiB would end at ${new_end}MiB, overlapping the next partition at ${next_start}MiB"
@@ -1865,7 +1865,9 @@ storage_cmd_partition() {
       else
         end_arg="${new_end}MiB"
       fi
-      if ! out="$(parted -s "$disk" unit MiB resizepart "$num" "$end_arg" 2>&1)"; then
+      # parted's scripted mode (-s) does not answer the shrink confirmation,
+      # so feed "Yes" through the hidden tty-input emulation instead.
+      if ! out="$(printf 'Yes\n' | parted ---pretend-input-tty "$disk" unit MiB resizepart "$num" "$end_arg" 2>&1)"; then
         printf '%s\n' "$out"
         if [ "$fs_resized" -eq 1 ]; then
           echo "ASTRA-PARTITION: FAIL action=resize partition=$resolved stage=partition_resize fs_resized=1 partition_unchanged=1 recovery=filesystem is already ${size} MiB but the partition boundary was not changed; inspect with parted and rerun the partition resize"

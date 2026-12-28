@@ -241,7 +241,7 @@ say "partition free/verify/flags/type/resize and guards OK"
 
 # mkfs validation and ext4 creation.
 expect_fail_rc_grep 1 'refusing to format system device' astra-ctl storage mkfs "$root_dev" --fstype ext4 --label ROOTTEST --yes
-expect_fail_rc_grep 2 'unsupported mkfs filesystem type' astra-ctl storage mkfs /dev/vdb1 --fstype xfs --label X --yes
+expect_fail_rc_grep 2 'unsupported mkfs filesystem type' astra-ctl storage mkfs /dev/vdb1 --fstype ntfs --label X --yes
 expect_fail_rc_grep 2 'invalid vfat label' astra-ctl storage mkfs /dev/vdb1 --fstype vfat --label 'bad label' --yes
 expect_fail_rc_grep 1 'device does not exist' astra-ctl storage mkfs /dev/vdb9 --fstype ext4 --label X --yes
 expect_fail_rc_grep 1 'whole disk with partitions' astra-ctl storage mkfs /dev/vdb --fstype ext4 --label X --yes
@@ -688,7 +688,7 @@ check_out /tmp/astra-recover-clean.txt 'boot storage'
 check_out /tmp/astra-recover-clean.txt 'ASTRA-RECOVERY: PASS'
 {
   cat /etc/fstab
-  echo 'UUID=00000000-0000-0000-0000-000000000000 /mnt/astra-recover-missing ext4 defaults,nofail 0 2'
+  echo 'UUID=00000000-0000-0000-0000-000000000000 /mnt/astra-recover-missing ext4 defaults 0 2'
 } > /tmp/astra-recover-bad-fstab
 chmod 600 /tmp/astra-recover-bad-fstab
 expect_fail_rc_grep 1 'ASTRA-RECOVERY: FAIL' astra-ctl storage recover --fstab /tmp/astra-recover-bad-fstab

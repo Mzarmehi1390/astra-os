@@ -32,46 +32,40 @@ cleanup() {
 trap cleanup EXIT
 
 if [ "$FIRMWARE" = "uefi" ]; then
-  UEFI_VARS_WORK="$WORK/uefi_vars.fd"
   detect_firmware "$ARCH" || die "UEFI firmware not found for $ARCH"
-  cp "$UEFI_VARS_TEMPLATE" "$UEFI_VARS_WORK"
 fi
 
 DISK="$WORK/target.img"
-truncate -s 8G "$DISK"
-if [ "$MODE" = "free" ]; then
-  log "Preparing an existing partition layout with unallocated space"
-  if [ "$FIRMWARE" = "bios" ]; then
-    parted -s "$DISK" mklabel msdos
-    parted -s "$DISK" mkpart primary ext4 1MiB 2049MiB
-    parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/partitions.before"
-  else
-    parted -s "$DISK" mklabel gpt
-    parted -s "$DISK" mkpart ESP fat32 1MiB 513MiB
-    parted -s "$DISK" set 1 esp on
-    parted -s "$DISK" mkpart existing ext4 513MiB 3073MiB
-    LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
-    for _ in $(seq 1 20); do [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] && break; sleep 0.5; done
-    [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] || die "loop partitions did not appear for $LOOP"
-    $SUDO mkfs.vfat -F 32 -n EXISTINGESP "${LOOP}p1" >/dev/null
-    $SUDO mkfs.ext4 -F -q -L EXISTING_ROOT "${LOOP}p2" >/dev/null
-    $SUDO losetup -d "$LOOP"
-    LOOP=""
-    parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/partitions.before"
+prepare_target_disk() {
+  rm -f "$DISK"
+  truncate -s 8G "$DISK"
+  if [ "$MODE" = "free" ]; then
+    log "Preparing an existing partition layout with unallocated space"
+    if [ "$FIRMWARE" = "bios" ]; then
+      parted -s "$DISK" mklabel msdos
+      parted -s "$DISK" mkpart primary ext4 1MiB 2049MiB
+      parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/partitions.before"
+    else
+      parted -s "$DISK" mklabel gpt
+      parted -s "$DISK" mkpart ESP fat32 1MiB 513MiB
+      parted -s "$DISK" set 1 esp on
+      parted -s "$DISK" mkpart existing ext4 513MiB 3073MiB
+      LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
+      for _ in $(seq 1 20); do [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] && break; sleep 0.5; done
+      [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] || die "loop partitions did not appear for $LOOP"
+      $SUDO mkfs.vfat -F 32 -n EXISTINGESP "${LOOP}p1" >/dev/null
+      $SUDO mkfs.ext4 -F -q -L EXISTING_ROOT "${LOOP}p2" >/dev/null
+      $SUDO losetup -d "$LOOP"
+      LOOP=""
+      parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/partitions.before"
+    fi
   fi
-fi
+}
 
 if [ "$MODE" = "wipe" ]; then TRIGGER="install /dev/vda"; else TRIGGER="install-free /dev/vda"; fi
 TEST_ISO="$WORK/install.iso"
 bash "$REPO_ROOT/scripts/make-test-iso.sh" "$ISO" "$TEST_ISO" "$TRIGGER" >/dev/null
 
-SERIAL="$WORK/install.serial"
-build_qemu_args "$ARCH" "$FIRMWARE" "$SERIAL" QEMU
-add_disk_args "$DISK" raw hd0 QEMU
-add_cdrom_args "$TEST_ISO" QEMU
-log "Booting live ISO for unattended '$MODE' installation ($ARCH/$FIRMWARE)"
-"${QEMU[@]}" >"$WORK/install.out" 2>"$WORK/install.err" &
-PID=$!
 if [ "$ARCH" = "arm64" ]; then
   DEFAULT_INSTALL_TIMEOUT=2700
   DEFAULT_BOOT_TIMEOUT=720
@@ -79,14 +73,55 @@ else
   DEFAULT_INSTALL_TIMEOUT=1500
   DEFAULT_BOOT_TIMEOUT=420
 fi
-set +e
-wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-$DEFAULT_INSTALL_TIMEOUT}"
-rc=$?
-set -e
-if [ "$rc" -ne 0 ]; then
-  log "Installation failed (result $rc)"
-  [ -s "$WORK/install.err" ] && tail -n 15 "$WORK/install.err" >&2
+
+# AAVMF under QEMU TCG occasionally stalls at the firmware banner before
+# loading GRUB. Retry only a boot timeout with no guest activity, using fresh
+# NVRAM variables and a fresh target disk; never retry installer failures.
+INSTALL_ATTEMPTS=1
+if [ "$ARCH" = "arm64" ]; then
+  INSTALL_ATTEMPTS=2
+fi
+INSTALL_OK=0
+SERIAL="$WORK/install-1.serial"
+for attempt in $(seq 1 "$INSTALL_ATTEMPTS"); do
+  prepare_target_disk
+  if [ "$FIRMWARE" = "uefi" ]; then
+    UEFI_VARS_WORK="$WORK/uefi_vars-${attempt}.fd"
+    cp "$UEFI_VARS_TEMPLATE" "$UEFI_VARS_WORK"
+  fi
+  SERIAL="$WORK/install-${attempt}.serial"
+  build_qemu_args "$ARCH" "$FIRMWARE" "$SERIAL" QEMU
+  add_disk_args "$DISK" raw hd0 QEMU
+  add_cdrom_args "$TEST_ISO" QEMU
+  log "Booting live ISO for unattended '$MODE' installation ($ARCH/$FIRMWARE, attempt $attempt/$INSTALL_ATTEMPTS)"
+  "${QEMU[@]}" >"$WORK/install-${attempt}.out" 2>"$WORK/install-${attempt}.err" &
+  PID=$!
+  set +e
+  wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-$DEFAULT_INSTALL_TIMEOUT}"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    INSTALL_OK=1
+    break
+  fi
+  log "Installation attempt $attempt failed (result $rc)"
+  [ -s "$WORK/install-${attempt}.err" ] && tail -n 15 "$WORK/install-${attempt}.err" >&2
   show_serial_tail "$SERIAL" 160
+  kill "$PID" 2>/dev/null || true
+  wait "$PID" 2>/dev/null || true
+  PID=""
+  if [ "$rc" -ne 3 ]; then
+    break
+  fi
+  if grep -aqE 'astra-autotest|Astra OS Installer|ASTRA-INSTALL-TEST|Linux version' "$SERIAL"; then
+    log "Guest activity was present before the timeout; not treating this as a firmware boot stall"
+    break
+  fi
+  if [ "$attempt" -lt "$INSTALL_ATTEMPTS" ]; then
+    log "Retrying installation with fresh UEFI NVRAM variables and a fresh target disk (firmware boot stall)"
+  fi
+done
+if [ "$INSTALL_OK" -ne 1 ]; then
   exit 1
 fi
 log "Guest reported: $(grep -a 'ASTRA-INSTALL-TEST: PASS' "$SERIAL" | tail -n 1 | tr -d '\r')"

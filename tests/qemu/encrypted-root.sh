@@ -1,11 +1,12 @@
 #!/bin/bash
-# Encrypted-root installation and boot validation (amd64 UEFI):
-#   - installs Astra OS unattended with storage layout 'luks' and 'luks-lvm'
-#     (separate unencrypted /boot + ESP; LUKS2 root or LUKS2 -> LVM -> root)
+# Encrypted/LVM root installation and boot validation (amd64 UEFI):
+#   - installs Astra OS unattended with storage layout 'luks', 'luks-lvm' or
+#     'lvm' (separate unencrypted /boot + ESP; LUKS2 root, LUKS2 -> LVM -> root,
+#     or LVM -> root)
 #   - verifies the on-disk partition layout before booting
-#   - boots the installed system, unlocks the LUKS2 container through the
-#     initramfs prompt over the serial console, logs in, and verifies the
-#     mapper, crypttab, LUKS/LVM diagnostics and system health
+#   - boots the installed system (unlocking the LUKS2 container through the
+#     initramfs prompt over serial for encrypted layouts), logs in, and verifies
+#     the root mapper, crypttab, LUKS/LVM diagnostics and system health
 # Usage: tests/qemu/encrypted-root.sh [amd64] [layout...]
 set -euo pipefail
 export LC_ALL=C
@@ -18,7 +19,7 @@ ARCH="${1:-amd64}"
 shift || true
 [ "$ARCH" = "amd64" ] || die "encrypted-root.sh validates amd64 UEFI only (arm64 encrypted-root boot is documented as unverified)"
 LAYOUTS=("$@")
-[ "${#LAYOUTS[@]}" -gt 0 ] || LAYOUTS=(luks luks-lvm)
+[ "${#LAYOUTS[@]}" -gt 0 ] || LAYOUTS=(lvm luks luks-lvm)
 FIRMWARE="uefi"
 QEMU_ARCH="$ARCH"
 ISO="$(find_iso "$ARCH")"
@@ -36,10 +37,12 @@ cleanup() {
 trap cleanup EXIT
 
 for layout in "${LAYOUTS[@]}"; do
+  is_luks=1
   case "$layout" in
+    lvm) expect_root="/dev/mapper/astra-root"; expect_lvm="1"; is_luks=0 ;;
     luks) expect_root="/dev/mapper/cryptroot"; expect_lvm="0" ;;
     luks-lvm) expect_root="/dev/mapper/astra-root"; expect_lvm="1" ;;
-    *) die "unsupported encrypted layout '$layout' (expected luks or luks-lvm)" ;;
+    *) die "unsupported storage layout '$layout' (expected lvm, luks or luks-lvm)" ;;
   esac
   WORK="$WORK_BASE/$layout"
   mkdir -p "$WORK"
@@ -53,7 +56,7 @@ for layout in "${LAYOUTS[@]}"; do
   build_qemu_args "$ARCH" "$FIRMWARE" "$INSTALL_SERIAL" QEMU
   add_disk_args "$DISK" raw hd0 QEMU
   add_cdrom_args "$TEST_ISO" QEMU
-  log "[$layout] Booting live ISO for unattended encrypted-root installation"
+  log "[$layout] Booting live ISO for unattended $layout-root installation"
   "${QEMU[@]}" >"$WORK/install.out" 2>"$WORK/install.err" &
   PID=$!
   set +e
@@ -61,7 +64,7 @@ for layout in "${LAYOUTS[@]}"; do
   rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then
-    log "[$layout] encrypted installation failed (result $rc)"
+    log "[$layout] storage-layout installation failed (result $rc)"
     show_serial_tail "$INSTALL_SERIAL" 180
     exit 1
   fi
@@ -73,7 +76,7 @@ for layout in "${LAYOUTS[@]}"; do
   PID=""
 
   # Host-side layout verification before boot: ESP (512 MiB), /boot (1024 MiB,
-  # unencrypted ext4), and the remaining space for LUKS/LVM root.
+  # unencrypted ext4), and the remaining space for the root container/LVM PV.
   parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/partitions.txt"
   part_count="$(wc -l < "$WORK/partitions.txt" | tr -d ' ')"
   [ "$part_count" -eq 3 ] || die "[$layout] expected 3 partitions (ESP, /boot, root container), found $part_count"
@@ -92,7 +95,7 @@ for layout in "${LAYOUTS[@]}"; do
   awk -F: '$1 == 3 {
     s=$2; gsub(/[^0-9.]/, "", s)
     if (s + 0 < 1525 || s + 0 > 1550) exit 1
-  }' "$WORK/partitions.txt" || die "[$layout] encrypted root partition does not start after /boot"
+  }' "$WORK/partitions.txt" || die "[$layout] root container partition does not start after /boot"
   log "[$layout] Host layout verified: p1 ESP fat32 (512 MiB), p2 ext4 /boot (1024 MiB), p3 root container"
 
   # Boot with the NVRAM state written by the installer (the normal installed path).
@@ -100,22 +103,43 @@ for layout in "${LAYOUTS[@]}"; do
   build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
   add_disk_args "$DISK" raw hd0 QEMU
   QEMU+=(-nic "user,model=e1000")
-  keyfile="$WORK/luks-passphrase"
-  umask 077
-  printf 'astra-test-luks-passphrase\n' > "$keyfile"
-  chmod 600 "$keyfile"
-  umask 022
-  log "[$layout] Booting installed encrypted Astra OS; initramfs unlock is exercised over serial"
-  if ! env LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
-    BOOT_TIMEOUT="${BOOT_TIMEOUT:-900}" STEP_TIMEOUT="${STEP_TIMEOUT:-120}" \
-    LUKS_KEY_FILE="$keyfile" ENCRYPTED_ROOT_CHECKS=1 ENCRYPTED_ROOT_EXPECT="$expect_root" \
-    ENCRYPTED_ROOT_LVM="$expect_lvm" \
+  boot_env=(
+    "LOGIN_HOSTNAME=astra-test"
+    "LOGIN_USER=astra"
+    "LOGIN_PASSWORD=astra-test"
+    "BOOT_TIMEOUT=${BOOT_TIMEOUT:-900}"
+    "STEP_TIMEOUT=${STEP_TIMEOUT:-120}"
+    "ENCRYPTED_ROOT_CHECKS=1"
+    "ENCRYPTED_ROOT_EXPECT=$expect_root"
+    "ENCRYPTED_ROOT_LVM=$expect_lvm"
+    "ENCRYPTED_ROOT_LUKS=$is_luks"
+  )
+  if [ "$is_luks" -eq 1 ]; then
+    keyfile="$WORK/luks-passphrase"
+    umask 077
+    printf 'astra-test-luks-passphrase\n' > "$keyfile"
+    chmod 600 "$keyfile"
+    umask 022
+    boot_env+=("LUKS_KEY_FILE=$keyfile")
+    log "[$layout] Booting installed encrypted Astra OS; initramfs unlock is exercised over serial"
+  else
+    log "[$layout] Booting installed LVM-root Astra OS; /boot is separate and root is activated from LVM"
+  fi
+  if ! env "${boot_env[@]}" \
     python3 "$SCRIPT_DIR/installed-login.py" "$WORK/boot.serial" -- "${QEMU[@]}"; then
-    log "[$layout] installed encrypted-root boot validation failed"
-    [ -f "$WORK/boot.serial" ] && tail -n 200 "$WORK/boot.serial" >&2
+    log "[$layout] installed root boot validation failed"
+    if [ -f "$WORK/boot.serial" ]; then
+      log "[$layout] boot diagnostics (cryptroot/cryptsetup/unlock/error lines):"
+      grep -aE 'cryptroot|cryptsetup|ALERT|Please unlock|Enter passphrase|BusyBox|Kernel panic|Gave up|dev/mapper' "$WORK/boot.serial" | tail -n 80 >&2 || true
+      tail -n 200 "$WORK/boot.serial" >&2
+    fi
     exit 1
   fi
-  grep -aqE 'Please unlock disk|Please enter passphrase|Enter passphrase' "$WORK/boot.serial" || die "[$layout] no initramfs LUKS unlock prompt observed in serial transcript"
-  log "[$layout] PASS: installed system unlocked LUKS2 at boot, mounted $expect_root, and passed LUKS/diagnostic/health checks"
+  if [ "$is_luks" -eq 1 ]; then
+    grep -aqE 'Please unlock disk|Please enter passphrase|Enter passphrase' "$WORK/boot.serial" || die "[$layout] no initramfs LUKS unlock prompt observed in serial transcript"
+    log "[$layout] PASS: installed system unlocked LUKS2 at boot, mounted $expect_root, and passed LUKS/diagnostic/health checks"
+  else
+    log "[$layout] PASS: installed system booted from LVM root, mounted $expect_root with separate /boot, and passed LVM/diagnostic/health checks"
+  fi
 done
-log "encrypted-root: PASS — layouts (${LAYOUTS[*]}) installed with separate /boot and booted with initramfs LUKS2 unlock on disposable QEMU disks."
+log "encrypted-root: PASS — layouts (${LAYOUTS[*]}) installed with separate /boot and booted on disposable QEMU disks."
