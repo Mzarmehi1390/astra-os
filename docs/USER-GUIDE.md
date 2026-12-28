@@ -236,7 +236,7 @@ for non-standard layouts `lvm2`, `cryptsetup`, and initramfs hooks.
   writes a normalized no-trailing-newline copy to a mode-0600 `/run` temp file
   so the keyslot matches the passphrase typed at the initramfs prompt, and
   removes the temp file afterwards. No key file is copied to the target;
-  `/etc/crypttab` contains `cryptroot UUID=<luks-uuid> none luks`.
+  `/etc/crypttab` contains `cryptroot UUID=<luks-uuid> none luks,initramfs`.
 - **Use unallocated space (free / dual boot)** — keeps every existing
   partition untouched and creates one new ext4 root partition inside the
   largest contiguous free region (standard), or a new `/boot` partition plus a
@@ -344,21 +344,24 @@ an msdos table with `/boot` as the first partition. Free-space non-standard
 installations need an existing ESP on UEFI and room for two new primary
 partitions (GPT, or msdos with at most two existing partitions), and at least
 `required root + 1 GiB` contiguous free space. The installer writes a keyless
-`/etc/crypttab` (`cryptroot UUID=<luks-uuid> none luks`), regenerates the
+`/etc/crypttab` (`cryptroot UUID=<luks-uuid> none luks,initramfs`, the
+`initramfs` option ensuring initramfs-tools includes the entry when the hook
+runs in a chroot), regenerates the
 target initramfs with the original initramfs-tools command
 (`update-initramfs.orig.initramfs-tools` when live-tools wraps
 `update-initramfs`) so the `cryptsetup-initramfs`/`lvm2` hooks run for the
 target layout, installs GRUB to read `/boot`, and verifies the mapper, crypttab,
 LVM LV, fstab entries and that every initramfs lists
-`conf/conf.d/cryptroot` before unmounting. Interactive installs use a mode-0600 temporary key
+`cryptroot/crypttab` before unmounting. Interactive installs use a mode-0600 temporary key
 file in `/run`; unattended installs use `--encryption-key-file FILE` (mode 0600
 recommended; group/other-writable files are refused; the first line is read,
 trailing CR/LF stripped and normalized to a mode-0600 no-newline temp file;
 only file paths—not the passphrase—are passed to `cryptsetup`). The
-passphrase is never stored on the target disk, logged or placed in argv. Encrypted-root installation and initramfs unlock are
-QEMU-verified on amd64 UEFI for both `luks` and `luks-lvm`; arm64 uses the same
-packages and signed Secure Boot chain design, but arm64 encrypted-root boot is
-not separately QEMU-verified in Cycle 7.
+passphrase is never stored on the target disk, logged or placed in argv. LVM-root
+installation/boot and encrypted-root installation/initramfs unlock are
+QEMU-verified on amd64 UEFI for `lvm`, `luks` and `luks-lvm`; arm64 uses the
+same packages and signed Secure Boot chain design, but arm64 LVM/encrypted-root
+boot is not separately QEMU-verified in Cycle 7.
 
 The image ships `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`,
 `xfsprogs` and `btrfs-progs`. LVM/RAID monitoring services
@@ -579,7 +582,8 @@ Details, data-loss rules and limits:
 - **Architecture and verification notes:** all commands are architecture
   independent and packaged for both amd64 and arm64. The storage safety QEMU
   suite (`storage.sh`, disposable `/dev/vdb` + loop devices) and the
-  encrypted-root QEMU suite (`encrypted-root.sh`, `luks` + `luks-lvm`) run on
+  LVM/encrypted-root QEMU suite (`encrypted-root.sh`, `lvm` + `luks` +
+  `luks-lvm`) run on
   amd64 UEFI in CI. arm64 builds include the same packages/tools and runs the
   installed image, but destructive storage fixtures, encrypted-root boot and
   the GRUB recovery-entry boot-selection test are amd64-QEMU-verified. Physical
@@ -711,13 +715,14 @@ performed: boot the installer in the firmware mode you intend to use.
   GRUB/EFI files and fallback loader, `sudoers`, first-boot marker and Astra
   userland. For LUKS/LVM layouts it also verifies the LUKS container format and
   UUID, active mapping, keyless crypttab entry, LVM LV, initramfs cryptroot
-  unlock configuration (`conf/conf.d/cryptroot` via `lsinitramfs` for every
+  unlock configuration (`cryptroot/crypttab` via `lsinitramfs` for every
   initrd) and the signed early GRUB config's
   boot/root filesystem UUID. Encrypted cleanup on failure unmounts recursively,
   deactivates the created VG and closes the LUKS mapping; the passphrase is not
-  persisted. Encrypted-root installation and boot (initramfs unlock + login +
-  mapper/crypttab/health checks) are QEMU-verified on amd64 UEFI for both
-  `luks` and `luks-lvm`; arm64 encrypted-root boot is not separately verified.
+  persisted. LVM-root and encrypted-root installation and boot (LVM root,
+  separate `/boot`, initramfs unlock + login + mapper/crypttab/health checks)
+  are QEMU-verified on amd64 UEFI for `lvm`, `luks` and `luks-lvm`; arm64
+  LVM/encrypted-root boot is not separately verified.
 - Installed systems get a fresh machine-id, a normal login prompt on `tty1`
   (no live autologin), locked root password login, a standard sudo setup, and
   the narrow `astra-tui` group rules.

@@ -143,7 +143,7 @@ if grep -qE -- '--encryption-passphrase|luks-passphrase.*argv|key_content' packa
 else
   ok "LUKS key material is passed via key file paths, never argv"
 fi
-grep -qF '%s UUID=%s none luks' packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || err "crypttab entry does not use a keyless luks mapping"
+grep -qF '%s UUID=%s none luks,initramfs' packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || err "crypttab entry does not use a keyless luks mapping with initramfs inclusion"
 grep -qF 'storage_raid_diagnose' "$SLIB" || err "RAID diagnostics missing"
 grep -qF 'storage_cmd_recover' "$SLIB" || err "storage recovery diagnostics missing"
 ok "storage safety guards, atomic fstab rollback, LUKS key handling and account DB checks verified"

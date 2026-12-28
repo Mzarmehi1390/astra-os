@@ -193,7 +193,7 @@ grep -q -- '--encryption-key-file' packages/astra-installer/rootfs/usr/bin/astra
 grep -q 'luks_crypttab_entry' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not generate a keyless crypttab"
 grep -q 'luksFormat --batch-mode --type luks2' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks LUKS2 format"
 grep -q 'verify_initrd' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks initramfs cryptroot verification"
-grep -q 'conf/conf.d/cryptroot' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer initramfs verification does not check cryptroot config"
+grep -q 'cryptroot/crypttab' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer initramfs verification does not check cryptroot config"
 grep -q 'update-initramfs.orig.initramfs-tools' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not bypass the live-tools update-initramfs wrapper"
 grep -q 'esp_partition_number_from_parted' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks robust ESP partition detection"
 grep -q 'luks_crypttab_entry' tests/unit/test-installer.sh || err "installer layout unit tests missing"

@@ -160,7 +160,7 @@ luks_crypttab_entry() {
   local name="${1:-}" uuid="${2:-}"
   [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || return 1
   [[ "$uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] || return 1
-  printf '%s UUID=%s none luks\n' "$name" "$uuid"
+  printf '%s UUID=%s none luks,initramfs\n' "$name" "$uuid"
 }
 
 # Report a key-file permission issue without reading or printing its contents.

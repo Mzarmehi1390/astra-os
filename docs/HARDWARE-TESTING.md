@@ -211,8 +211,9 @@ input. Record driver binding, firmware messages and an actual functional test.
       boot asks for the LUKS2 passphrase (for encrypted layouts), root mounts
       on the expected mapper, `astra-ctl health`/`boot-status`/`storage luks
       diagnose` pass, and that no key file was copied to the target. Record
-      firmware-specific GRUB/unlock behavior; arm64 encrypted boot and Secure
-      Boot-enforced encrypted layouts are currently QEMU-unverified.
+      firmware-specific GRUB/unlock behavior; arm64 LVM/encrypted boot and
+      Secure Boot-enforced separate-`/boot`/encrypted layouts are currently
+      QEMU-unverified.
 - [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI (and a
       separate `/boot` entry for non-standard layouts); run
       `astra-ctl storage fstab check`, read-only `sudo astra-ctl storage recover`

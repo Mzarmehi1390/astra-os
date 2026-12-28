@@ -2136,7 +2136,7 @@ storage_lvm_diagnose() {
     missing=1
   fi
   echo "Volume group completeness:"
-  out="$(vgs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_name,vg_attr,vg_pv_count,vg_missing_pv_count,vg_size 2>&1)"; rc=$?
+  out="$(vgs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_name,vg_attr,pv_count,vg_missing_pv_count,vg_size 2>&1)"; rc=$?
   if [ -n "$out" ]; then
     printf '%s\n' "$out" | sed 's/^/  /'
     while read -r name attr pvcount missingcount rest; do
@@ -2289,7 +2289,7 @@ storage_cmd_lvm() {
       out="$(pvs --config "$STORAGE_LVM_CONFIG" --noheadings -o pv_name,vg_name,pv_attr,pv_size,pv_free 2>&1)" || { printf '%s\n' "$out" | sed 's/^/  /'; echo "ASTRA-LVM-INSPECT: FAIL pvs_failed"; return 1; }
       if [ -n "$out" ]; then printf '%s\n' "$out" | sed 's/^/  /'; else echo "  (none)"; fi
       echo "Volume groups (name attr pvs missing size free extent seqno):"
-      out="$(vgs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_name,vg_attr,vg_pv_count,vg_missing_pv_count,vg_size,vg_free,vg_extent_size,vg_seqno 2>&1)" || { printf '%s\n' "$out" | sed 's/^/  /'; echo "ASTRA-LVM-INSPECT: FAIL vgs_failed"; return 1; }
+      out="$(vgs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_name,vg_attr,pv_count,vg_missing_pv_count,vg_size,vg_free,vg_extent_size,vg_seqno 2>&1)" || { printf '%s\n' "$out" | sed 's/^/  /'; echo "ASTRA-LVM-INSPECT: FAIL vgs_failed"; return 1; }
       if [ -n "$out" ]; then printf '%s\n' "$out" | sed 's/^/  /'; else echo "  (none)"; fi
       echo "Logical volumes (vg name attr size path):"
       out="$(lvs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_name,lv_name,lv_attr,lv_size,lv_path 2>&1)" || { printf '%s\n' "$out" | sed 's/^/  /'; echo "ASTRA-LVM-INSPECT: FAIL lvs_failed"; return 1; }

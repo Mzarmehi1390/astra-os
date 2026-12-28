@@ -136,13 +136,14 @@ Compatibility evaluation:
 
 - **amd64 Secure Boot**: design-compatible (same signed shim/GRUB, ext2/ext4
   boot filesystem support and early-config mechanism already verified under
-  enforcement on the standard layout). Encrypted-root install+boot (`luks` and
-  `luks-lvm`) is QEMU-verified on amd64 UEFI with Secure Boot off; Secure Boot
-  enforcement combined with encrypted root was not separately run in Cycle 7.
+  enforcement on the standard layout). LVM-root boot (`lvm`) and
+  encrypted-root install+boot (`luks` and `luks-lvm`) are QEMU-verified on
+  amd64 UEFI with Secure Boot off; Secure Boot enforcement combined with
+  separate-`/boot`/encrypted root was not separately run in Cycle 7.
 - **arm64 Secure Boot**: the same package set and early-config design are
   present, and arm64 Secure Boot standard-layout validation still passes;
-  arm64 encrypted-root boot (with or without Secure Boot enforcement) is not
-  separately QEMU-verified. Physical firmware is unverified on both
+  arm64 LVM/encrypted-root boot (with or without Secure Boot enforcement) is
+  not separately QEMU-verified. Physical firmware is unverified on both
   architectures.
 
 The initramfs and `/boot` files are not covered by disk encryption; only the

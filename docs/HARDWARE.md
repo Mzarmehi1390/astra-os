@@ -99,9 +99,10 @@ image:
   verify/restore/diagnostics, explicit RAID create/assemble/stop/diagnostics,
   filesystem checks/repair for ext2/3/4, vfat, xfs and btrfs, and read-only
   recovery diagnostics. QEMU verifies all of these on disposable disks and
-  verifies `luks`/`luks-lvm` installed boot with initramfs unlock on amd64 UEFI.
+  verifies `lvm` LVM-root boot plus `luks`/`luks-lvm` installed boot with
+  initramfs unlock on amd64 UEFI.
   Real NVMe/SATA/USB controllers, physical RAID arrays, physical LUKS/TPM
-  unlock, arm64 encrypted-root boot and physical storage remain unverified.
+  unlock, arm64 LVM/encrypted-root boot and physical storage remain unverified.
   The installer's LVM fixture preservation test and all destructive storage
   fixtures are amd64-QEMU-verified; arm64 packages the same storage tools but
   does not run destructive storage fixtures.
@@ -142,10 +143,10 @@ image:
   target disk with mounted partitions and aborts if the layout changed after
   planning.
 - Disk health reporting requires optional tools not shipped in the image.
-- Storage safety/recovery commands and encrypted-root installation are
+- Storage safety/recovery commands and LVM/encrypted-root installation are
   QEMU-verified on disposable images (amd64 UEFI) only; physical NVMe/SATA/USB
-  controllers, physical RAID arrays, TPM/remote LUKS unlock, arm64 encrypted
-  root, and arm64 destructive storage fixtures remain unverified. Separate
+  controllers, physical RAID arrays, TPM/remote LUKS unlock, arm64
+  LVM/encrypted root, and arm64 destructive storage fixtures remain unverified. Separate
   `/boot` and LUKS/LVM roots are not handled by `astra-boot-repair` yet; native
   repair/format/resize operations remain data-loss risks.
 
@@ -159,7 +160,8 @@ image:
 - LVM fixture: `tests/qemu/lvm.sh amd64 <disk.img>`
 - Storage safety/recovery and LVM/LUKS/RAID/filesystem fixtures:
   `tests/qemu/storage.sh amd64`
-- Encrypted-root install+boot (luks, luks-lvm): `tests/qemu/encrypted-root.sh amd64`
+- LVM/encrypted-root install+boot (`lvm`, `luks`, `luks-lvm`):
+  `tests/qemu/encrypted-root.sh amd64`
 - GRUB recovery entry boot selection: `tests/qemu/grub-recovery.sh amd64`
 - Secure Boot: `tests/qemu/secureboot.sh <amd64|arm64>`
 - UEFI recovery: `tests/qemu/recovery.sh amd64`

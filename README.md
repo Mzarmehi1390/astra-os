@@ -91,9 +91,10 @@ and from normal getty logins on `tty2` and above.
   keep a pre-restore safety backup, require `--force` to replace valid differing
   data, roll back on failure and never invent or print password hashes.
 - **Testing:** QEMU fixtures use disposable disks only (including `/dev/vdb`
-  and loop images); host storage is never modified. Encrypted-root install and
-  initramfs unlock are QEMU-verified on amd64 UEFI (`luks` and `luks-lvm`);
-  arm64 encrypted-root boot is not separately QEMU-verified, and physical
+  and loop images); host storage is never modified. LVM-root boot and
+  encrypted-root install/initramfs unlock are QEMU-verified on amd64 UEFI
+  (`lvm`, `luks` and `luks-lvm`); arm64 LVM/encrypted-root boot is not
+  separately QEMU-verified, and physical
   storage/hardware remains unverified.
 
 ## Repository layout

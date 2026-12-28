@@ -376,9 +376,10 @@ The following are exercised automatically in CI/QEMU:
   privacy; RAID create/members/stop/explicit assemble with UUID mismatch guard
   and degraded diagnostics; ext2/3/xfs/btrfs mkfs and clean check/repair;
   read-only recovery diagnostics on clean and invalid-fstab systems; and
-  encrypted-root install+boot with initramfs unlock for `luks` and `luks-lvm`
-  on amd64 UEFI (`encrypted-root.sh`). arm64 encrypted-root boot and Secure
-  Boot-enforced encrypted layouts are not separately QEMU-verified.
+  LVM-root (`lvm`) boot plus encrypted-root install+boot with initramfs unlock
+  for `luks` and `luks-lvm` on amd64 UEFI (`encrypted-root.sh`). arm64
+  LVM/encrypted-root boot and Secure Boot-enforced encrypted layouts are not
+  separately QEMU-verified.
 - QEMU live tests verify the machine-readable hwinfo check and MAC redaction
   inside the live system before running the full selftest.
 - QEMU portable USB tests boot with fresh NVRAM via the removable fallback
@@ -415,7 +416,7 @@ The following are exercised automatically in CI/QEMU:
   and pass only file paths to `cryptsetup` (`luksFormat --key-file`,
   `open --key-file`, then close the mapping). The temp file is removed on
   success and failure; the passphrase is not copied to the target,
-  `/etc/crypttab` contains no key path (`cryptroot UUID=<uuid> none luks`), and
+  `/etc/crypttab` contains no key path (`cryptroot UUID=<uuid> none luks,initramfs`), and
   installer logs record only layout status, not secret contents. Interactive
   passphrases must be at least 8 characters; the QEMU automation uses a
   mode-0600 host file and never places the passphrase in QEMU/installer argv.
@@ -495,10 +496,10 @@ The following are exercised automatically in CI/QEMU:
   Partition resize is limited to empty/ext2/3/4 partitions (offline); LVM
   shrink is limited to offline ext2/3/4 or empty LVs; xfs/btrfs grow is
   supported only when mounted with their tools; vfat/LUKS/LVM/RAID container
-  partitions cannot be resized by `partition resize`. LUKS encrypted-root
-  install/boot is implemented and QEMU-verified on amd64 UEFI for `luks` and
-  `luks-lvm`; arm64 encrypted-root boot, Secure Boot enforcement of encrypted
-  layouts, TPM/remote unlock, LUKS passphrase rotation UI, RAID automatic
+  partitions cannot be resized by `partition resize`. LVM-root (`lvm`) boot and
+  LUKS encrypted-root install/boot are implemented and QEMU-verified on amd64
+  UEFI for `luks` and `luks-lvm`; arm64 LVM/encrypted-root boot, Secure Boot
+  enforcement of encrypted layouts, TPM/remote unlock, LUKS passphrase rotation UI, RAID automatic
   repair, Btrfs subvolume/LVM thin/snapshot management and `astra-boot-repair`
   for separate `/boot` or LUKS/LVM roots are not covered. Destructive storage
   operations are QEMU-verified only on amd64 with disposable disk/loop images;

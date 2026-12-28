@@ -238,7 +238,7 @@ filesystems, partitioning, bootloading or copying itself:
   entry), target initramfs regeneration with
   `update-initramfs.orig.initramfs-tools` when live-tools provides the wrapper
   (after verifying `cryptsetup-initramfs`/`lvm2` are installed in the target for
-  those layouts and requiring `conf/conf.d/cryptroot` in every encrypted-layout
+  those layouts and requiring `cryptroot/crypttab` in every encrypted-layout
   initrd), `grub-install`, `update-grub`
   (with `os-prober`, which also emits the packaged GRUB `41_astra_recovery`
   single-user recovery entry and supports separate `/boot`), a UEFI fallback
@@ -525,9 +525,10 @@ a separately configured GRUB/firmware password (see SECURITY.md).
   stop/explicit assemble/degraded diagnostics, read-only recovery diagnostics,
   missing-utility paths, device disappearance, and account database
   backup/validation/tampered-backup/force-guard/corrupt-current/rollback
-  recovery. `encrypted-root.sh` installs `luks` and `luks-lvm` layouts on
-  disposable UEFI disks and boots the installed system through the initramfs
-  LUKS prompt to verify mapper/crypttab/LVM/health. `lvm.sh` with `LVM_TESTS=1`
+  recovery. `encrypted-root.sh` installs `lvm`, `luks` and `luks-lvm` layouts on
+  disposable UEFI disks, boots the LVM-root system directly and boots encrypted
+  systems through the initramfs LUKS prompt to verify mapper/crypttab/LVM/health.
+  `lvm.sh` with `LVM_TESTS=1`
   verifies LVM status, VG/LV activation/deactivation and mapper devices on the
   preserved fixture. The GRUB recovery harness (`grub-recovery.sh` +
   `grub-recovery-boot.py`) verifies recovery entry boot selection via
@@ -541,7 +542,7 @@ a separately configured GRUB/firmware password (see SECURITY.md).
 
 - **amd64**: native Debian architecture; BIOS and UEFI ISO boot; installments
   support BIOS (`i386-pc`) and UEFI (`x86_64-efi`). Storage operations, the
-  encrypted-root install/boot tests (`luks`, `luks-lvm`) and the GRUB
+  LVM/encrypted-root install/boot tests (`lvm`, `luks`, `luks-lvm`) and the GRUB
   recovery-entry boot-selection QEMU tests are amd64-UEFI-verified.
 - **arm64**: separate target built by foreign bootstrap; UEFI-only boot with
   GRUB `arm64-efi`, generic arm64 kernel and Debian firmware packages. Not
@@ -550,7 +551,7 @@ a separately configured GRUB/firmware password (see SECURITY.md).
   QEMU with AAVMF/UEFI firmware; storage commands, `lvm2`, `cryptsetup-bin`,
   `cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs`, `parted`,
   `e2fsprogs` and `dosfstools` are packaged/present in the arm64 image and
-  compile/unit-verified. Destructive storage fixtures, encrypted-root boot and
+  compile/unit-verified. Destructive storage fixtures, LVM/encrypted-root boot and
   recovery-entry boot selection are not separately run on arm64 (the kernel
   and generic UEFI path are exercised by the arm64 install/live tests). The
   signed Secure Boot chain design is unchanged for separate `/boot` (early

@@ -1480,7 +1480,7 @@ verify_installation() {
     elif [ "$(cryptsetup luksUUID "$DATA_PART" 2>/dev/null | tr -d '[:space:]')" != "$LUKS_UUID" ]; then
       ok=0; log "VERIFY FAIL: LUKS container UUID changed"
     fi
-    if [ ! -s "$MNT/etc/crypttab" ] || ! grep -q "^$LUKS_MAPPING UUID=$LUKS_UUID none luks$" "$MNT/etc/crypttab" 2>/dev/null; then
+    if [ ! -s "$MNT/etc/crypttab" ] || ! grep -q "^$LUKS_MAPPING UUID=$LUKS_UUID none luks,initramfs$" "$MNT/etc/crypttab" 2>/dev/null; then
       ok=0; log "VERIFY FAIL: crypttab entry for $LUKS_MAPPING missing or wrong"
     fi
     if ! cryptsetup status "$LUKS_MAPPING" 2>/dev/null | grep -q 'is active'; then
@@ -1491,8 +1491,8 @@ verify_installation() {
       while IFS= read -r verify_initrd; do
         [ -n "$verify_initrd" ] || continue
         initrd_count=$((initrd_count + 1))
-        if ! in_target lsinitramfs "/boot/$(basename "$verify_initrd")" 2>/dev/null | grep -q 'conf/conf.d/cryptroot'; then
-          ok=0; log "VERIFY FAIL: initramfs $(basename "$verify_initrd") does not contain the cryptroot unlock configuration (conf/conf.d/cryptroot)"
+        if ! in_target lsinitramfs "/boot/$(basename "$verify_initrd")" 2>/dev/null | grep -qE 'cryptroot/crypttab|conf/conf\.d/cryptroot'; then
+          ok=0; log "VERIFY FAIL: initramfs $(basename "$verify_initrd") does not contain the cryptroot unlock configuration (cryptroot/crypttab)"
         fi
       done < <(find "$MNT/boot" -maxdepth 1 -type f -name 'initrd.img-*' -size +0c -print 2>/dev/null)
       if [ "$initrd_count" -eq 0 ]; then

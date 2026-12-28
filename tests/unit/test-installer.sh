@@ -123,7 +123,7 @@ for layout in lvm luks-lvm; do check_ok storage_layout_uses_lvm "$layout"; done
 for layout in standard lvm; do check_fail storage_layout_uses_luks "$layout"; done
 for layout in luks luks-lvm; do check_ok storage_layout_uses_luks "$layout"; done
 assert_eq "$(luks_crypttab_entry cryptroot 11111111-2222-3333-4444-555555555555)" \
-  "cryptroot UUID=11111111-2222-3333-4444-555555555555 none luks" "crypttab entry rendering"
+  "cryptroot UUID=11111111-2222-3333-4444-555555555555 none luks,initramfs" "crypttab entry rendering"
 check_fail luks_crypttab_entry Bad/Name 11111111-2222-3333-4444-555555555555
 check_fail luks_crypttab_entry cryptroot not-a-uuid
 printf 'luks-passphrase\n' > "$TMP/key-600"; chmod 600 "$TMP/key-600"

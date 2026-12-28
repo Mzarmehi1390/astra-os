@@ -27,7 +27,7 @@ in OVMF/AAVMF; they do not prove physical hardware compatibility.
 | Syntax | `bash tests/check-syntax.sh` | `bash -n` for scripts/hooks/Astra tools (including `storage-lib.sh` and storage/GRUB QEMU scripts), `sh -n` for profile and GRUB recovery generator |
 | Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package policy (no X11/Wayland, `firmware-mediatek`, signed shim/GRUB lists, `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs`), boot cmdline, Secure Boot build metadata, installer pre-write/whole-disk/`--password-file`/`--storage-layout`/`--encryption-key-file`/crypttab/LUKS2/initramfs verification, hwinfo machine/redaction markers, boot-repair validation/kernel restore, autotest actions, benchmark status, HTTPS/peer verification/sysctls, core/storage markers/dispatchers, LVM/RAID monitoring units disabled, TUI storage/LVM/LUKS/RAID/recovery jobs, and QEMU storage/encrypted-root test wiring |
 | Security audit | `bash tests/security-audit.sh` | Command-specific NOPASSWD sudoers, root lock, HTTPS/APT signature + Verify-Peer/Host, hardening sysctls, no SSH/graphical stack, networkd/LVM/RAID monitoring units disabled, diagnostic redaction/no credential files/no shadow-hash copying, mode 0600, PTY privilege drop/SUDO scrub, Wi-Fi/user password stdin, installer password-file/pre-write/whole-disk/temporary encryption key mode, keyless crypttab, key-file-only LUKS operations/no key material in argv/output, LUKS key-file permission checks, LUKS/header/LVM metadata backup modes, partition/LVM/LUKS/RAID dependency and unknown-array guards, boot-repair ownership, benchmark/recovery regression checks, last-admin/system-group/unlock/no-hash/lock guards, GRUB recovery no-password disclosure, no world-writable rootfs, release globs |
-| Installer helper unit tests | `bash tests/unit/test-installer.sh` | Username/hostname/password/fullname validation, `read_password_file`, partition paths, parted free-region/table parsing, required-space computation, storage-layout predicates, keyless crypttab rendering, key-file permission classification (0400/0600/0644/0666/empty/missing) |
+| Installer helper unit tests | `bash tests/unit/test-installer.sh` | Username/hostname/password/fullname validation, `read_password_file`, partition paths, parted free-region/table and ESP partition parsing, required-space computation, storage-layout predicates, keyless crypttab rendering, key-file permission classification (0400/0600/0644/0666/empty/missing) |
 | Core helper unit tests | `bash tests/unit/test-core.sh` | Name/group/fullname/password validation, permission bits, account metadata/shadow/userdb audits, fstab audit/render, filesystem checker/argument mapping, parted free-region/partition path, GRUB audit including separate-`/boot` recovery entries, flock lock detection, LVM name/mapper helpers, LUKS1/LUKS2 keyslot parsing, GPT/msdos partition type validation, `/proc/mdstat` healthy/degraded summaries |
 | ShellCheck | `shellcheck -x …` (CI) | Shell errors in scripts, tests, hooks and Astra utilities (including `storage-lib.sh`) |
 | QEMU live boot | `tests/qemu/live-boot.sh` (CI amd64 BIOS/UEFI, arm64 UEFI) | Real ISO boots; live `astra-ctl hwinfo --machine` mode-0600/format/redaction check passes; `astra-selftest` passes |
@@ -39,7 +39,7 @@ in OVMF/AAVMF; they do not prove physical hardware compatibility.
 | QEMU Windows-like dual-boot | `tests/qemu/windows-dualboot.sh` (CI amd64 UEFI) | Windows-like GPT fixture (`EFI/Microsoft/Boot` placeholders, MSR, simulated Windows volume, BitLocker-style raw partition); all partitions/ESP files/fallback/raw bytes preserved; installed Astra passes full validation. Placeholder fixture only; not real Windows/BitLocker boot/decryption |
 | QEMU LVM storage | `tests/qemu/lvm.sh` (CI amd64 UEFI, `LVM_TESTS=1`) | ESP + LVM PV/VG/LV fixture; installer logs detection, preserves PV partition/raw bytes, creates separate plain ext4 root; installed Astra passes full validation; `astra-ctl storage lvm status/activate/deactivate` tested on the preserved VG/LV with `/dev/mapper` verification and missing/invalid target failures |
 | QEMU storage safety | `tests/qemu/storage.sh` + `storage-guest.sh` (CI amd64 UEFI) | Disposable installed disk `/dev/vda` + blank 2 GiB `/dev/vdb` + loop images only. Tests storage status/recovery diagnostics, fstab invalid fixtures/atomic add/remove/restore/rollback, ext4/vfat corruption/repair and ext2/3/xfs/btrfs mkfs+clean check/repair on loop devices, GPT/MS-DOS partition list/free/verify/create/delete, set-flag/set-type, filesystem-aware resize shrink/grow (empty + ext4), mounted/system-disk/holder guards, swap partition/file lifecycle, LVM PV/VG/LV create/extend/reduce/remove with filesystem resize, metadata backup/restore and missing-PV diagnostics on loop devices, LUKS2 dump/diagnose/add-key/change-key/kill-slot/header backup/verify/restore and key privacy/last-keyslot guards, RAID create/members/stop/explicit assemble/degraded diagnostics on loop devices, missing utilities/interrupted cleanup/device disappearance and account DB backup/tamper/force-guard/corrupt-current/restore/rollback workflows |
-| QEMU encrypted root | `tests/qemu/encrypted-root.sh` (CI amd64 UEFI) | Installs `luks` and `luks-lvm` layouts unattended with a mode-0600 key file; verifies host partition layout (ESP 512 MiB, ext4 `/boot` 1024 MiB, root container); boots each installed system and unlocks the LUKS2 container through the initramfs prompt over serial; verifies root mapper (`cryptroot` or `astra-root`), keyless crypttab, separate `/boot`, no persisted key file, LVM LV (for `luks-lvm`), `storage luks diagnose`, `storage fstab check`, `health` and `boot-status` |
+| QEMU LVM/encrypted root | `tests/qemu/encrypted-root.sh` (CI amd64 UEFI) | Installs `lvm`, `luks` and `luks-lvm` layouts unattended (encrypted layouts with a mode-0600 key file); verifies host partition layout (ESP 512 MiB, ext4 `/boot` 1024 MiB, root container/LVM partition); boots each installed system (unlocking LUKS2 through the initramfs prompt over serial for encrypted layouts); verifies root mapper (`cryptroot` or `astra-root`), separate `/boot`, no persisted key file, keyless crypttab/LUKS mapping (for `luks`/`luks-lvm`), LVM LV (for `lvm`/`luks-lvm`), `storage lvm`/`luks diagnose`, `storage fstab check`, `health` and `boot-status` |
 | QEMU GRUB recovery entry | `tests/qemu/grub-recovery.sh` + `grub-recovery-boot.py` (CI amd64 UEFI) | Installs once, boots normally and verifies systemd/cmdline/kernel/initrd/recovery entry/signed EFI files and prerequisite-missing generator behavior, arms `grub-reboot`, boots with fresh UEFI NVRAM into `init=/bin/bash`, verifies bash PID 1, cmdline (`init=/bin/bash`, `root=UUID=`), ext4 root rw, installed kernel/initramfs, writes a marker, powers off, then boots normally and verifies persisted marker, systemd PID 1, normal cmdline and consumed `next_entry` |
 | QEMU Secure Boot | `tests/qemu/secureboot.sh` (CI amd64 UEFI + arm64 UEFI) | Live ISO under enforced Secure Boot (`SecureBoot=1`) + live selftest; installer signed-chain verification; full installed validation under enforced Secure Boot with fresh Microsoft-keyed NVRAM; signed kernel package reinstall + GRUB update; post-update Secure Boot boot; corrupted-fallback negative test. Portable USB SB run included in both jobs |
 | QEMU UEFI recovery | `tests/qemu/recovery.sh` (CI amd64 UEFI) | Six boot failures (missing grub.cfg, invalid root UUID, broken initramfs reference, missing EFI loaders with explicit `--root /dev/vda2`, incomplete bootloader, missing kernel+initramfs); live `astra-boot-repair` repairs each, asserts `firmware=uefi chain=signed`, repaired disk boots to login under fresh NVRAM; wrong `--root` (ESP) fails safely with clear error and system still boots |
@@ -82,9 +82,9 @@ in OVMF/AAVMF; they do not prove physical hardware compatibility.
 15. `recovery-entry-amd64` — GRUB recovery entry boot selection via
     `grub-reboot`, recovery-environment verification, persistence marker and
     normal boot verification.
-16. `encrypted-root-amd64` — encrypted-root install+boot on disposable UEFI
-    disks for `luks` and `luks-lvm`, initramfs LUKS unlock over serial,
-    mapper/crypttab/LVM/health verification.
+16. `encrypted-root-amd64` — LVM/LUKS/LUKS+LVM root install+boot on
+    disposable UEFI disks for `lvm`, `luks` and `luks-lvm`, initramfs LUKS
+    unlock over serial, mapper/crypttab/LVM/health verification.
 17. `qemu-arm64` — UEFI live boot/selftest/hwinfo, persistence, whole-disk and
     free-space installs + full installed validation, live benchmark.
 18. `release-integrity` — verifies both architecture artifacts/checksums/
@@ -100,18 +100,18 @@ resize and metadata backup/restore/missing-PV diagnostics, LUKS keyslot/
 passphrase/header backup/verify/restore and diagnosis, RAID create/assemble/
 stop/members/degraded diagnostics, ext2/3/4/vfat/xfs/btrfs/swap coverage,
 read-only `storage recover`, installer `standard|lvm|luks|luks-lvm` layouts
-with separate `/boot` and encrypted-root boot, TUI LVM/LUKS/RAID/recovery
-jobs, and disposable QEMU tests including LUKS/LUKS+LVM install+boot with
-initramfs unlock. Evidence levels for Cycle 7: **implemented + unit-tested**
-(all new core/installer helpers, shell syntax, config/security audit, TUI
-status job specs), **QEMU-verified on amd64 UEFI with disposable disks**
-(every destructive/repair/encryption/RAID operation exercised in
-`storage-guest.sh`; encrypted-root unlock+boot in `encrypted-root.sh`),
-**built for both architectures** (ISO builds include the new packages), and
-**not physically verified**; arm64 destructive storage fixtures and
-encrypted-root boot are not separately run, `astra-boot-repair` does not yet
-handle separate `/boot` or LUKS/LVM roots, and physical hardware/RAID
-controllers remain unverified._
+with separate `/boot`, LVM-root boot and encrypted-root unlock+boot, TUI
+LVM/LUKS/RAID/recovery jobs, and disposable QEMU tests including
+LVM/LUKS/LUKS+LVM install+boot with initramfs unlock. Evidence levels for
+Cycle 7: **implemented + unit-tested** (all new core/installer helpers, shell
+syntax, config/security audit, TUI status job specs), **QEMU-verified on amd64
+UEFI with disposable disks** (every destructive/repair/encryption/RAID
+operation exercised in `storage-guest.sh`; `lvm`, `luks` and `luks-lvm`
+install+boot in `encrypted-root.sh`), **built for both architectures** (ISO
+builds include the new packages), and **not physically verified**; arm64
+destructive storage fixtures, arm64 LVM/encrypted-root boot are not separately
+run, `astra-boot-repair` does not yet handle separate `/boot` or LUKS/LVM
+roots, and physical hardware/RAID controllers remain unverified._
 
 | Area | amd64 | arm64 |
 |---|---|---|
@@ -124,7 +124,7 @@ controllers remain unverified._
 | Storage safety/recovery fixtures | QEMU-verified on disposable `/dev/vdb`/loop disks: all operations listed in the storage-safety row above, plus recovery diagnostics and failure guard checks | Same code/packages built and unit-tested; destructive storage QEMU fixture not separately run |
 | Partition/LVM/LUKS/RAID/FS coverage | QEMU-verified: partition free/verify/resize/set-flag/set-type; LVM lifecycle/metadata/missing PV; LUKS keyslots/passphrase/header; RAID create/assemble/stop/degraded; ext2/3/xfs/btrfs mkfs/fsck; ext4/vfat corruption repair | Not covered in QEMU |
 | LVM fixture preservation | QEMU-verified PV preservation + `storage lvm` status/activate/deactivate on fixture | Not covered in QEMU |
-| Encrypted root install + boot | QEMU-verified on amd64 UEFI for `luks` and `luks-lvm` (initramfs unlock prompt over serial, mapper/crypttab/LVM/health checks) | Not separately QEMU-verified; same packages/Secure Boot early-config design |
+| LVM/encrypted root install + boot | QEMU-verified on amd64 UEFI for `lvm`, `luks` and `luks-lvm` (separate `/boot`, LVM-root boot and initramfs LUKS unlock prompt over serial, mapper/crypttab/LVM/health checks) | Not separately QEMU-verified; same packages/Secure Boot early-config design |
 | Portable USB | QEMU-verified install/fallback/persistence; host SHA-256 unchanged; Secure Boot variant | QEMU-verified install/fallback/persistence; Secure Boot variant under AAVMF |
 | Existing Debian dual-boot | QEMU-verified real Debian fixture | Not covered |
 | Windows-like fixture | QEMU-verified preservation (not real Windows/BitLocker) | Not covered |
@@ -155,10 +155,11 @@ controllers remain unverified._
   (partitions including resize/flags/type, LVM lifecycle/resizing/metadata/
   missing-PV, LUKS keyslots/header, RAID create/assemble/stop/degraded,
   ext2/3/xfs/btrfs mkfs/fsck, recovery diagnostics) are QEMU-verified on
-  amd64 UEFI with disposable `/dev/vdb` and loop devices. Encrypted-root
-  install+boot is QEMU-verified on amd64 UEFI for `luks` and `luks-lvm`;
-  arm64 encrypted-root boot, arm64 destructive storage fixtures and physical
-  storage hardware are not verified. `astra-boot-repair` remains scoped to
+  amd64 UEFI with disposable `/dev/vdb` and loop devices. LVM-root and
+  encrypted-root install+boot are QEMU-verified on amd64 UEFI for `lvm`,
+  `luks` and `luks-lvm`; arm64 LVM/encrypted-root boot, arm64 destructive
+  storage fixtures and physical storage hardware are not verified.
+  `astra-boot-repair` remains scoped to
   standard single-root layouts (separate `/boot` and LUKS/LVM roots are not
   repaired by it). BIOS dual-boot with a real second OS is not validated.
   LVM/LUKS/RAID CLI operations are not exposed as TUI mutation dialogs beyond
@@ -176,7 +177,7 @@ controllers remain unverified._
   installer invokes the original `update-initramfs.orig.initramfs-tools` when
   present in the target chroot (falling back to `update-initramfs`), so the
   installed kernel/initramfs pair is regenerated for the target layout. Encrypted
-  layouts verify every target initrd lists `conf/conf.d/cryptroot` via
+  layouts verify every target initrd lists `cryptroot/crypttab` via
   `lsinitramfs` before unmounting.
 - The release publishing job is defined but has not yet run (no `v*` tag has
   been pushed). No tag or GitHub release was created in Cycles 1–5.
