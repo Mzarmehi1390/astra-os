@@ -581,7 +581,7 @@ check_out /tmp/astra-luks-dump3.txt 'mappings=astra-test'
 run_out /tmp/astra-luks-diag2.txt astra-ctl storage luks diagnose /dev/vdb4
 check_out /tmp/astra-luks-diag2.txt 'state=unlocked'
 check_out /tmp/astra-luks-diag2.txt 'LUKS-DIAGNOSE: PASS'
-expect_fail_rc_grep 1 'has dependent device-mapper holders' astra-ctl storage partition resize /dev/vdb4 --size 100 --yes
+expect_fail_rc_grep 1 'has dependent device-mapper/LVM/RAID holders' astra-ctl storage partition resize /dev/vdb4 --size 100 --yes
 expect_fail_rc_grep 1 'is in use (active mapping' astra-ctl storage luks restore-header /dev/vdb4 --file /tmp/astra-luks-header.img --yes
 run_out /tmp/astra-mkfs-luks.txt astra-ctl storage mkfs /dev/mapper/astra-test --fstype ext4 --label LUKSFS --yes
 check_out /tmp/astra-mkfs-luks.txt 'ASTRA-MKFS: PASS'
@@ -693,11 +693,11 @@ check_out /tmp/astra-recover-clean.txt 'ASTRA-RECOVERY: PASS'
 chmod 600 /tmp/astra-recover-bad-fstab
 expect_fail_rc_grep 1 'ASTRA-RECOVERY: FAIL' astra-ctl storage recover --fstab /tmp/astra-recover-bad-fstab
 check_last 'Recovery guidance'
-touch /etc/.fstab-interrupted-test
+touch /etc/.fstab.interrupted-test
 run_out /tmp/astra-recover-temp.txt astra-ctl storage recover
 check_out /tmp/astra-recover-temp.txt 'interrupted storage-operation temp files'
 check_out /tmp/astra-recover-temp.txt 'ASTRA-RECOVERY: PASS'
-rm -f /etc/.fstab-interrupted-test /tmp/astra-recover-bad-fstab
+rm -f /etc/.fstab.interrupted-test /tmp/astra-recover-bad-fstab
 run_out /tmp/astra-recover-final.txt astra-ctl storage recover
 check_out /tmp/astra-recover-final.txt 'ASTRA-RECOVERY: PASS'
 say "storage recovery diagnostics and failure guidance OK"
