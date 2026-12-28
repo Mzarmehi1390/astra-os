@@ -3,9 +3,11 @@
 The Cycle 4 tables below are measured by `astra-bench` inside booted Astra OS
 systems in the Cycle 4 CI validation run for product-code commit `1aaac4f`
 (follow-up documentation commits changed no benchmark-affecting code); Cycle 7
-measurements are recorded in the Cycle 7 section above. Nothing is estimated
-or hard-coded in the product; `astra-bench` reads `/proc`, `df`, `dpkg-query`,
-`ps`, `systemctl` and times the real `astra-tui` binary.
+measurements were recorded in the CI validation run for product-code commit
+`4e844b6` (a follow-up documentation commit changed no benchmark-affecting
+code). Nothing is estimated or hard-coded in the product; `astra-bench` reads
+`/proc`, `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui`
+binary.
 
 ## Cycle 7 changes
 
@@ -40,41 +42,41 @@ storage QEMU test. The changes are:
 ### Cycle 7 measured results
 
 Measured by `astra-bench` inside booted Cycle 7 CI QEMU systems (amd64/arm64,
-2 vCPUs, 2048 MiB, TCG); comparison is against the Cycle 6 baseline commit
-`f15c0d2` measured with the same harness.
+2 vCPUs, 2048 MiB, TCG) for product-code commit `4e844b6`; comparison is
+against the Cycle 6 baseline commit `f15c0d2` measured with the same harness.
 
 | Metric | Cycle 6 baseline | Cycle 7 | Change |
 |---|---:|---:|---:|
 | amd64 installed packages | 345 | 363 | +18 |
 | amd64 installed `dpkg` size | 1,380,809 KiB | 1,452,691 KiB | +71,882 KiB (~70.2 MiB, +5.2 %) |
-| amd64 installed root used (LVM-job sample) | 1,599,564 KiB | 1,676,556 KiB | +76,992 KiB (~75.2 MiB, +4.8 %) |
+| amd64 installed root used (LVM-job sample) | 1,599,564 KiB | 1,676,548 KiB | +76,984 KiB (~75.2 MiB, +4.8 %) |
 | arm64 installed packages | 343 | 361 | +18 |
 | arm64 installed `dpkg` size | 1,756,305 KiB | 1,831,026 KiB | +74,721 KiB (~73.0 MiB, +4.3 %) |
-| arm64 installed root used | 2,105,948 KiB | 2,186,812 KiB | +80,864 KiB (~79.0 MiB, +3.8 %) |
-| amd64 live memory used | Cycle 4: 241,632 KiB | 234,488 KiB (11.6 %) | within variance |
-| arm64 live memory used | 145,236 KiB (7.2 %) | 164,480 KiB (8.2 %) | +19,244 KiB (~18.8 MiB) |
-| amd64 installed memory used | 242,880 KiB (12.1 %) | 232,552–250,356 KiB (11.5–12.4 %) | within variance |
-| arm64 installed memory used | 148,640 KiB (7.4 %) | 153,500–161,908 KiB (7.6–8.0 %) | +~5–13 MiB |
-| amd64 live idle CPU median | Cycle 4: 2.48 % | 2.43 % (1.93–17.56 %) | unchanged |
-| arm64 live idle CPU median | 2.44 % (1.46–11.00 %) | 2.46 % (1.47–7.39 %) | unchanged |
-| amd64 installed idle CPU median | 0.99 % (0.98–0.99 %) | 1.46–1.94 % (min 0.98, max 4.39 %) | within variance |
-| arm64 installed idle CPU median | 1.47 % (0.98–4.39 %) | 0.98–0.99 % (0.49–1.95 %) | within variance |
-| Running services (installed/live) | 13 / 12 | 13 / 12 | unchanged |
-| Enabled units (installed/live) | 35 / 36 | 39 / 40 before unit-disable policy; 35 / 36 with all four package-enabled units disabled and QEMU-asserted | unchanged with disable policy |
-| Processes (installed, amd64) | 98 | 102–105 | +4–7 from one-shot test setup |
+| arm64 installed root used | 2,105,948 KiB | 2,186,808 KiB | +80,860 KiB (~79.0 MiB, +3.8 %) |
+| amd64 live memory used | Cycle 4: 241,632 KiB | 241,352 KiB (12.0 %) | unchanged |
+| arm64 live memory used | 145,236 KiB (7.2 %) | 159,292 KiB (7.9 %) | +14,056 KiB (~13.7 MiB) |
+| amd64 installed memory used | 242,880 KiB (12.1 %) | 238,648–261,356 KiB (11.9–13.0 %) | within variance |
+| arm64 installed memory used | 148,640 KiB (7.4 %) | 160,432–163,072 KiB (8.0–8.1 %) | +~12–14 MiB |
+| amd64 live idle CPU median | Cycle 4: 2.48 % | 2.48 % (0.99–6.93 %) | unchanged |
+| arm64 live idle CPU median | 2.44 % (1.46–11.00 %) | 1.98 % (0.99–6.40 %) | unchanged |
+| amd64 installed idle CPU median | 0.99 % (0.98–0.99 %) | 1.46–1.47 % (min 0.98, max 5.29 %) | within variance |
+| arm64 installed idle CPU median | 1.47 % (0.98–4.39 %) | 0.99–1.47 % (min 0.98, max 1.96 %) | within variance |
+| Running services (installed/live) | 13–14 / 12 | 13–14 / 12 | unchanged (run-to-run variance) |
+| Enabled units (installed/live) | 35 / 36 | 35 / 36 | unchanged (four package-enabled units disabled and QEMU-asserted) |
+| Processes (installed, amd64) | 98 | 99–105 | run/test-setup variance |
 | Failed systemd units | 0 | 0 everywhere | unchanged |
 | `astra-tui` binary (amd64 / arm64) | 1,237,672 B / 1,184,792 B | 1,238,728 B / 1,184,792 B | +1,056 B (~1.0 KiB) / 0 |
-| `astra-tui --check` (installed) | 14 ms | 25–27 ms (amd64), 16–19 ms (arm64) | within <150 ms target |
-| Headless render selftest (installed) | 2,840 ms | 5,345–6,443 ms (amd64), 4,659–4,669 ms (arm64) | QEMU TCG variance, within <10 s target |
-| Terminal spawn / round-trip | 21 ms / 10 ms | 35–41 ms / 10 ms (amd64), 25–29 ms / 10 ms (arm64) | within <500/<200 ms targets |
-| Installed boot time (QEMU TCG) | 17.5 s amd64 / 26.2 s arm64 | 27.6–39.7 s amd64 / 18.9–19.9 s arm64 | host TCG variance; no new services |
+| `astra-tui --check` (installed / live) | 14 ms | 18–27 ms / 43 ms (amd64), 15–19 ms / 34 ms (arm64) | within <150 ms target |
+| Headless render selftest (installed / live) | 2,840 ms | 4,187–6,918 ms / 4,200 ms (amd64), 3,178–3,254 ms / 4,131 ms (arm64) | QEMU TCG variance, within <10 s target |
+| Terminal spawn / round-trip | 21 ms / 10 ms | 25–51 ms / 10–11 ms (amd64 installed), 42 ms / 10 ms (live), 21–22 ms / 10 ms (arm64 installed) | within <500/<200 ms targets |
+| Installed boot time (QEMU TCG) | 17.5 s amd64 / 26.2 s arm64 | 26.5–37.9 s amd64 / 16.0–16.2 s arm64 | host TCG variance; no new services |
 
 The footprint delta is fully attributable to the four storage packages and
 their library dependencies (tools and documentation only; no resident memory
 except filesystem cache). Disabling the package-installed mdcheck/XFS scrub
 timers and slice restores the installed/live enabled-unit counts to the Cycle 6
-baseline; the storage QEMU test fails if any of them is active or enabled.
-Physical-hardware measurements remain pending.
+baseline (measured 35/36 in the final run); the storage QEMU test fails if any
+of them is active or enabled. Physical-hardware measurements remain pending.
 
 ## Cycle 6 changes
 
