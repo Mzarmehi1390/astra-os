@@ -47,6 +47,7 @@ for f in \
   tests/qemu/network.sh \
   tests/qemu/storage.sh \
   tests/qemu/storage-guest.sh \
+  tests/qemu/encrypted-root.sh \
   tests/qemu/grub-recovery.sh; do
   [ -s "$f" ] || err "missing required file: $f"
 done
@@ -59,7 +60,7 @@ if grep -Eq '^(xserver|xorg|wayland|weston|gnome|kde|plasma|xfce|lxqt|lxde|mate-
 else
   ok "package list is free of X11/Wayland desktop packages"
 fi
-for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo firmware-mediatek lvm2 cryptsetup-bin; do
+for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo firmware-mediatek lvm2 cryptsetup-bin cryptsetup-initramfs mdadm xfsprogs btrfs-progs; do
   grep -q "^${pkg}$" "$PKG_LIST" || err "essential package missing from package list: $pkg"
 done
 dups="$(grep -vE '^\s*(#|$)' "$PKG_LIST" | sort | uniq -d)"
@@ -186,6 +187,32 @@ grep -q '^lvm2$' live-build/config/package-lists/astra.list.chroot || err "lvm2 
 grep -q '^cryptsetup-bin$' live-build/config/package-lists/astra.list.chroot || err "cryptsetup-bin package missing"
 grep -q 'disable dm-event.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "lvm2 dm-event service not disabled"
 grep -q 'disable lvm2-monitor.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "lvm2-monitor service not disabled"
+grep -q 'disable mdmonitor.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "mdmonitor service not disabled"
+grep -q -- '--storage-layout' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks --storage-layout"
+grep -q -- '--encryption-key-file' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks --encryption-key-file"
+grep -q 'luks_crypttab_entry' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer does not generate a keyless crypttab"
+grep -q 'luksFormat --batch-mode --type luks2' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks LUKS2 format"
+grep -q 'verify_initrd' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks initramfs cryptroot verification"
+grep -q 'luks_crypttab_entry' tests/unit/test-installer.sh || err "installer layout unit tests missing"
+grep -q 'core_mdstat_summary' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks mdstat summary helper"
+grep -q 'core_luks_keyslot_count' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks LUKS keyslot helper"
+grep -q 'storage_keyfile_check' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage-lib lacks key-file permission validation"
+grep -q 'storage_cmd_recover' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage-lib lacks recovery diagnostics"
+grep -q 'ASTRA-PARTITION-VERIFY: PASS' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "partition verify marker missing"
+grep -q 'ASTRA-LVM-METADATA: PASS' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "LVM metadata marker missing"
+grep -q 'LUKS-DIAGNOSE: PASS' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "LUKS diagnose marker missing"
+grep -q 'ASTRA-RAID: PASS' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "RAID action marker missing"
+grep -q 'ASTRA-RECOVERY: PASS' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "recovery diagnostics marker missing"
+grep -q 'storage_lvm_status_job_spec' astra-tui/src/app.rs || err "TUI LVM/RAID/LUKS/recovery status jobs missing"
+grep -q 'install-luks-lvm' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks encrypted installer layouts"
+grep -q 'encrypted-root-amd64' .github/workflows/ci.yml || err "CI lacks encrypted-root-amd64 job"
+grep -q 'encrypted-root.sh' tests/config-validate.sh || err "encrypted-root test not validated"
+grep -q 'ASTRA-RECOVERY: PASS' tests/qemu/storage-guest.sh || err "storage QEMU test lacks recovery diagnostics"
+grep -q 'LVM lifecycle, filesystem resize, metadata backup/restore' tests/qemu/storage-guest.sh || err "storage QEMU test lacks LVM lifecycle checks"
+grep -q 'RAID create, members, stop, explicit assemble' tests/qemu/storage-guest.sh || err "storage QEMU test lacks RAID integration checks"
+grep -q 'LUKS keyslots, passphrase change' tests/qemu/storage-guest.sh || err "storage QEMU test lacks LUKS keyslot/header checks"
+grep -q 'LUKS_KEY_FILE' tests/qemu/installed-login.py || err "installed-login lacks encrypted root unlock"
+grep -q 'ENCRYPTED_ROOT_CHECKS' tests/qemu/installed-login.py || err "installed-login lacks encrypted root verification"
 grep -q 'storage_workflows_specs_and_confirmations' astra-tui/src/app.rs || err "TUI storage workflow tests missing"
 grep -q 'swap_and_luks_storage_helpers' astra-tui/src/model.rs || err "TUI swap/LUKS model tests missing"
 grep -q 'astra-ctl network repair' packages/astra-base-files/rootfs/usr/bin/astra-network-test || err "network-test does not exercise astra-ctl network repair"

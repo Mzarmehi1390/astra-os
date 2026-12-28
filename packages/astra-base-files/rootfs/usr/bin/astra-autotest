@@ -74,21 +74,39 @@ case "$action" in
     log "selftest exit=$rc"
     poweroff_now
     ;;
-  install|install-free)
+  install|install-free|install-lvm|install-luks|install-luks-lvm)
     mode="wipe"
-    [ "$action" = "install-free" ] && mode="free"
+    layout="standard"
+    case "$action" in
+      install-free) mode="free" ;;
+      install-lvm) layout="lvm" ;;
+      install-luks) layout="luks" ;;
+      install-luks-lvm) layout="luks-lvm" ;;
+    esac
     disk="${arg:-/dev/vda}"
     umask 077
     pwfile="$(mktemp /run/astra-install-password.XXXXXX)"
     printf '%s\n' "astra-test" > "$pwfile"
+    keyfile=""
+    extra=()
+    case "$layout" in
+      luks|luks-lvm)
+        keyfile="$(mktemp /run/astra-install-encryption.XXXXXX)"
+        printf '%s\n' "astra-test-luks-passphrase" > "$keyfile"
+        chmod 0600 "$keyfile"
+        extra+=(--encryption-key-file "$keyfile")
+        ;;
+    esac
     /usr/bin/astra-installer --unattended --yes --mode "$mode" --disk "$disk" \
+      --storage-layout "$layout" "${extra[@]}" \
       --hostname astra-test --fullname "Astra Test" --username astra --password-file "$pwfile"
     rc=$?
     rm -f "$pwfile"
+    [ -n "$keyfile" ] && rm -f "$keyfile"
     if [ "$rc" -eq 0 ]; then
-      echo "ASTRA-INSTALL-TEST: PASS mode=$mode disk=$disk"
+      echo "ASTRA-INSTALL-TEST: PASS mode=$mode layout=$layout disk=$disk"
     else
-      echo "ASTRA-INSTALL-TEST: FAIL mode=$mode disk=$disk rc=$rc"
+      echo "ASTRA-INSTALL-TEST: FAIL mode=$mode layout=$layout disk=$disk rc=$rc"
     fi
     poweroff_now
     ;;

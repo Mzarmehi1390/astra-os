@@ -434,3 +434,107 @@ core_grub_audit() {
     grep -qiF "$uuid" "$cfg" || echo "FAIL grub.cfg does not reference root UUID $uuid"
   fi
 }
+
+# LVM VG/LV name validation shared by storage commands and the installer.
+core_lvm_name_valid() {
+  local name="${1:-}"
+  [ -n "$name" ] && [ "${#name}" -le 127 ] || return 1
+  case "$name" in
+    -*) return 1 ;;
+  esac
+  [[ "$name" =~ ^[A-Za-z0-9._+-]+$ ]]
+}
+
+# Kernel device-mapper path for an LVM logical volume (hyphens are doubled).
+core_lvm_mapper_path() {
+  local vg="${1:-}" lv="${2:-}"
+  [ -n "$vg" ] && [ -n "$lv" ] || return 1
+  printf '/dev/mapper/%s-%s\n' "${vg//-/--}" "${lv//-/--}"
+}
+
+# Active LUKS keyslot numbers from `cryptsetup luksDump` text on stdin.
+core_luks_active_slots() {
+  awk '
+    /^[[:space:]]+[0-9]+:[[:space:]]*(luks|LUKS)[0-9]*[[:space:]]*$/ {
+      s = $1
+      sub(/:$/, "", s)
+      print s
+      next
+    }
+    /^Key Slot [0-9]+:[[:space:]]*ENABLED/ {
+      s = $3
+      sub(/:$/, "", s)
+      print s
+    }
+  ' | sort -n
+}
+
+# Count active LUKS keyslots in luksDump text on stdin.
+core_luks_keyslot_count() {
+  core_luks_active_slots | awk 'NF { n++ } END { print n + 0 }'
+}
+
+# Partition type identifier validation: GPT GUIDs and MBR two-digit codes.
+core_partition_type_valid() {
+  case "${1:-}" in
+    gpt)
+      [[ "${2:-}" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]
+      ;;
+    msdos)
+      [[ "${2:-}" =~ ^[0-9A-Fa-f]{2}$ ]]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Summarize Linux software RAID arrays from /proc/mdstat text on stdin.
+# Output: "<mdN> state=<state> level=<level> members=<active>/<total> status=<chars> health=<ok|degraded|inactive>"
+core_mdstat_summary() {
+  awk '
+    function reset() {
+      name = ""; state = ""; level = ""; total = ""; active = ""; status = ""; failed = 0
+    }
+    function emit() {
+      if (name == "") return
+      health = "ok"
+      if (state != "active") health = "inactive"
+      else if (failed || (total != "" && active != "" && active + 0 < total + 0)) health = "degraded"
+      else if (status ~ /_/) health = "degraded"
+      m = "unknown"
+      if (total != "" && active != "") m = active "/" total
+      s = status
+      if (s == "") s = "unknown"
+      printf "%s state=%s level=%s members=%s status=%s health=%s\n", name, (state == "" ? "unknown" : state), (level == "" ? "unknown" : level), m, s, health
+      reset()
+    }
+    /^md[0-9]+[[:space:]]*:/ {
+      emit()
+      name = $1
+      state = $3
+      level = $4
+      if ($0 ~ /\(F\)/) failed = 1
+      in_array = 1
+      next
+    }
+    in_array && /^[[:space:]]/ {
+      if ($0 ~ /\(F\)/) failed = 1
+      for (i = 1; i <= NF; i++) {
+        tok = $i
+        if (tok ~ /^\[[0-9]+\/[0-9]+\]$/) {
+          gsub(/[\[\]]/, "", tok)
+          split(tok, parts, "/")
+          total = parts[1]; active = parts[2]
+        } else if (tok ~ /^\[[U_]+\]$/) {
+          status = tok
+          gsub(/[\[\]]/, "", status)
+        }
+      }
+      if (total != "") { emit(); in_array = 0 }
+      next
+    }
+    /^[^[:space:]]/ && !/^md[0-9]+[[:space:]]*:/ { if (in_array) emit(); in_array = 0 }
+    END { if (in_array || name != "") emit() }
+  '
+}

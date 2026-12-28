@@ -24,6 +24,7 @@ MIN_DISK_MIB=4096
 MIN_FREE_MIB=3072
 SOURCE_MARGIN_MIB=512
 ESP_MIB=512
+BOOT_MIB=1024
 SOURCE_FS="$(findmnt -n -o FSTYPE / 2>/dev/null || echo unknown)"
 UEFI=0
 [ -d /sys/firmware/efi ] && UEFI=1
@@ -38,6 +39,11 @@ FULLNAME_VAL=""
 USERNAME_VAL=""
 PASSWORD_VAL=""
 PASSWORD_FILE=""
+STORAGE_LAYOUT="standard"
+VG_NAME="astra"
+LUKS_MAPPING="cryptroot"
+ENCRYPTION_KEY_FILE=""
+TEMP_KEY_FILE=""
 ERRORS=0
 
 FREE_START=""
@@ -47,6 +53,14 @@ ESP_PART=""
 ROOT_PART=""
 ROOT_UUID=""
 ESP_UUID=""
+BOOT_PART=""
+BOOT_UUID=""
+DATA_PART=""
+LUKS_UUID=""
+GRUB_FS_UUID=""
+GRUB_PREFIX="/boot/grub"
+TARGET_LUKS_OPEN=0
+TARGET_VG_CREATED=0
 EFI_FALLBACK_PATH=""
 SIGNED_EFI_CHAIN=0
 SIGNED_SHIM_NAME=""
@@ -73,14 +87,26 @@ Interactive operation needs no options. Unattended operation:
   --username NAME       Administrator login name (default: astra)
   --password PASS       Administrator password (minimum 6 characters; visible in argv)
   --password-file FILE  Read the password from the first line of FILE (mode 0600 recommended)
+  --storage-layout LAYOUT  standard|lvm|luks|luks-lvm (default: standard)
+  --encryption-key-file FILE  LUKS2 passphrase for --storage-layout luks|luks-lvm (unattended)
   --help                Show this help
 
 Modes:
   wipe  Erases the entire selected disk. Creates an EFI System Partition plus
         ext4 root on UEFI systems, or one bootable ext4 root on BIOS systems.
+        Non-standard layouts add a separate unencrypted ext4 /boot partition.
   free  Keeps all existing partitions and creates a new ext4 root partition in
         the largest free region. UEFI systems need an existing EFI System
         Partition on a GPT disk; BIOS systems need an msdos partition table.
+        Non-standard layouts also need room for a 1 GiB /boot partition.
+
+Storage layouts:
+  standard  ext4 root on the partition (the Cycle 6 layout)
+  lvm       separate /boot; LVM PV -> VG astra -> LV root (ext4)
+  luks      separate /boot; LUKS2 container -> ext4 root (passphrase at boot)
+  luks-lvm  separate /boot; LUKS2 container -> LVM PV -> VG astra -> LV root
+            (ext4, passphrase required at boot). The passphrase is never stored
+            on the target disk by the installer.
 EOF
 }
 
@@ -114,6 +140,16 @@ cleanup() {
     if mountpoint -q "$MNT" 2>/dev/null; then
       umount -R -l "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
     fi
+  fi
+  # Leave encrypted/LVM targets closed on both success and failure paths.
+  if [ "$TARGET_VG_CREATED" -eq 1 ]; then
+    vgchange --config 'devices { use_devicesfile = 0 }' -an "$VG_NAME" >/dev/null 2>&1 || true
+  fi
+  if [ "$TARGET_LUKS_OPEN" -eq 1 ]; then
+    cryptsetup close "$LUKS_MAPPING" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$TEMP_KEY_FILE" ]; then
+    rm -f "$TEMP_KEY_FILE" 2>/dev/null || true
   fi
   rmdir "$MNT" 2>/dev/null || true
   return 0
@@ -215,7 +251,67 @@ ensure_required_space() {
 required_disk_mib() {
   local extra=0
   [ "$UEFI" -eq 1 ] && extra="$ESP_MIB"
+  if storage_layout_separate_boot "$STORAGE_LAYOUT"; then
+    extra=$(( extra + BOOT_MIB ))
+  fi
   required_space_mib "$REQUIRED_ROOT_MIB" "$extra" "$MIN_DISK_MIB"
+}
+
+required_free_mib() {
+  local extra=0
+  if storage_layout_separate_boot "$STORAGE_LAYOUT"; then
+    extra="$BOOT_MIB"
+  fi
+  required_space_mib "$REQUIRED_ROOT_MIB" "$extra" "$REQUIRED_ROOT_MIB"
+}
+
+layout_root_description() {
+  case "$STORAGE_LAYOUT" in
+    lvm) echo "LVM PV -> VG $VG_NAME -> LV root (ext4), formatted" ;;
+    luks) echo "LUKS2 container (passphrase required at boot) -> ext4 root, formatted" ;;
+    luks-lvm) echo "LUKS2 container (passphrase required at boot) -> LVM PV -> VG $VG_NAME -> LV root (ext4), formatted" ;;
+    *) echo "ext4 root, formatted" ;;
+  esac
+}
+
+validate_layout_prereqs() {
+  local issue tool
+  validate_storage_layout "$STORAGE_LAYOUT" || die "invalid storage layout '$STORAGE_LAYOUT' (expected standard, lvm, luks or luks-lvm)"
+  if storage_layout_uses_lvm "$STORAGE_LAYOUT"; then
+    for tool in pvcreate vgcreate lvcreate lvchange vgchange; do
+      command -v "$tool" >/dev/null 2>&1 || die "storage layout $STORAGE_LAYOUT requires LVM tools (lvm2 package); '$tool' is missing from the live environment"
+    done
+  fi
+  if storage_layout_uses_luks "$STORAGE_LAYOUT"; then
+    command -v cryptsetup >/dev/null 2>&1 || die "storage layout $STORAGE_LAYOUT requires cryptsetup (cryptsetup-bin package)"
+    [ -n "$ENCRYPTION_KEY_FILE" ] || die "storage layout $STORAGE_LAYOUT requires a LUKS2 passphrase"
+    issue="$(key_file_permission_issue "$ENCRYPTION_KEY_FILE")"
+    case "$issue" in
+      '') ;;
+      not-a-regular-file) die "encryption key file does not exist or is not a regular file: $ENCRYPTION_KEY_FILE" ;;
+      unreadable) die "encryption key file is not readable: $ENCRYPTION_KEY_FILE" ;;
+      empty) die "encryption key file is empty: $ENCRYPTION_KEY_FILE" ;;
+      world-writable) die "encryption key file is writable by group/other; chmod 600 $ENCRYPTION_KEY_FILE" ;;
+      readable-by-group-or-other) log "WARN encryption key file $ENCRYPTION_KEY_FILE is readable by group/other (chmod 600 recommended)" ;;
+      invalid-mode) die "cannot determine permissions of encryption key file: $ENCRYPTION_KEY_FILE" ;;
+      *) die "encryption key file $ENCRYPTION_KEY_FILE is not usable ($issue)" ;;
+    esac
+    read_password_file "$ENCRYPTION_KEY_FILE" >/dev/null || die "encryption key file is missing or has an empty first line: $ENCRYPTION_KEY_FILE"
+  elif [ -n "$ENCRYPTION_KEY_FILE" ]; then
+    die "--encryption-key-file is only valid with --storage-layout luks or luks-lvm"
+  fi
+}
+
+free_layout_slots_available() {
+  local disk="$1" table count
+  table="$(partition_table_type "$disk" || true)"
+  if storage_layout_separate_boot "$STORAGE_LAYOUT" && [ "$UEFI" -ne 1 ] && [ "$table" = "msdos" ]; then
+    count="$(disk_partition_numbers "$disk" | wc -w | tr -d ' ')"
+    if [ "${count:-0}" -gt 2 ]; then
+      return 1
+    fi
+  fi
+  return 0
 }
 
 existing_os_lines() {
@@ -229,8 +325,8 @@ existing_os_lines() {
 }
 
 # Show existing LVM physical volumes (and layered storage) on a target disk.
-# The installer never creates, activates or formats logical volumes; free-space
-# installs preserve these partitions unchanged.
+# The installer creates LVM/LUKS only on partitions it creates itself; free-space
+# installs preserve existing LVM/LUKS/RAID partitions and never activate them.
 disk_lvm_partitions() {
   local disk="$1"
   lsblk -nrpo NAME,FSTYPE "$disk" 2>/dev/null \
@@ -356,7 +452,7 @@ wait_for_partition() {
 }
 
 select_disk_interactive() {
-  local mode="$1" menu=() dev label tran model size choice n
+  local mode="$1" menu=() dev label tran model size choice n need_free boot_note
   while read -r dev; do
     [ -n "$dev" ] || continue
     tran="$(disk_tran "$dev")"
@@ -383,9 +479,12 @@ select_disk_interactive() {
         whiptail_msg "No free space" "$DISK has no unallocated space.\n\nShrink or move an existing partition first, or choose 'Erase disk' mode."
         continue
       fi
-      if ! size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB"; then
+      if ! size_at_least "$FREE_SIZE" "$(required_free_mib)"; then
+        need_free="$(required_free_mib)"
+        boot_note=""
+        if storage_layout_separate_boot "$STORAGE_LAYOUT"; then boot_note=", plus ${BOOT_MIB} MiB /boot"; fi
         whiptail_msg "Not enough free space" \
-          "The largest unallocated region on $DISK is $(format_mib "$FREE_SIZE").\n\nThe live root needs at least $(format_mib "$REQUIRED_ROOT_MIB") of free space (including a safety margin)."
+          "The largest unallocated region on $DISK is $(format_mib "$FREE_SIZE").\n\nThe selected layout needs at least $(format_mib "$need_free") of free space (live root, safety margin${boot_note})."
         continue
       fi
       if [ "$UEFI" -eq 1 ]; then
@@ -404,6 +503,11 @@ select_disk_interactive() {
             "BIOS installation into free space currently supports msdos partition tables only.\n\n$DISK uses '$(partition_table_type "$DISK")'. Choose another disk or use 'Erase disk' mode."
           continue
         fi
+      fi
+      if ! free_layout_slots_available "$DISK"; then
+        whiptail_msg "Not enough partition slots" \
+          "$DISK uses an msdos partition table with too many existing primary partitions.\n\nThe '$STORAGE_LAYOUT' free-space layout needs two new primary partitions (/boot and root/container), but msdos supports at most four (including an extended partition). Choose another disk, use the standard layout, or use 'Erase disk' mode."
+        continue
       fi
     fi
     return 0
@@ -459,11 +563,53 @@ parse_args() {
       --username) USERNAME_VAL="${2:?--username requires a value}"; shift ;;
       --password) PASSWORD_VAL="${2:?--password requires a value}"; shift ;;
       --password-file) PASSWORD_FILE="${2:?--password-file requires a file path}"; shift ;;
+      --storage-layout) STORAGE_LAYOUT="${2:?--storage-layout requires standard|lvm|luks|luks-lvm}"; shift ;;
+      --encryption-key-file) ENCRYPTION_KEY_FILE="${2:?--encryption-key-file requires a file path}"; shift ;;
       --help|-h) usage; exit 0 ;;
       *) echo "astra-installer: unknown option '$1'" >&2; usage >&2; exit 2 ;;
     esac
     shift
   done
+}
+
+choose_storage_layout_interactive() {
+  local choice first second
+  if ! choice="$(wt --backtitle "$BACKTITLE" --title "Storage layout" --menu \
+      "Choose how Astra OS filesystems and encryption should be laid out:" 20 82 5 \
+      "standard" "Single ext4 root partition (no LVM, no encryption)" \
+      "lvm" "Separate /boot; LVM volume group astra with an ext4 root LV" \
+      "luks" "Separate /boot; LUKS2 encrypted ext4 root (passphrase at boot)" \
+      "luks-lvm" "Separate /boot; LUKS2 container with LVM VG astra / ext4 root LV" \
+      3>&1 1>&2 2>&3)"; then
+    log "Cancelled by user."
+    exit 0
+  fi
+  STORAGE_LAYOUT="$choice"
+  if storage_layout_uses_luks "$STORAGE_LAYOUT"; then
+    while true; do
+      if ! first="$(ask_password "Encryption passphrase" "Enter the LUKS2 passphrase for the encrypted root (minimum 8 characters).\n\nIt will be requested at every boot and is not stored on the target disk.")"; then
+        log "Cancelled by user."
+        exit 0
+      fi
+      if [ "${#first}" -lt 8 ]; then
+        whiptail_msg "Passphrase too short" "The LUKS2 passphrase must contain at least 8 characters."
+        continue
+      fi
+      if ! second="$(ask_password "Confirm passphrase" "Re-enter the LUKS2 passphrase to confirm:")"; then
+        log "Cancelled by user."
+        exit 0
+      fi
+      if [ "$first" = "$second" ]; then break; fi
+      whiptail_msg "Passphrases do not match" "The two passphrases were different. Please try again."
+    done
+    TEMP_KEY_FILE="$(mktemp /run/astra-encryption-key.XXXXXX)" || die "cannot create temporary encryption key file in /run"
+    chmod 0600 "$TEMP_KEY_FILE"
+    printf '%s\n' "$first" > "$TEMP_KEY_FILE"
+    unset first second
+    ENCRYPTION_KEY_FILE="$TEMP_KEY_FILE"
+    log "LUKS2 passphrase accepted (written to a mode-0600 temporary file for cryptsetup; not copied to the target)"
+  fi
+  validate_layout_prereqs
 }
 
 interactive_plan() {
@@ -482,16 +628,23 @@ interactive_plan() {
     exit 0
   fi
   MODE="$choice"
+  choose_storage_layout_interactive
 
   select_disk_interactive "$MODE" || { log "Cancelled by user."; exit 0; }
   PLANNED_DISK_BYTES="$(disk_size_bytes "$DISK")"
 
-  local bytes need_mib os_lines portable storage_notes
+  local bytes need_mib os_lines portable storage_notes layout_desc encryption_line boot_line root_summary
   bytes="$(disk_size_bytes "$DISK")"
   need_mib="$(required_disk_mib)"
   os_lines=""
   portable="$(portable_note "$DISK" || true)"
   storage_notes="$(disk_storage_notes "$DISK" || true)"
+  layout_desc="$(layout_root_description)"
+  if storage_layout_uses_luks "$STORAGE_LAYOUT"; then
+    encryption_line="LUKS2 passphrase required at boot (not stored on disk)"
+  else
+    encryption_line="none"
+  fi
   if [ "$MODE" = "wipe" ]; then
     if ! size_at_least "$((bytes / 1048576))" "$need_mib"; then
       whiptail_msg "Disk too small" "$DISK is $(disk_size "$DISK"); at least $(format_mib "$need_mib") is required."
@@ -502,23 +655,45 @@ interactive_plan() {
       exit 1
     fi
     if [ "$UEFI" -eq 1 ]; then
-      summary="$(disk_details "$DISK")
+      if storage_layout_separate_boot "$STORAGE_LAYOUT"; then
+        summary="$(disk_details "$DISK")
+
+Plan (UEFI / GPT, $STORAGE_LAYOUT):
+  Partition 1: 512 MiB FAT32 EFI System Partition (/boot/efi), formatted
+  Partition 2: 1024 MiB ext4 /boot (unencrypted), formatted
+  Partition 3: remaining space $layout_desc
+  Encryption: $encryption_line
+  Required disk space: $(format_mib "$need_mib") (live system + margin + ESP + /boot)$portable"
+      else
+        summary="$(disk_details "$DISK")
 
 Plan (UEFI / GPT):
   Partition 1: 512 MiB FAT32 EFI System Partition (/boot/efi), formatted
   Partition 2: remaining space ext4 root (/), formatted
   Required disk space: $(format_mib "$need_mib") (live system + margin + ESP)$portable"
+      fi
     else
       if [ "$DEB_ARCH" = "arm64" ]; then
         whiptail_msg "UEFI required" "Astra OS on arm64 installs only when the installer is booted in UEFI mode."
         exit 1
       fi
-      summary="$(disk_details "$DISK")
+      if storage_layout_separate_boot "$STORAGE_LAYOUT"; then
+        summary="$(disk_details "$DISK")
+
+Plan (BIOS / msdos, $STORAGE_LAYOUT):
+  Partition 1: 1024 MiB ext4 /boot (unencrypted), formatted
+  Partition 2: remaining space $layout_desc
+  Encryption: $encryption_line
+  GRUB boot code: installed to the disk boot sector
+  Required disk space: $(format_mib "$need_mib") (live system + margin + /boot)$portable"
+      else
+        summary="$(disk_details "$DISK")
 
 Plan (BIOS / msdos):
   Partition 1: whole disk ext4 root (/), formatted
   GRUB boot code: installed to the disk boot sector
   Required disk space: $(format_mib "$need_mib") (live system + margin)$portable"
+      fi
     fi
     confirm_text="WARNING: ALL DATA ON $DISK WILL BE PERMANENTLY ERASED.\n\n$summary\n\nContinue?"
     if ! wt --backtitle "$BACKTITLE" --title "Confirm disk erase" --defaultno --yesno "$confirm_text" 26 86; then
@@ -536,20 +711,36 @@ Plan (BIOS / msdos):
   else
     # Refresh the validated free region for the chosen disk.
     refresh_free_region "$DISK" || { whiptail_msg "No free space" "No usable free space found on $DISK."; exit 1; }
-    if ! size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB"; then
-      whiptail_msg "Not enough free space" "At least $(format_mib "$REQUIRED_ROOT_MIB") of contiguous free space is required (live system + margin); found $(format_mib "$FREE_SIZE")."
+    if ! size_at_least "$FREE_SIZE" "$(required_free_mib)"; then
+      whiptail_msg "Not enough free space" "At least $(format_mib "$(required_free_mib)") of contiguous free space is required for layout '$STORAGE_LAYOUT'; found $(format_mib "$FREE_SIZE")."
       exit 1
     fi
     local esp_line=""
     if [ "$UEFI" -eq 1 ]; then esp_line="  Existing EFI System Partition reused (not formatted): $ESP_PART"; fi
     os_lines="$(existing_os_lines "$DISK" || true)"
-    summary="$(disk_details "$DISK")
+    if storage_layout_separate_boot "$STORAGE_LAYOUT"; then
+      local free_root_mib
+      free_root_mib="$(awk -v f="$FREE_SIZE" -v b="$BOOT_MIB" 'BEGIN { r = f - b; if (r < 0) r = 0; printf "%.0f", r }')"
+      boot_line="  New /boot partition: ${BOOT_MIB} MiB ext4, formatted (start of the free region)"
+      root_summary="  New root partition: about ${free_root_mib} MiB from the rest of the free region (${FREE_START}-${FREE_END} MiB): $layout_desc"
+      summary="$(disk_details "$DISK")
+
+Plan (free space — existing partitions are NOT modified, layout $STORAGE_LAYOUT):
+$boot_line
+$root_summary
+  Encryption: $encryption_line
+$esp_line
+$storage_notes
+  GRUB: installed for $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) and added to the boot configuration$portable"
+    else
+      summary="$(disk_details "$DISK")
 
 Plan (free space — existing partitions are NOT modified):
   New root partition: $(format_mib "$FREE_SIZE") from ${FREE_START} MiB to ${FREE_END} MiB, ext4, formatted
 $esp_line
 $storage_notes
   GRUB: installed for $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS) and added to the boot configuration$portable"
+    fi
     if [ -n "$os_lines" ]; then
       summary="$summary
 
@@ -570,7 +761,7 @@ Existing partitions are preserved and GRUB will probe them for other operating s
   if ! prompt_details; then log "Cancelled by user."; exit 0; fi
 
   if ! wt --backtitle "$BACKTITLE" --title "Ready to install" --yesno \
-      "Astra OS will now be installed.\n\n  Disk:      $DISK\n  Mode:      $MODE\n  Firmware:  $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\n  Hostname:  $HOSTNAME_VAL\n  User:      $USERNAME_VAL ($FULLNAME_VAL)\n\nProceed with installation?" 18 74; then
+      "Astra OS will now be installed.\n\n  Disk:      $DISK\n  Mode:      $MODE\n  Layout:    $STORAGE_LAYOUT\n  Encryption: $encryption_line\n  Firmware:  $([ "$UEFI" -eq 1 ] && echo UEFI || echo BIOS)\n  Hostname:  $HOSTNAME_VAL\n  User:      $USERNAME_VAL ($FULLNAME_VAL)\n\nProceed with installation?" 20 74; then
     log "Cancelled by user before installation."
     exit 0
   fi
@@ -596,6 +787,7 @@ finalize_plan_unattended() {
   validate_fullname "$FULLNAME_VAL" || die "invalid full name"
   validate_password "$PASSWORD_VAL" || die "invalid password (minimum 6 characters, no tabs or line breaks)"
   ensure_required_space
+  validate_layout_prereqs
   if disk_is_live_source "$DISK"; then die "$DISK contains the running live medium"; fi
   if disk_has_mounted_partitions "$DISK"; then die "partitions on $DISK are mounted; unmount them before installing"; fi
 
@@ -609,13 +801,14 @@ finalize_plan_unattended() {
       local table
       table="$(partition_table_type "$DISK" || true)"
       if ! refresh_free_region "$DISK"; then die "no unallocated space on $DISK"; fi
-      size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB" || die "largest free region is $(format_mib "$FREE_SIZE"); need $(format_mib "$REQUIRED_ROOT_MIB")"
+      size_at_least "$FREE_SIZE" "$(required_free_mib)" || die "largest free region is $(format_mib "$FREE_SIZE"); need $(format_mib "$(required_free_mib)") for layout $STORAGE_LAYOUT"
       if [ "$UEFI" -eq 1 ]; then
         [ "$table" = "gpt" ] || die "UEFI free-space install requires a GPT disk (found: ${table:-unknown})"
         ESP_PART="$(find_esp "$DISK")" || die "no existing EFI System Partition on $DISK"
       else
         [ "$table" = "msdos" ] || die "BIOS free-space install requires an msdos partition table (found: ${table:-unknown})"
       fi
+      free_layout_slots_available "$DISK" || die "$DISK msdos table has too many existing primary partitions for layout $STORAGE_LAYOUT (needs two new primary partitions; maximum four)"
       ;;
     *) die "invalid mode '$MODE' (expected wipe or free)" ;;
   esac
@@ -643,6 +836,7 @@ validate_disk_before_write() {
   fi
   if disk_is_live_source "$DISK"; then die "$DISK contains the running live medium"; fi
   if disk_has_mounted_partitions "$DISK"; then die "one or more partitions on $DISK are mounted; unmount them before writing"; fi
+  validate_layout_prereqs
   case "$MODE" in
     wipe)
       need_mib="$(required_disk_mib)"
@@ -660,7 +854,8 @@ validate_disk_before_write() {
       [ -n "$FREE_START" ] && [ -n "$FREE_END" ] && [ -n "$FREE_SIZE" ] || die "could not re-read free space on $DISK"
       [ "$FREE_START" = "$before_start" ] && [ "$FREE_END" = "$before_end" ] && [ "$FREE_SIZE" = "$before_size" ] \
         || die "free-space layout on $DISK changed since planning (planned ${before_start}-${before_end}MiB, now ${FREE_START}-${FREE_END}MiB); re-run the installer"
-      size_at_least "$FREE_SIZE" "$REQUIRED_ROOT_MIB" || die "free region shrank below required size: $(format_mib "$FREE_SIZE") < $(format_mib "$REQUIRED_ROOT_MIB")"
+      size_at_least "$FREE_SIZE" "$(required_free_mib)" || die "free region shrank below required size: $(format_mib "$FREE_SIZE") < $(format_mib "$(required_free_mib)")"
+      free_layout_slots_available "$DISK" || die "$DISK has too many existing primary partitions for layout $STORAGE_LAYOUT in free-space mode"
       if [ "$UEFI" -eq 1 ]; then
         new_esp="$(find_esp "$DISK")" || die "existing EFI System Partition missing from $DISK at write time"
         if [ -n "$ESP_PART" ] && [ "$new_esp" != "$ESP_PART" ]; then
@@ -672,77 +867,173 @@ validate_disk_before_write() {
       ;;
     *) die "invalid mode '$MODE'" ;;
   esac
-  log "Pre-write validation OK disk=$DISK mode=$MODE firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) size_bytes=$bytes${FREE_SIZE:+ free_mib=$FREE_SIZE}"
+  log "Pre-write validation OK disk=$DISK mode=$MODE layout=$STORAGE_LAYOUT firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) size_bytes=$bytes${FREE_SIZE:+ free_mib=$FREE_SIZE}"
 }
 
 partition_and_format() {
-  local table disk_bytes_mib new_part_num n before_parts after_num
+  local table disk_bytes_mib new_part_num n before_parts after_num separate=0
+  local boot_end_mib after_boot_parts free_start_int free_end_int end_arg disk_end_mib
 
   validate_disk_before_write
+  if storage_layout_separate_boot "$STORAGE_LAYOUT"; then separate=1; fi
   if [ "$MODE" = "wipe" ]; then
+    boot_end_mib=$(( 513 + BOOT_MIB ))
+    [ "$UEFI" -eq 1 ] || boot_end_mib=$(( 1 + BOOT_MIB ))
     if [ "$UEFI" -eq 1 ]; then
-      run_step "Erasing $DISK and creating GPT partitions (ESP + root)" bash -c '
-        set -e
-        wipefs -a "$1"
-        parted -s "$1" mklabel gpt
-        parted -s "$1" mkpart ESP fat32 1MiB 513MiB
-        parted -s "$1" set 1 esp on
-        parted -s "$1" mkpart astra-root ext4 513MiB 100%
-      ' _ "$DISK"
-      ESP_PART="$(part_path "$DISK" 1)"
-      ROOT_PART="$(part_path "$DISK" 2)"
+      if [ "$separate" -eq 1 ]; then
+        run_step "Erasing $DISK and creating GPT partitions (ESP + /boot + $STORAGE_LAYOUT)" bash -c '
+          set -e
+          wipefs -a "$1"
+          parted -s "$1" mklabel gpt
+          parted -s "$1" mkpart ESP fat32 1MiB 513MiB
+          parted -s "$1" set 1 esp on
+          parted -s "$1" mkpart astra-boot ext4 513MiB "$2"
+          parted -s "$1" mkpart astra-data ext4 "$2" 100%
+        ' _ "$DISK" "${boot_end_mib}MiB"
+        ESP_PART="$(part_path "$DISK" 1)"
+        BOOT_PART="$(part_path "$DISK" 2)"
+        DATA_PART="$(part_path "$DISK" 3)"
+        ROOT_PART="$DATA_PART"
+      else
+        run_step "Erasing $DISK and creating GPT partitions (ESP + root)" bash -c '
+          set -e
+          wipefs -a "$1"
+          parted -s "$1" mklabel gpt
+          parted -s "$1" mkpart ESP fat32 1MiB 513MiB
+          parted -s "$1" set 1 esp on
+          parted -s "$1" mkpart astra-root ext4 513MiB 100%
+        ' _ "$DISK"
+        ESP_PART="$(part_path "$DISK" 1)"
+        ROOT_PART="$(part_path "$DISK" 2)"
+        DATA_PART="$ROOT_PART"
+      fi
     else
-      run_step "Erasing $DISK and creating an msdos root partition" bash -c '
-        set -e
-        wipefs -a "$1"
-        parted -s "$1" mklabel msdos
-        parted -s "$1" mkpart primary ext4 1MiB 100%
-      ' _ "$DISK"
-      ROOT_PART="$(part_path "$DISK" 1)"
+      if [ "$separate" -eq 1 ]; then
+        run_step "Erasing $DISK and creating msdos partitions (/boot + $STORAGE_LAYOUT)" bash -c '
+          set -e
+          wipefs -a "$1"
+          parted -s "$1" mklabel msdos
+          parted -s "$1" mkpart primary ext4 1MiB "$2"
+          parted -s "$1" mkpart primary ext4 "$2" 100%
+        ' _ "$DISK" "${boot_end_mib}MiB"
+        BOOT_PART="$(part_path "$DISK" 1)"
+        DATA_PART="$(part_path "$DISK" 2)"
+        ROOT_PART="$DATA_PART"
+      else
+        run_step "Erasing $DISK and creating an msdos root partition" bash -c '
+          set -e
+          wipefs -a "$1"
+          parted -s "$1" mklabel msdos
+          parted -s "$1" mkpart primary ext4 1MiB 100%
+        ' _ "$DISK"
+        ROOT_PART="$(part_path "$DISK" 1)"
+        DATA_PART="$ROOT_PART"
+      fi
     fi
     run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
-    wait_for_partition "$ROOT_PART" "$DISK" || die "root partition $ROOT_PART did not appear"
+    wait_for_partition "$ROOT_PART" "$DISK" || die "root/data partition $ROOT_PART did not appear"
+    if [ -n "$BOOT_PART" ]; then
+      wait_for_partition "$BOOT_PART" "$DISK" || die "boot partition $BOOT_PART did not appear"
+    fi
     if [ "$UEFI" -eq 1 ]; then
       wait_for_partition "$ESP_PART" "$DISK" || die "EFI System Partition $ESP_PART did not appear"
     fi
   else
-    # Free-space mode: add exactly one partition inside the validated region.
     table="$(partition_table_type "$DISK")"
     before_parts="$(disk_partition_numbers "$DISK")"
-    local end_arg="${FREE_END}MiB"
-    local disk_end_mib=$(( $(disk_size_bytes "$DISK") / 1048576 ))
-    if awk -v e="$FREE_END" -v d="$disk_end_mib" 'BEGIN { exit !((e + 0) >= (d - 1)) }'; then
-      # Region reaches the end of the disk: let parted use the exact end.
-      end_arg="100%"
-    fi
-    if [ "$table" = "gpt" ]; then
-      run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
-        parted -s "$DISK" mkpart astra-root ext4 "${FREE_START}MiB" "$end_arg"
+    disk_end_mib=$(( $(disk_size_bytes "$DISK") / 1048576 ))
+    if [ "$separate" -eq 1 ]; then
+      free_start_int="$(awk -v s="$FREE_START" 'BEGIN { n = int(s); if (s > n) n++; if (n < 1) n = 1; print n }')"
+      free_end_int="$(awk -v e="$FREE_END" 'BEGIN { print int(e) }')"
+      boot_end_mib=$(( free_start_int + BOOT_MIB ))
+      if [ "$boot_end_mib" -ge "$free_end_int" ]; then
+        die "free region (${FREE_START}-${FREE_END} MiB) is too small for /boot and the $STORAGE_LAYOUT root"
+      fi
+      if [ "$table" = "gpt" ]; then
+        run_step "Creating /boot partition in free space (${free_start_int}-${boot_end_mib} MiB)" \
+          parted -s "$DISK" mkpart astra-boot ext4 "${free_start_int}MiB" "${boot_end_mib}MiB"
+      else
+        run_step "Creating /boot partition in free space (${free_start_int}-${boot_end_mib} MiB)" \
+          parted -s "$DISK" mkpart primary ext4 "${free_start_int}MiB" "${boot_end_mib}MiB"
+      fi
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      new_part_num=""
+      for n in $(disk_partition_numbers "$DISK"); do
+        case " $before_parts " in
+          *" $n "*) ;;
+          *) new_part_num="$n"; break ;;
+        esac
+      done
+      [ -n "$new_part_num" ] || die "could not determine the new /boot partition number"
+      BOOT_PART="$(part_path "$DISK" "$new_part_num")"
+      wait_for_partition "$BOOT_PART" "$DISK" || die "new /boot partition $BOOT_PART did not appear"
+      after_boot_parts="$(disk_partition_numbers "$DISK")"
+      end_arg="${FREE_END}MiB"
+      if awk -v e="$FREE_END" -v d="$disk_end_mib" 'BEGIN { exit !((e + 0) >= (d - 1)) }'; then
+        end_arg="100%"
+      fi
+      if [ "$table" = "gpt" ]; then
+        run_step "Creating $STORAGE_LAYOUT partition in free space (${boot_end_mib}-${FREE_END} MiB)" \
+          parted -s "$DISK" mkpart astra-data ext4 "${boot_end_mib}MiB" "$end_arg"
+      else
+        run_step "Creating $STORAGE_LAYOUT partition in free space (${boot_end_mib}-${FREE_END} MiB)" \
+          parted -s "$DISK" mkpart primary ext4 "${boot_end_mib}MiB" "$end_arg"
+      fi
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      new_part_num=""
+      for n in $(disk_partition_numbers "$DISK"); do
+        case " $after_boot_parts " in
+          *" $n "*) ;;
+          *) new_part_num="$n"; break ;;
+        esac
+      done
+      [ -n "$new_part_num" ] || die "could not determine the new root/data partition number"
+      DATA_PART="$(part_path "$DISK" "$new_part_num")"
+      ROOT_PART="$DATA_PART"
+      wait_for_partition "$ROOT_PART" "$DISK" || die "new root partition $ROOT_PART did not appear"
+      if [ "$UEFI" -eq 1 ]; then
+        [ -b "$ESP_PART" ] || die "EFI System Partition $ESP_PART is missing"
+      fi
     else
-      run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
-        parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "$end_arg"
-    fi
-    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
-    new_part_num=""
-    for n in $(disk_partition_numbers "$DISK"); do
-      case " $before_parts " in
-        *" $n "*) ;;
-        *) new_part_num="$n"; break ;;
-      esac
-    done
-    [ -n "$new_part_num" ] || die "could not determine the new partition number (partitions before: '$before_parts', now: '$(disk_partition_numbers "$DISK")')"
-    ROOT_PART="$(part_path "$DISK" "$new_part_num")"
-    wait_for_partition "$ROOT_PART" "$DISK" || die "new root partition $ROOT_PART did not appear"
-    if [ "$UEFI" -eq 1 ]; then
-      [ -b "$ESP_PART" ] || die "EFI System Partition $ESP_PART is missing"
+      # Free-space standard mode: add exactly one partition inside the validated region.
+      end_arg="${FREE_END}MiB"
+      if awk -v e="$FREE_END" -v d="$disk_end_mib" 'BEGIN { exit !((e + 0) >= (d - 1)) }'; then
+        end_arg="100%"
+      fi
+      if [ "$table" = "gpt" ]; then
+        run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
+          parted -s "$DISK" mkpart astra-root ext4 "${FREE_START}MiB" "$end_arg"
+      else
+        run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
+          parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "$end_arg"
+      fi
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      new_part_num=""
+      for n in $(disk_partition_numbers "$DISK"); do
+        case " $before_parts " in
+          *" $n "*) ;;
+          *) new_part_num="$n"; break ;;
+        esac
+      done
+      [ -n "$new_part_num" ] || die "could not determine the new partition number (partitions before: '$before_parts', now: '$(disk_partition_numbers "$DISK")')"
+      ROOT_PART="$(part_path "$DISK" "$new_part_num")"
+      DATA_PART="$ROOT_PART"
+      wait_for_partition "$ROOT_PART" "$DISK" || die "new root partition $ROOT_PART did not appear"
+      if [ "$UEFI" -eq 1 ]; then
+        [ -b "$ESP_PART" ] || die "EFI System Partition $ESP_PART is missing"
+      fi
     fi
   fi
 
-  run_step "Formatting root filesystem (ext4) on $ROOT_PART" bash -c '
-    set -e
-    wipefs -a "$1" >/dev/null 2>&1 || true
-    mkfs.ext4 -F -L ASTRA_ROOT -m 1 "$1"
-  ' _ "$ROOT_PART"
+  if [ -n "$BOOT_PART" ]; then
+    run_step "Formatting boot filesystem (ext4) on $BOOT_PART" bash -c '
+      set -e
+      wipefs -a "$1" >/dev/null 2>&1 || true
+      mkfs.ext4 -F -L ASTRA_BOOT -m 1 "$1"
+    ' _ "$BOOT_PART"
+    BOOT_UUID="$(blkid -s UUID -o value "$BOOT_PART")"
+    [ -n "$BOOT_UUID" ] || die "cannot read UUID of $BOOT_PART"
+  fi
   if [ "$MODE" = "wipe" ] && [ "$UEFI" -eq 1 ]; then
     run_step "Formatting EFI System Partition (FAT32) on $ESP_PART" bash -c '
       set -e
@@ -751,17 +1042,89 @@ partition_and_format() {
     ' _ "$ESP_PART"
   fi
 
+  case "$STORAGE_LAYOUT" in
+    standard)
+      run_step "Formatting root filesystem (ext4) on $ROOT_PART" bash -c '
+        set -e
+        wipefs -a "$1" >/dev/null 2>&1 || true
+        mkfs.ext4 -F -L ASTRA_ROOT -m 1 "$1"
+      ' _ "$ROOT_PART"
+      ;;
+    lvm)
+      run_step "Creating LVM physical volume on $DATA_PART" bash -c '
+        set -e
+        wipefs -a "$1" >/dev/null 2>&1 || true
+        pvcreate --config "devices { use_devicesfile = 0 }" -ff -y "$1"
+      ' _ "$DATA_PART"
+      run_step "Creating LVM volume group $VG_NAME" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "$DATA_PART"
+      run_step "Creating LVM logical volume $VG_NAME/root" lvcreate --config 'devices { use_devicesfile = 0 }' -l 100%FREE -n root "$VG_NAME"
+      TARGET_VG_CREATED=1
+      ROOT_PART="/dev/mapper/${VG_NAME}-root"
+      wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART did not appear"
+      run_step "Formatting root filesystem (ext4) on $ROOT_PART" bash -c '
+        set -e
+        wipefs -a "$1" >/dev/null 2>&1 || true
+        mkfs.ext4 -F -L ASTRA_ROOT -m 1 "$1"
+      ' _ "$ROOT_PART"
+      ;;
+    luks|luks-lvm)
+      command -v cryptsetup >/dev/null 2>&1 || die "cryptsetup is missing from the live environment"
+      run_step "Formatting LUKS2 container on $DATA_PART" bash -c '
+        set -e
+        wipefs -a "$1" >/dev/null 2>&1 || true
+        cryptsetup luksFormat --batch-mode --type luks2 --key-file "$2" "$1"
+      ' _ "$DATA_PART" "$ENCRYPTION_KEY_FILE"
+      LUKS_UUID="$(blkid -s UUID -o value "$DATA_PART")"
+      [ -n "$LUKS_UUID" ] || die "cannot read LUKS UUID of $DATA_PART"
+      run_step "Opening LUKS container on $DATA_PART as $LUKS_MAPPING" \
+        cryptsetup open --type luks --key-file "$ENCRYPTION_KEY_FILE" "$DATA_PART" "$LUKS_MAPPING"
+      TARGET_LUKS_OPEN=1
+      wait_for_partition "/dev/mapper/$LUKS_MAPPING" || die "LUKS mapping /dev/mapper/$LUKS_MAPPING did not appear"
+      if [ "$STORAGE_LAYOUT" = "luks-lvm" ]; then
+        run_step "Creating LVM physical volume on /dev/mapper/$LUKS_MAPPING" bash -c '
+          set -e
+          wipefs -a "$1" >/dev/null 2>&1 || true
+          pvcreate --config "devices { use_devicesfile = 0 }" -ff -y "$1"
+        ' _ "/dev/mapper/$LUKS_MAPPING"
+        run_step "Creating LVM volume group $VG_NAME inside LUKS" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "/dev/mapper/$LUKS_MAPPING"
+        run_step "Creating LVM logical volume $VG_NAME/root inside LUKS" lvcreate --config 'devices { use_devicesfile = 0 }' -l 100%FREE -n root "$VG_NAME"
+        TARGET_VG_CREATED=1
+        ROOT_PART="/dev/mapper/${VG_NAME}-root"
+        wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART (inside LUKS) did not appear"
+      else
+        ROOT_PART="/dev/mapper/$LUKS_MAPPING"
+      fi
+      run_step "Formatting root filesystem (ext4) on $ROOT_PART" bash -c '
+        set -e
+        wipefs -a "$1" >/dev/null 2>&1 || true
+        mkfs.ext4 -F -L ASTRA_ROOT -m 1 "$1"
+      ' _ "$ROOT_PART"
+      ;;
+  esac
+
   ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
   [ -n "$ROOT_UUID" ] || die "cannot read UUID of $ROOT_PART"
   if [ "$UEFI" -eq 1 ]; then
     ESP_UUID="$(blkid -s UUID -o value "$ESP_PART")"
     [ -n "$ESP_UUID" ] || die "cannot read UUID of $ESP_PART"
   fi
+  if [ -n "$BOOT_PART" ]; then
+    GRUB_FS_UUID="$BOOT_UUID"
+    GRUB_PREFIX="/grub"
+  else
+    GRUB_FS_UUID="$ROOT_UUID"
+    GRUB_PREFIX="/boot/grub"
+  fi
+  log "Storage layout prepared: layout=$STORAGE_LAYOUT root=$ROOT_PART root_uuid=$ROOT_UUID boot=${BOOT_PART:-none} esp=${ESP_PART:-none} data=${DATA_PART:-none}"
 }
 
 mount_target() {
   install -d -m 0755 "$MNT"
   run_step "Mounting target root filesystem" mount "$ROOT_PART" "$MNT"
+  install -d -m 0755 "$MNT/boot"
+  if [ -n "$BOOT_PART" ]; then
+    run_step "Mounting /boot filesystem" mount "$BOOT_PART" "$MNT/boot"
+  fi
   install -d -m 0755 "$MNT/boot/efi"
   if [ "$UEFI" -eq 1 ]; then
     run_step "Mounting EFI System Partition at /boot/efi" mount "$ESP_PART" "$MNT/boot/efi"
@@ -841,10 +1204,21 @@ EOF
   {
     echo "# /etc/fstab — generated by astra-installer on $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "UUID=$ROOT_UUID / ext4 errors=remount-ro 0 1"
+    if [ -n "$BOOT_PART" ]; then
+      echo "UUID=$BOOT_UUID /boot ext4 errors=remount-ro 0 2"
+    fi
     if [ "$UEFI" -eq 1 ]; then
       echo "UUID=$ESP_UUID /boot/efi vfat umask=0077 0 2"
     fi
   } > "$target_etc/fstab"
+  if storage_layout_uses_luks "$STORAGE_LAYOUT"; then
+    {
+      echo "# /etc/crypttab — generated by astra-installer on $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      echo "# The LUKS2 passphrase is entered at boot and is not stored on disk."
+      luks_crypttab_entry "$LUKS_MAPPING" "$LUKS_UUID"
+    } > "$target_etc/crypttab"
+    chmod 0644 "$target_etc/crypttab"
+  fi
 
   # Create the administrator.
   run_step "Creating administrator account $USERNAME_VAL" \
@@ -883,6 +1257,19 @@ EOF
   fi
 
   # Regenerate initramfs for the target filesystem layout.
+  if storage_layout_uses_luks "$STORAGE_LAYOUT"; then
+    if ! chroot "$MNT" dpkg-query -W -f='${Status}\n' cryptsetup-initramfs 2>/dev/null | grep -q 'install ok installed'; then
+      die "cryptsetup-initramfs is not installed in the target system; an encrypted root cannot unlock at boot"
+    fi
+    if ! chroot "$MNT" dpkg -L cryptsetup-initramfs 2>/dev/null | grep -q 'initramfs-tools/hooks/cryptroot'; then
+      die "cryptsetup-initramfs initramfs hook is missing in the target system"
+    fi
+  fi
+  if storage_layout_uses_lvm "$STORAGE_LAYOUT"; then
+    if ! chroot "$MNT" dpkg-query -W -f='${Status}\n' lvm2 2>/dev/null | grep -q 'install ok installed'; then
+      die "lvm2 is not installed in the target system; an LVM root cannot activate at boot"
+    fi
+  fi
   run_step "Updating initramfs in the target system" in_target update-initramfs -u -k all
 
   # Install and configure GRUB for the firmware mode the installer booted in.
@@ -928,8 +1315,8 @@ EOF
       cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_SHIM_NAME"
       cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_GRUB_NAME"
       {
-        echo "search.fs_uuid $ROOT_UUID root"
-        echo "set prefix=(\$root)/boot/grub"
+        echo "search.fs_uuid $GRUB_FS_UUID root"
+        echo "set prefix=(\$root)$GRUB_PREFIX"
         echo "configfile \$prefix/grub.cfg"
       } > "$MNT/boot/efi/EFI/debian/grub.cfg"
       cp "$MNT/boot/efi/EFI/debian/grub.cfg" "$MNT/boot/efi/EFI/astra/grub.cfg"
@@ -996,8 +1383,8 @@ EOF
   chmod 0644 "$target_etc/astra/first-boot"
 
   # Mark the installation and retain the installer log on the target.
-  printf 'installed_at=%s\nsource_disk=%s\nmode=%s\nfirmware=%s\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DISK" "$MODE" "$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)" \
+  printf 'installed_at=%s\nsource_disk=%s\nmode=%s\nfirmware=%s\nstorage_layout=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DISK" "$MODE" "$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)" "$STORAGE_LAYOUT" \
     > "$target_etc/astra-installed"
   cp "$LOG" "$MNT/var/log/astra-installer.log" 2>/dev/null || true
 }
@@ -1011,6 +1398,39 @@ verify_installation() {
   fi
   if ! grep -q "^UUID=$ROOT_UUID / ext4 " "$MNT/etc/fstab" 2>/dev/null; then
     ok=0; log "VERIFY FAIL: root entry missing from fstab"
+  fi
+  if [ -n "$BOOT_PART" ]; then
+    if [ ! -b "$BOOT_PART" ] || [ "$(blkid -s UUID -o value "$BOOT_PART" 2>/dev/null || true)" != "$BOOT_UUID" ]; then
+      ok=0; log "VERIFY FAIL: separate /boot partition missing or UUID changed"
+    fi
+    if ! grep -q "^UUID=$BOOT_UUID /boot ext4 " "$MNT/etc/fstab" 2>/dev/null; then
+      ok=0; log "VERIFY FAIL: /boot entry missing from fstab"
+    fi
+  fi
+  if storage_layout_uses_luks "$STORAGE_LAYOUT"; then
+    if [ ! -b "$DATA_PART" ] || [ "$(blkid -s TYPE -o value "$DATA_PART" 2>/dev/null || true)" != "crypto_LUKS" ]; then
+      ok=0; log "VERIFY FAIL: LUKS container partition missing or not crypto_LUKS"
+    elif [ "$(cryptsetup luksUUID "$DATA_PART" 2>/dev/null | tr -d '[:space:]')" != "$LUKS_UUID" ]; then
+      ok=0; log "VERIFY FAIL: LUKS container UUID changed"
+    fi
+    if [ ! -s "$MNT/etc/crypttab" ] || ! grep -q "^$LUKS_MAPPING UUID=$LUKS_UUID none luks$" "$MNT/etc/crypttab" 2>/dev/null; then
+      ok=0; log "VERIFY FAIL: crypttab entry for $LUKS_MAPPING missing or wrong"
+    fi
+    if ! cryptsetup status "$LUKS_MAPPING" 2>/dev/null | grep -q 'is active'; then
+      ok=0; log "VERIFY FAIL: LUKS mapping $LUKS_MAPPING is not active"
+    fi
+    local verify_initrd
+    verify_initrd="$(find "$MNT/boot" -maxdepth 1 -type f -name 'initrd.img-*' -size +0c -print -quit 2>/dev/null || true)"
+    if [ -n "$verify_initrd" ] && chroot "$MNT" sh -c 'command -v lsinitramfs >/dev/null 2>&1'; then
+      if ! in_target lsinitramfs "/boot/$(basename "$verify_initrd")" 2>/dev/null | grep -q 'cryptroot'; then
+        ok=0; log "VERIFY FAIL: initramfs does not contain cryptroot unlock support"
+      fi
+    fi
+  fi
+  if storage_layout_uses_lvm "$STORAGE_LAYOUT"; then
+    if [ "$(lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_name "$VG_NAME/root" 2>/dev/null | awk 'NF { print $1; exit }')" != "root" ] || [ ! -b "$ROOT_PART" ]; then
+      ok=0; log "VERIFY FAIL: LVM logical volume $VG_NAME/root missing"
+    fi
   fi
   if [ "$UEFI" -eq 1 ] && ! grep -q "^UUID=$ESP_UUID /boot/efi vfat " "$MNT/etc/fstab" 2>/dev/null; then
     ok=0; log "VERIFY FAIL: EFI System Partition entry missing from fstab"
@@ -1047,8 +1467,8 @@ verify_installation() {
     if [ "$SIGNED_EFI_CHAIN" -eq 1 ]; then
       if [ ! -s "$MNT/boot/efi/EFI/astra/$SIGNED_SHIM_NAME" ] || [ ! -s "$MNT/boot/efi/EFI/debian/grub.cfg" ]; then
         ok=0; log "VERIFY FAIL: Secure Boot signed shim/early GRUB config missing"
-      elif ! grep -q "$ROOT_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg"; then
-        ok=0; log "VERIFY FAIL: Secure Boot early GRUB config does not reference the root UUID"
+      elif ! grep -q "$GRUB_FS_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg"; then
+        ok=0; log "VERIFY FAIL: Secure Boot early GRUB config does not reference the boot/root filesystem UUID $GRUB_FS_UUID"
       else
         log "Secure Boot chain verified: Microsoft-signed shim, Debian-signed GRUB and early config present"
       fi
@@ -1097,7 +1517,7 @@ verify_installation() {
 
   [ "$ok" -eq 1 ] || die "installation verification failed"
   sync
-  log "VERIFY OK: root=$ROOT_UUID account=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) grub_cfg=present"
+  log "VERIFY OK: root=$ROOT_UUID account=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) layout=$STORAGE_LAYOUT grub_cfg=present"
 }
 
 main() {
@@ -1127,7 +1547,7 @@ main() {
     interactive_plan
   fi
 
-  log "Plan: mode=$MODE disk=$DISK hostname=$HOSTNAME_VAL user=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) transport=$(disk_tran "$DISK") required_root_mib=${REQUIRED_ROOT_MIB:-unknown}"
+  log "Plan: mode=$MODE disk=$DISK layout=$STORAGE_LAYOUT hostname=$HOSTNAME_VAL user=$USERNAME_VAL firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) transport=$(disk_tran "$DISK") required_root_mib=${REQUIRED_ROOT_MIB:-unknown} encryption=$(storage_layout_uses_luks "$STORAGE_LAYOUT" && echo luks2 || echo none)"
   storage_notes="$(disk_storage_notes "$DISK" || true)"
   if [ -n "$storage_notes" ]; then
     log "Storage layout notes for $DISK:"
@@ -1144,8 +1564,8 @@ main() {
   verify_installation
 
   cleanup
-  log "SUCCESS: Astra OS $VERSION installed to $DISK ($MODE mode)."
-  echo "ASTRA-INSTALLER: SUCCESS disk=$DISK mode=$MODE root_uuid=$ROOT_UUID firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)"
+  log "SUCCESS: Astra OS $VERSION installed to $DISK ($MODE mode, layout $STORAGE_LAYOUT)."
+  echo "ASTRA-INSTALLER: SUCCESS disk=$DISK mode=$MODE layout=$STORAGE_LAYOUT root_uuid=$ROOT_UUID firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios)"
 
   if [ "$UNATTENDED" -eq 0 ]; then
     if wt --backtitle "$BACKTITLE" --title "Installation complete" --yesno \

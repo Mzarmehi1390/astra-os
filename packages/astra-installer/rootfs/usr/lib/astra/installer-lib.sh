@@ -109,3 +109,62 @@ required_space_mib() {
     printf "%.0f\n", need
   }'
 }
+
+# Installer storage layouts. The standard layout keeps the historical single
+# ext4 root (plus ESP on UEFI); the others create a separate /boot and place
+# the root filesystem in LVM, LUKS2, or LVM inside LUKS2.
+validate_storage_layout() {
+  case "${1:-}" in
+    standard|lvm|luks|luks-lvm) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+storage_layout_separate_boot() {
+  case "${1:-standard}" in
+    lvm|luks|luks-lvm) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+storage_layout_uses_lvm() {
+  case "${1:-standard}" in
+    lvm|luks-lvm) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+storage_layout_uses_luks() {
+  case "${1:-standard}" in
+    luks|luks-lvm) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Crypttab entry used by encrypted-root installs (no key file persisted).
+luks_crypttab_entry() {
+  local name="${1:-}" uuid="${2:-}"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || return 1
+  [[ "$uuid" =~ ^[0-9A-Fa-f-]{36}$ ]] || return 1
+  printf '%s UUID=%s none luks\n' "$name" "$uuid"
+}
+
+# Report a key-file permission issue without reading or printing its contents.
+# Prints one of: not-a-regular-file, unreadable, empty, world-writable,
+# readable-by-group-or-other, invalid-mode; prints nothing when mode is 0600/0400.
+key_file_permission_issue() {
+  local file="${1:-}" mode="" mid last
+  [ -f "$file" ] || { echo "not-a-regular-file"; return 0; }
+  [ -r "$file" ] || { echo "unreadable"; return 0; }
+  [ -s "$file" ] || { echo "empty"; return 0; }
+  mode="$(stat -c '%a' "$file" 2>/dev/null || true)"
+  [[ "$mode" =~ ^[0-7]{3,4}$ ]] || { echo "invalid-mode"; return 0; }
+  mode="${mode: -3}"
+  mid=$(( 8#${mode:1:1} ))
+  last=$(( 8#${mode:2:1} ))
+  if [ $(( last & 2 )) -ne 0 ]; then
+    echo "world-writable"
+  elif [ $(( mid & 4 )) -ne 0 ] || [ $(( last & 4 )) -ne 0 ]; then
+    echo "readable-by-group-or-other"
+  fi
+}

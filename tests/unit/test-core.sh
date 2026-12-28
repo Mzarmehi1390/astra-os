@@ -301,5 +301,74 @@ assert_eq "$(core_partition_path /dev/vdb 1)" "/dev/vdb1" "partition path standa
 assert_eq "$(core_partition_path /dev/nvme0n1 2)" "/dev/nvme0n1p2" "partition path nvme"
 assert_eq "$(core_partition_path /dev/mmcblk0 3)" "/dev/mmcblk0p3" "partition path mmc"
 
+# Cycle 7 pure helpers: LVM names/mappers, LUKS keyslots, partition types,
+# mdstat summary and separate-/boot GRUB recovery entries.
+for n in astra astra-root my.vg+1 a_b; do check_ok core_lvm_name_valid "$n"; done
+for n in '' -bad 'bad name' 'a/b' 'a:b' ".$(printf 'x%.0s' $(seq 1 128))"; do check_fail core_lvm_name_valid "$n"; done
+assert_eq "$(core_lvm_mapper_path astra root)" "/dev/mapper/astra-root" "LVM mapper path"
+assert_eq "$(core_lvm_mapper_path my-vg my-lv)" "/dev/mapper/my--vg-my--lv" "LVM mapper path escapes hyphens"
+cat > "$TMP/luks2.dump" <<'EOF'
+LUKS header information
+Version:       	2
+Epoch:         	3
+UUID:          	11111111-2222-3333-4444-555555555555
+Keyslots:
+  0: luks2
+	Key:        512 bits
+	PBKDF:      argon2id
+  2: luks2
+	Key:        512 bits
+Tokens:
+Digest:        	1
+EOF
+assert_eq "$(core_luks_active_slots < "$TMP/luks2.dump" | tr '\n' ' ')" "0 2 " "LUKS2 active keyslots"
+assert_eq "$(core_luks_keyslot_count < "$TMP/luks2.dump")" "2" "LUKS2 keyslot count"
+cat > "$TMP/luks1.dump" <<'EOF'
+LUKS header information for /dev/vdb
+Version:        1
+Key Slot 0: ENABLED
+Key Slot 1: DISABLED
+Key Slot 2: ENABLED
+EOF
+assert_eq "$(core_luks_active_slots < "$TMP/luks1.dump" | tr '\n' ' ')" "0 2 " "LUKS1 active keyslots"
+assert_eq "$(core_luks_keyslot_count < "$TMP/luks1.dump")" "2" "LUKS1 keyslot count"
+check_ok core_partition_type_valid gpt 0FC63DAF-8483-4772-8E79-3D69D8477DE4
+check_fail core_partition_type_valid gpt 83
+check_ok core_partition_type_valid msdos 83
+check_fail core_partition_type_valid msdos 830
+check_fail core_partition_type_valid msdos zz
+cat > "$TMP/mdstat.ok" <<'EOF'
+Personalities : [raid1]
+md0 : active raid1 vdb1[0] vdc1[1]
+      1046528 blocks super 1.2 [2/2] [UU]
+      bitmap: 0/1 pages [0KB], 65536KB chunk
+
+unused devices: <none>
+EOF
+assert_eq "$(core_mdstat_summary < "$TMP/mdstat.ok")" "md0 state=active level=raid1 members=2/2 status=UU health=ok" "healthy mdstat summary"
+cat > "$TMP/mdstat.degraded" <<'EOF'
+Personalities : [raid1]
+md1 : active raid1 vdb2[0](F) vdc2[1]
+      1046528 blocks super 1.2 [2/1] [U_]
+      [====>................]  recovery = 22.0% (230400/1046528) finish=0.5min speed=26000K/sec
+EOF
+out="$(core_mdstat_summary < "$TMP/mdstat.degraded")"
+assert_contains "$out" "md1 state=active level=raid1 members=2/1 status=U_ health=degraded" "degraded mdstat summary"
+FAKE2="$TMP/root-separate-boot"
+mkdir -p "$FAKE2/etc/default" "$FAKE2/boot"
+cat > "$FAKE2/etc/fstab" <<'EOF'
+UUID=11111111-2222-3333-4444-555555555555 / ext4 errors=remount-ro 0 1
+UUID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee /boot ext4 errors=remount-ro 0 2
+EOF
+cat > "$FAKE2/etc/default/grub" <<'EOF'
+GRUB_CMDLINE_LINUX_DEFAULT="quiet console=ttyS0,115200n8"
+EOF
+printf 'kernel-image\n' > "$FAKE2/boot/vmlinuz-6.12.1"
+printf 'initramfs-image\n' > "$FAKE2/boot/initrd.img-6.12.1"
+out="$(ASTRA_GRUB_ROOT="$FAKE2" sh "$RECOVERY_SCRIPT")"
+assert_contains "$out" "search --no-floppy --fs-uuid --set=root aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" "separate /boot recovery searches boot UUID"
+assert_contains "$out" "linux /vmlinuz-6.12.1 root=UUID=11111111-2222-3333-4444-555555555555 " "separate /boot recovery keeps root UUID on kernel cmdline"
+assert_contains "$out" "initrd /initrd.img-6.12.1" "separate /boot recovery initrd path"
+
 echo "test-core: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

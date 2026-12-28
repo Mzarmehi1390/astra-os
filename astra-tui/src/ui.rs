@@ -1098,7 +1098,7 @@ fn footer_hints(app: &App) -> String {
                 "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · v Status · p Processes · r Refresh · F1 Help · q Quit".to_string()
             }
         }
-        Module::Storage => "↑↓ Select · m Mount · u Unmount · F Check · R Repair · w Swap · e Toggle swap · s Health · f fstab · v Details · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Storage => "↑↓ Select · m Mount · u Unmount · F Check · R Repair · w Swap · e Toggle swap · l LVM · k LUKS · a RAID · g Recovery · s Health · f fstab · v Details · r Refresh · F1 Help · q Quit".to_string(),
         Module::Settings => {
             if app.settings_view == SettingsView::Users {
                 "↑↓ Select · n New · p Password · g Add group · R Remove group · l Lock · u Unlock · G New group · X Del group · x Delete · v Details · Esc Back".to_string()
@@ -1325,6 +1325,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from("             F read-only fsck · R repair unmounted filesystem (confirm)"));
     lines.push(Line::from("             w swap status · e enable/disable selected swap device (confirm)"));
     lines.push(Line::from("             s storage health (devices/swap/LVM/LUKS/RAID/fstab) · f fstab check"));
+    lines.push(Line::from("             l LVM status · k LUKS status · a RAID diagnostics · g recovery guidance"));
     lines.push(Line::from(" Settings    Enter edit · h host · t zone · n NTP · k keymap · l locale"));
     lines.push(Line::from("             u users: n new · p password · g add group · R remove group"));
     lines.push(Line::from("             l lock · u unlock · G new group · X delete group · x delete · v info"));

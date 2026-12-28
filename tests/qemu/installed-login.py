@@ -32,6 +32,10 @@ storage_only = os.environ.get("STORAGE_ONLY") == "1"
 lvm_tests = os.environ.get("LVM_TESTS") == "1"
 grub_recovery_setup = os.environ.get("GRUB_RECOVERY_SETUP") == "1"
 grub_recovery_verify = os.environ.get("GRUB_RECOVERY_VERIFY") == "1"
+luks_key_file = os.environ.get("LUKS_KEY_FILE", "")
+encrypted_root_checks = os.environ.get("ENCRYPTED_ROOT_CHECKS") == "1"
+encrypted_root_expect = os.environ.get("ENCRYPTED_ROOT_EXPECT", "/dev/mapper/cryptroot")
+encrypted_root_lvm = os.environ.get("ENCRYPTED_ROOT_LVM") == "1"
 portable_token = os.environ.get("PORTABLE_TOKEN", "portable-token-42")
 log_path = sys.argv[1]
 assert sys.argv[2] == "--"
@@ -606,6 +610,31 @@ def run_grub_recovery_verify(child):
     print("installed-login: normal boot after recovery entry verified and persisted marker confirmed", flush=True)
 
 
+def run_encrypted_root_checks(child):
+    cache_sudo(child)
+    sh(child, f'test "$(findmnt -n -o SOURCE /)" = "{encrypted_root_expect}"')
+    sh(child, 'test "$(findmnt -n -o FSTYPE /)" = ext4')
+    sh(child, 'findmnt -n -o SOURCE /boot | grep -q "^/dev/"')
+    sh(child, "sudo -n test -s /etc/crypttab")
+    sh(child, "sudo -n grep -q '^cryptroot UUID=' /etc/crypttab")
+    sh(child, "! sudo -n grep -qE '/key|keyfile|luks\\.key' /etc/crypttab")
+    sh(child, "sudo -n cryptsetup status cryptroot | grep -q 'is active'")
+    sh(child, "test ! -e /root/astra-encryption-key")
+    sh(child, "test ! -e /etc/astra/encryption-key")
+    sh(child, "ls /boot/vmlinuz-* >/dev/null 2>&1")
+    sh(child, "ls /boot/initrd.img-* >/dev/null 2>&1")
+    sh(child, "sudo -n grep -q 'vmlinuz' /boot/grub/grub.cfg")
+    if encrypted_root_lvm:
+        sh(child, "sudo -n lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_name astra/root | grep -qw root")
+        sh(child, "sudo -n astra-ctl storage lvm status | grep -q 'LVM-STATUS: PASS'")
+    sh(child, "astra-ctl storage luks status | grep -q 'LUKS-STATUS: PASS'")
+    sh(child, "sudo -n astra-ctl storage luks diagnose | grep -q 'LUKS-DIAGNOSE: PASS'")
+    sh(child, "sudo -n astra-ctl storage fstab check", expect_output=r"ASTRA-FSTAB: PASS")
+    sh(child, "sudo -n astra-ctl health", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
+    sh(child, "sudo -n astra-ctl boot-status", timeout=max(step_timeout, 180), expect_output=r"Summary: 0 failure")
+    print("installed-login: encrypted root unlock, crypttab, mapper, LUKS diagnostics and health checks passed", flush=True)
+
+
 def main():
     print(f"installed-login: starting {qemu_cmd[0]} (login host {hostname})", flush=True)
     child = pexpect.spawn(
@@ -616,15 +645,45 @@ def main():
         codec_errors="replace",
         echo=False,
     )
+    luks_passphrase = ""
+    if luks_key_file:
+        with open(luks_key_file, encoding="utf-8") as key_handle:
+            luks_passphrase = key_handle.readline().rstrip("\r\n")
+        if not luks_passphrase:
+            fail("LUKS key file is empty")
     with open(log_path, "w", encoding="utf-8") as log:
         child.logfile_read = log
         try:
-            child.expect(rf"{hostname} login:", timeout=boot_timeout)
+            unlock_attempts = 0
+            while True:
+                child.expect(
+                    [r"[Pp]lease unlock disk [^:]+:", r"Enter passphrase for [^:]+:", rf"{hostname} login:"],
+                    timeout=boot_timeout,
+                )
+                if "login:" in child.match.group(0):
+                    break
+                if not luks_passphrase:
+                    fail("encrypted root asked for a passphrase but LUKS_KEY_FILE was not supplied")
+                unlock_attempts += 1
+                if unlock_attempts > 4:
+                    fail("encrypted root did not unlock after 4 passphrase attempts")
+                send_line(child, luks_passphrase)
             send_line(child, user)
             child.expect(r"Password:", timeout=step_timeout)
             send_line(child, password)
             expect_prompt(child, timeout=step_timeout)
             cache_sudo(child)
+
+            if encrypted_root_checks:
+                run_encrypted_root_checks(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("guest did not power off after encrypted-root checks")
+                print("installed-login: encrypted-root-only PASS", flush=True)
+                return
 
             if expect_secure_boot:
                 check_secure_boot(child)

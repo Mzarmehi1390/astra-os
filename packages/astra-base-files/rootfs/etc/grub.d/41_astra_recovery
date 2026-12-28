@@ -24,6 +24,22 @@ case "$root_spec" in
 esac
 [ -n "$root_uuid" ] || exit 0
 
+# When /boot is a separate unencrypted filesystem (LVM/LUKS layouts), GRUB
+# must read the kernel and initramfs from that filesystem while the kernel
+# still receives the root filesystem UUID on its command line.
+boot_spec="$(awk '$1 !~ /^#/ && $2 == "/boot" { print $1; exit }' "$FSTAB" 2>/dev/null || true)"
+boot_uuid=""
+case "$boot_spec" in
+  UUID=*) boot_uuid="${boot_spec#UUID=}" ;;
+esac
+if [ -n "$boot_uuid" ]; then
+  search_uuid="$boot_uuid"
+  kernel_prefix=""
+else
+  search_uuid="$root_uuid"
+  kernel_prefix="/boot"
+fi
+
 version=""
 for candidate in $(printf '%s\n' "$BOOTDIR"/vmlinuz-* 2>/dev/null | sort -Vr); do
   [ -e "$candidate" ] || continue
@@ -46,10 +62,10 @@ cmdline="$(printf '%s\n' "$cmdline" | sed -E 's/(^|[[:space:]])quiet([[:space:]]
 
 cat <<EOF
 menuentry 'Astra OS (recovery shell - single user, no password)' --class recovery --class gnu-linux {
-	search --no-floppy --fs-uuid --set=root $root_uuid
+	search --no-floppy --fs-uuid --set=root $search_uuid
 	echo 'Loading Linux $version (recovery shell) ...'
-	linux /boot/vmlinuz-$version root=UUID=$root_uuid $cmdline rw init=/bin/bash
+	linux ${kernel_prefix}/vmlinuz-$version root=UUID=$root_uuid $cmdline rw init=/bin/bash
 	echo 'Loading initial ramdisk ...'
-	initrd /boot/initrd.img-$version
+	initrd ${kernel_prefix}/initrd.img-$version
 }
 EOF

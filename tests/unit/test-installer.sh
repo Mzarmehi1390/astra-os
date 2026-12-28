@@ -109,5 +109,30 @@ EOF
 chmod +x "$TMP/parted"
 assert_eq "$(PATH="$TMP:$PATH" partition_table_type /dev/vda)" "gpt" "partition table type via parted"
 
+# Storage layout helpers and key-file permission validation.
+for layout in standard lvm luks luks-lvm; do check_ok validate_storage_layout "$layout"; done
+for layout in '' bogus raid; do check_fail validate_storage_layout "$layout"; done
+check_fail storage_layout_separate_boot standard
+for layout in lvm luks luks-lvm; do check_ok storage_layout_separate_boot "$layout"; done
+for layout in standard luks; do check_fail storage_layout_uses_lvm "$layout"; done
+for layout in lvm luks-lvm; do check_ok storage_layout_uses_lvm "$layout"; done
+for layout in standard lvm; do check_fail storage_layout_uses_luks "$layout"; done
+for layout in luks luks-lvm; do check_ok storage_layout_uses_luks "$layout"; done
+assert_eq "$(luks_crypttab_entry cryptroot 11111111-2222-3333-4444-555555555555)" \
+  "cryptroot UUID=11111111-2222-3333-4444-555555555555 none luks" "crypttab entry rendering"
+check_fail luks_crypttab_entry Bad/Name 11111111-2222-3333-4444-555555555555
+check_fail luks_crypttab_entry cryptroot not-a-uuid
+printf 'luks-passphrase\n' > "$TMP/key-600"; chmod 600 "$TMP/key-600"
+printf 'luks-passphrase\n' > "$TMP/key-400"; chmod 400 "$TMP/key-400"
+printf 'luks-passphrase\n' > "$TMP/key-644"; chmod 644 "$TMP/key-644"
+printf 'luks-passphrase\n' > "$TMP/key-666"; chmod 666 "$TMP/key-666"
+: > "$TMP/key-empty"; chmod 600 "$TMP/key-empty"
+assert_eq "$(key_file_permission_issue "$TMP/key-600")" "" "0600 key file is clean"
+assert_eq "$(key_file_permission_issue "$TMP/key-400")" "" "0400 key file is clean"
+assert_eq "$(key_file_permission_issue "$TMP/key-644")" "readable-by-group-or-other" "0644 key file warning"
+assert_eq "$(key_file_permission_issue "$TMP/key-666")" "world-writable" "0666 key file rejected"
+assert_eq "$(key_file_permission_issue "$TMP/key-empty")" "empty" "empty key file rejected"
+assert_eq "$(key_file_permission_issue "$TMP/missing-key")" "not-a-regular-file" "missing key file rejected"
+
 echo "test-installer: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

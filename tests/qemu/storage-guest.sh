@@ -151,6 +151,11 @@ say "invalid fstab fixture checks OK"
 # Partition table inspection and guarded partition create/delete on /dev/vdb.
 run_out /tmp/astra-part-list.txt astra-ctl storage partition list /dev/vdb
 check_out /tmp/astra-part-list.txt 'Partition table inspection: /dev/vdb'
+run_out /tmp/astra-part-free.txt astra-ctl storage partition free /dev/vdb
+check_out /tmp/astra-part-free.txt 'ASTRA-PARTITION-FREE: PASS disk=/dev/vdb'
+check_out /tmp/astra-part-free.txt 'FREE start='
+run_out /tmp/astra-part-verify0.txt astra-ctl storage partition verify /dev/vdb
+check_out /tmp/astra-part-verify0.txt 'ASTRA-PARTITION-VERIFY: PASS disk=/dev/vdb'
 expect_fail_rc_grep 1 'has no partition table' astra-ctl storage partition create /dev/vdb --size 100 --role linux --yes
 expect_fail_rc_grep 1 'refusing partition table changes on the running system disk' astra-ctl storage partition create "$root_disk" --size 10 --role linux --yes
 expect_fail_rc_grep 2 'required' astra-ctl storage partition create /dev/vdb --size 100 --yes
@@ -175,6 +180,63 @@ check_out /tmp/astra-part-del5.txt 'ASTRA-PARTITION: PASS action=delete partitio
 expect_fail_rc_grep 1 'refusing partition table changes on the running system disk' astra-ctl storage partition delete "$root_dev" --yes
 expect_fail_rc_grep 1 'exceeds largest free region' astra-ctl storage partition create /dev/vdb --size 5000 --role linux --yes
 say "partition create/delete on GPT and guards OK"
+
+# Partition resize (filesystem-aware ext4 and empty), flags, type identifiers.
+run_out /tmp/astra-part-rcreate.txt astra-ctl storage partition create /dev/vdb --size 320 --role linux --yes
+resize_part="$(sed -n 's/^ASTRA-PARTITION: PASS action=create disk=\/dev\/vdb partition=\([^ ]*\).*/\1/p' /tmp/astra-part-rcreate.txt | head -n 1)"
+[ -b "$resize_part" ] || fail "resize test partition was not created"
+run_out /tmp/astra-part-rfs.txt astra-ctl storage mkfs "$resize_part" --fstype ext4 --label RESIZEFS --yes
+check_out /tmp/astra-part-rfs.txt 'ASTRA-MKFS: PASS'
+expect_fail_rc_grep 1 'refusing partition table changes on the running system disk' astra-ctl storage partition resize "$root_dev" --size 100 --yes
+expect_fail_rc_grep 1 'too small' astra-ctl storage partition resize "$resize_part" --size 10 --yes
+run_out /tmp/astra-part-flag-on.txt astra-ctl storage partition set-flag "$resize_part" --flag esp --state on --yes
+check_out /tmp/astra-part-flag-on.txt 'ASTRA-PARTITION: PASS action=set-flag'
+resize_num="$(lsblk -no PARTN "$resize_part" | tr -d '[:space:]')"
+parted -m -s /dev/vdb print | awk -F: -v n="$resize_num" '$1 == n { print $7 }' | grep -q 'esp' || fail "esp flag was not set on $resize_part"
+run_out /tmp/astra-part-flag-off.txt astra-ctl storage partition set-flag "$resize_part" --flag esp --state off --yes
+check_out /tmp/astra-part-flag-off.txt 'ASTRA-PARTITION: PASS action=set-flag'
+if parted -m -s /dev/vdb print | awk -F: -v n="$resize_num" '$1 == n { print $7 }' | grep -q 'esp'; then fail "esp flag was not cleared on $resize_part"; fi
+expect_fail_rc_grep 2 'unsupported flag' astra-ctl storage partition set-flag "$resize_part" --flag bogus --state on --yes
+run_out /tmp/astra-part-type-ms.txt astra-ctl storage partition set-type "$resize_part" --code EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 --yes
+check_out /tmp/astra-part-type-ms.txt 'ASTRA-PARTITION: PASS action=set-type'
+[ "$(lsblk -no PARTTYPE "$resize_part" | tr -d '[:space:]' | tr 'A-F' 'a-f')" = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" ] || fail "partition type identifier was not changed"
+run_out /tmp/astra-part-type-linux.txt astra-ctl storage partition set-type "$resize_part" --code 0FC63DAF-8483-4772-8E79-3D69D8477DE4 --yes
+check_out /tmp/astra-part-type-linux.txt 'ASTRA-PARTITION: PASS action=set-type'
+expect_fail_rc_grep 2 'invalid partition type identifier' astra-ctl storage partition set-type "$resize_part" --code 83 --yes
+run_out /tmp/astra-part-shrink.txt astra-ctl storage partition resize "$resize_part" --size 200 --yes
+check_out /tmp/astra-part-shrink.txt 'ASTRA-PARTITION: PASS action=resize'
+check_out /tmp/astra-part-shrink.txt 'fs_resized=1'
+blk_bytes="$(lsblk -bdn -o SIZE "$resize_part" | tr -d '[:space:]')"
+[ "$blk_bytes" -ge $(( 198 * 1048576 )) ] && [ "$blk_bytes" -le $(( 202 * 1048576 )) ] || fail "partition shrink size verification failed: $blk_bytes"
+rfs_bs="$(dumpe2fs -h "$resize_part" 2>/dev/null | awk -F: '$1 == "Block size" { gsub(/[^0-9]/, "", $2); print $2; exit }')"
+rfs_blocks="$(dumpe2fs -h "$resize_part" 2>/dev/null | awk -F: '$1 == "Block count" { gsub(/[^0-9]/, "", $2); print $2; exit }')"
+[ -n "$rfs_bs" ] && [ -n "$rfs_blocks" ] || fail "cannot read filesystem geometry after shrink"
+[ $(( rfs_bs * rfs_blocks )) -ge $(( 198 * 1048576 )) ] || fail "filesystem was not shrunk to the new partition size"
+run_out /tmp/astra-part-grow.txt astra-ctl storage partition resize "$resize_part" --size 300 --yes
+check_out /tmp/astra-part-grow.txt 'ASTRA-PARTITION: PASS action=resize'
+blk_bytes="$(lsblk -bdn -o SIZE "$resize_part" | tr -d '[:space:]')"
+[ "$blk_bytes" -ge $(( 298 * 1048576 )) ] && [ "$blk_bytes" -le $(( 302 * 1048576 )) ] || fail "partition grow size verification failed: $blk_bytes"
+rfs_blocks="$(dumpe2fs -h "$resize_part" 2>/dev/null | awk -F: '$1 == "Block count" { gsub(/[^0-9]/, "", $2); print $2; exit }')"
+[ $(( rfs_bs * rfs_blocks )) -ge $(( 298 * 1048576 )) ] || fail "filesystem was not grown to the new partition size"
+run_out /tmp/astra-fsck-resized.txt astra-ctl storage fsck "$resize_part"
+check_out /tmp/astra-fsck-resized.txt 'result=clean'
+expect_fail_rc_grep 1 'beyond the end of' astra-ctl storage partition resize "$resize_part" --size 5000 --yes
+run_out /tmp/astra-part-ec.txt astra-ctl storage partition create /dev/vdb --size 32 --role linux --yes
+empty_part="$(sed -n 's/^ASTRA-PARTITION: PASS action=create disk=\/dev\/vdb partition=\([^ ]*\).*/\1/p' /tmp/astra-part-ec.txt | head -n 1)"
+[ -b "$empty_part" ] || fail "empty resize test partition was not created"
+run_out /tmp/astra-part-egrow.txt astra-ctl storage partition resize "$empty_part" --size 48 --yes
+check_out /tmp/astra-part-egrow.txt 'fstype=none'
+check_out /tmp/astra-part-egrow.txt 'ASTRA-PARTITION: PASS action=resize'
+expect_fail_rc_grep 1 'overlapping the next partition' astra-ctl storage partition resize "$resize_part" --size 400 --yes
+run_out /tmp/astra-part-verify1.txt astra-ctl storage partition verify /dev/vdb
+check_out /tmp/astra-part-verify1.txt 'ASTRA-PARTITION-VERIFY: PASS disk=/dev/vdb'
+run_out /tmp/astra-part-del-empty.txt astra-ctl storage partition delete "$empty_part" --yes
+check_out /tmp/astra-part-del-empty.txt 'ASTRA-PARTITION: PASS action=delete'
+run_out /tmp/astra-part-del-resize.txt astra-ctl storage partition delete "$resize_part" --yes
+check_out /tmp/astra-part-del-resize.txt 'ASTRA-PARTITION: PASS action=delete'
+run_out /tmp/astra-part-verify2.txt astra-ctl storage partition verify /dev/vdb
+check_out /tmp/astra-part-verify2.txt 'ASTRA-PARTITION-VERIFY: PASS disk=/dev/vdb'
+say "partition free/verify/flags/type/resize and guards OK"
 
 # mkfs validation and ext4 creation.
 expect_fail_rc_grep 1 'refusing to format system device' astra-ctl storage mkfs "$root_dev" --fstype ext4 --label ROOTTEST --yes
@@ -224,6 +286,7 @@ run_fsck_mounted /tmp/astra-fsck-mounted.txt /dev/vdb1
 check_out /tmp/astra-fsck-mounted.txt 'diagnostic-only check (repair refused while mounted)'
 expect_fail_rc_grep 1 'is mounted at' astra-ctl storage fsck /dev/vdb1 --repair --yes
 expect_fail_rc_grep 1 'is mounted; unmount it before deletion' astra-ctl storage partition delete /dev/vdb1 --yes
+expect_fail_rc_grep 1 'is mounted; unmount it before resizing' astra-ctl storage partition resize /dev/vdb1 --size 200 --yes
 expect_fail_rc_grep 1 'has mounted partitions or active swap' astra-ctl storage partition delete /dev/vdb3 --yes
 run umount /mnt/astra-data
 mountpoint -q /mnt/astra-data && fail "umount failed"
@@ -347,6 +410,100 @@ expect_fail_rc_grep 1 'refusing symlink swap file' astra-ctl storage swap enable
 rm -f /tmp/astra-swap-link /swapfile-astra
 say "swap partition and swap file lifecycle OK"
 
+# LVM lifecycle: PV/VG/LV create/extend/reduce/remove, filesystem-aware
+# resize, metadata backup/restore and missing-PV diagnostics on loop devices.
+lvm_img1=/tmp/astra-lvm1.img
+lvm_img2=/tmp/astra-lvm2.img
+modprobe -q loop 2>/dev/null || true
+udevadm settle 2>/dev/null || true
+truncate -s 160M "$lvm_img1"
+truncate -s 160M "$lvm_img2"
+lvm_loop1="$(losetup --find --show "$lvm_img1")"
+lvm_loop2="$(losetup --find --show "$lvm_img2")"
+[ -b "$lvm_loop1" ] && [ -b "$lvm_loop2" ] || fail "LVM loop devices were not created"
+run_out /tmp/astra-lvm-pv1.txt astra-ctl storage lvm create-pv "$lvm_loop1" --yes
+check_out /tmp/astra-lvm-pv1.txt "ASTRA-LVM: PASS action=create-pv device=$lvm_loop1"
+expect_fail_rc_grep 1 'already an LVM physical volume' astra-ctl storage lvm create-pv "$lvm_loop1" --yes
+run_out /tmp/astra-lvm-pv2.txt astra-ctl storage lvm create-pv "$lvm_loop2" --yes
+check_out /tmp/astra-lvm-pv2.txt "ASTRA-LVM: PASS action=create-pv device=$lvm_loop2"
+expect_fail_rc_grep 1 'confirmation required' sh -c "astra-ctl storage lvm create-vg astravg '$lvm_loop1' </dev/null"
+run_out /tmp/astra-lvm-vg.txt astra-ctl storage lvm create-vg astravg "$lvm_loop1" --yes
+check_out /tmp/astra-lvm-vg.txt 'ASTRA-LVM: PASS action=create-vg vg=astravg'
+run_out /tmp/astra-lvm-vgext.txt astra-ctl storage lvm extend-vg astravg "$lvm_loop2" --yes
+check_out /tmp/astra-lvm-vgext.txt 'ASTRA-LVM: PASS action=extend-vg vg=astravg added_pvs=1'
+run_out /tmp/astra-lvm-status.txt astra-ctl storage lvm status
+check_out /tmp/astra-lvm-status.txt 'astravg'
+run_out /tmp/astra-lvm-inspect.txt astra-ctl storage lvm inspect astravg
+check_out /tmp/astra-lvm-inspect.txt 'ASTRA-LVM-INSPECT: PASS'
+run_out /tmp/astra-lvm-backup.txt astra-ctl storage lvm backup-metadata --vg astravg
+check_out /tmp/astra-lvm-backup.txt 'ASTRA-LVM-METADATA: PASS action=backup'
+lvm_backup="$(sed -n 's/^ASTRA-LVM-METADATA: PASS action=backup vg=astravg file=\(.*\)$/\1/p' /tmp/astra-lvm-backup.txt | head -n 1)"
+[ -f "$lvm_backup" ] || fail "LVM metadata backup file missing"
+[ "$(stat -c '%u %a' "$lvm_backup")" = "0 600" ] || fail "LVM metadata backup metadata wrong"
+[ "$(stat -c '%u %a' /var/backups/astra/lvm)" = "0 700" ] || fail "LVM metadata backup directory metadata wrong"
+[ "$(readlink -f /var/backups/astra/lvm/latest-astravg)" = "$lvm_backup" ] || fail "LVM metadata latest symlink wrong"
+run_out /tmp/astra-lvm-lv.txt astra-ctl storage lvm create-lv astravg --name data --size 64 --yes
+check_out /tmp/astra-lvm-lv.txt 'ASTRA-LVM: PASS action=create-lv lv=astravg/data'
+[ -b /dev/mapper/astravg-data ] || fail "LVM LV mapper was not created"
+run_out /tmp/astra-lvm-mkfs.txt astra-ctl storage mkfs /dev/mapper/astravg-data --fstype ext4 --label LVMFS --yes
+check_out /tmp/astra-lvm-mkfs.txt 'ASTRA-MKFS: PASS'
+run_out /tmp/astra-lvm-extend.txt astra-ctl storage lvm extend-lv astravg/data --size 88 --resize-fs --yes
+check_out /tmp/astra-lvm-extend.txt 'ASTRA-LVM: PASS action=extend-lv lv=astravg/data'
+check_out /tmp/astra-lvm-extend.txt 'fs_resized=1'
+lv_bs="$(dumpe2fs -h /dev/mapper/astravg-data 2>/dev/null | awk -F: '$1 == "Block size" { gsub(/[^0-9]/, "", $2); print $2; exit }')"
+lv_blocks="$(dumpe2fs -h /dev/mapper/astravg-data 2>/dev/null | awk -F: '$1 == "Block count" { gsub(/[^0-9]/, "", $2); print $2; exit }')"
+[ -n "$lv_bs" ] && [ -n "$lv_blocks" ] || fail "cannot read LV filesystem geometry after extend"
+[ $(( lv_bs * lv_blocks )) -ge $(( 86 * 1048576 )) ] || fail "LVM LV filesystem was not grown"
+expect_fail_rc_grep 1 'not larger than current' astra-ctl storage lvm extend-lv astravg/data --size 88 --yes
+run_out /tmp/astra-lvm-deact.txt astra-ctl storage lvm deactivate astravg/data
+check_out /tmp/astra-lvm-deact.txt 'ASTRA-LVM: PASS action=deactivate target=astravg/data'
+[ ! -b /dev/mapper/astravg-data ] || fail "LVM LV mapper still present after deactivate"
+run_out /tmp/astra-lvm-reduce.txt astra-ctl storage lvm reduce-lv astravg/data --size 64 --yes
+check_out /tmp/astra-lvm-reduce.txt 'ASTRA-LVM: PASS action=reduce-lv lv=astravg/data'
+check_out /tmp/astra-lvm-reduce.txt 'fs_resized=1'
+lv_bytes="$(lvs --config 'devices { use_devicesfile = 0 }' --noheadings --units b --nosuffix -o lv_size astravg/data 2>/dev/null | tr -d '[:space:]')"
+[ -n "$lv_bytes" ] || fail "cannot read LV size after reduce"
+awk -v b="$lv_bytes" 'BEGIN { exit !((b + 0) >= 62 * 1048576 && (b + 0) <= 66 * 1048576) }' || fail "LVM LV size after reduce is unexpected: $lv_bytes"
+expect_fail_rc_grep 1 'too small' astra-ctl storage lvm reduce-lv astravg/data --size 8 --yes
+run_out /tmp/astra-lvm-act1.txt astra-ctl storage lvm activate astravg/data
+check_out /tmp/astra-lvm-act1.txt 'ASTRA-LVM: PASS action=activate target=astravg/data'
+run_out /tmp/astra-lvm-fsck.txt astra-ctl storage fsck /dev/mapper/astravg-data
+check_out /tmp/astra-lvm-fsck.txt 'result=clean'
+expect_fail_rc_grep 1 'is active' astra-ctl storage lvm remove-lv astravg/data --yes
+run_out /tmp/astra-lvm-deact2.txt astra-ctl storage lvm deactivate astravg/data
+check_out /tmp/astra-lvm-deact2.txt 'ASTRA-LVM: PASS action=deactivate target=astravg/data'
+run_out /tmp/astra-lvm-rmlv.txt astra-ctl storage lvm remove-lv astravg/data --yes
+check_out /tmp/astra-lvm-rmlv.txt 'ASTRA-LVM: PASS action=remove-lv lv=astravg/data'
+run_out /tmp/astra-lvm-temp.txt astra-ctl storage lvm create-lv astravg --name temp --size 16 --yes
+check_out /tmp/astra-lvm-temp.txt 'ASTRA-LVM: PASS action=create-lv lv=astravg/temp'
+run_out /tmp/astra-lvm-deactvg.txt astra-ctl storage lvm deactivate astravg
+check_out /tmp/astra-lvm-deactvg.txt 'ASTRA-LVM: PASS action=deactivate target=astravg'
+run_out /tmp/astra-lvm-restore.txt astra-ctl storage lvm restore-metadata astravg --file "$lvm_backup" --yes
+check_out /tmp/astra-lvm-restore.txt 'ASTRA-LVM-METADATA: PASS action=restore vg=astravg'
+check_out /tmp/astra-lvm-restore.txt 'safety_backup='
+[ -z "$(lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_name astravg 2>/dev/null | awk 'NF { print }')" ] || fail "metadata restore did not restore the VG LV state"
+losetup -d "$lvm_loop2"
+udevadm settle 2>/dev/null || true
+sleep 0.5
+expect_fail_rc_grep 1 'LVM-DIAGNOSE: FAIL' astra-ctl storage lvm diagnose
+check_last 'Recovery guidance'
+check_last 'reconnect'
+lvm_loop2="$(losetup --find --show "$lvm_img2")"
+[ -b "$lvm_loop2" ] || fail "LVM second loop device did not reappear"
+udevadm settle 2>/dev/null || true
+run_out /tmp/astra-lvm-diag2.txt astra-ctl storage lvm diagnose
+check_out /tmp/astra-lvm-diag2.txt 'LVM-DIAGNOSE: PASS'
+run_out /tmp/astra-lvm-rmvg.txt astra-ctl storage lvm remove-vg astravg --yes
+check_out /tmp/astra-lvm-rmvg.txt 'ASTRA-LVM: PASS action=remove-vg vg=astravg'
+run_out /tmp/astra-lvm-rmpv1.txt astra-ctl storage lvm remove-pv "$lvm_loop1" --yes
+check_out /tmp/astra-lvm-rmpv1.txt 'ASTRA-LVM: PASS action=remove-pv'
+run_out /tmp/astra-lvm-rmpv2.txt astra-ctl storage lvm remove-pv "$lvm_loop2" --yes
+check_out /tmp/astra-lvm-rmpv2.txt 'ASTRA-LVM: PASS action=remove-pv'
+losetup -d "$lvm_loop1"
+losetup -d "$lvm_loop2"
+rm -f "$lvm_img1" "$lvm_img2"
+say "LVM lifecycle, filesystem resize, metadata backup/restore and missing-PV diagnostics OK"
+
 # LUKS format/open/close with key-file only and mount protection.
 run_out /tmp/astra-luks-status.txt astra-ctl storage luks status
 check_out /tmp/astra-luks-status.txt 'LUKS tools: available'
@@ -355,7 +512,9 @@ expect_fail_rc_grep 1 'must run as root' runuser -u astra -- /usr/bin/astra-ctl 
 umask 077
 printf 'astra-luks-test-key-0123456789\n' > /tmp/astra-luks.key
 printf 'wrong-luks-key-9876543210\n' > /tmp/astra-luks-wrong.key
-chmod 600 /tmp/astra-luks.key /tmp/astra-luks-wrong.key
+printf 'second-luks-key-1122334455\n' > /tmp/astra-luks-key2.key
+printf 'changed-luks-key-6677889900\n' > /tmp/astra-luks-key2b.key
+chmod 600 /tmp/astra-luks.key /tmp/astra-luks-wrong.key /tmp/astra-luks-key2.key /tmp/astra-luks-key2b.key
 umask 022
 run_out /tmp/astra-luks-format.txt astra-ctl storage luks format /dev/vdb4 --key-file /tmp/astra-luks.key --yes
 check_out /tmp/astra-luks-format.txt 'ASTRA-LUKS: PASS action=format device=/dev/vdb4 type=luks2'
@@ -363,6 +522,46 @@ check_out /tmp/astra-luks-format.txt 'ASTRA-LUKS: PASS action=format device=/dev
 cryptsetup isLuks /dev/vdb4 || fail "cryptsetup does not report a LUKS container"
 run_out /tmp/astra-luks-status2.txt astra-ctl storage luks status
 check_out /tmp/astra-luks-status2.txt 'crypto_LUKS'
+run_out /tmp/astra-luks-dump1.txt astra-ctl storage luks dump /dev/vdb4
+check_out /tmp/astra-luks-dump1.txt 'keyslots=1'
+check_out /tmp/astra-luks-dump1.txt 'state locked'
+check_out /tmp/astra-luks-dump1.txt 'ASTRA-LUKS: PASS action=dump device=/dev/vdb4 type=luks2 slots=1'
+run_out /tmp/astra-luks-diag1.txt astra-ctl storage luks diagnose /dev/vdb4
+check_out /tmp/astra-luks-diag1.txt 'state=locked'
+check_out /tmp/astra-luks-diag1.txt 'guidance: container is locked'
+check_out /tmp/astra-luks-diag1.txt 'LUKS-DIAGNOSE: PASS'
+run_out /tmp/astra-luks-header.txt astra-ctl storage luks backup-header /dev/vdb4 --file /tmp/astra-luks-header.img --yes
+check_out /tmp/astra-luks-header.txt 'ASTRA-LUKS: PASS action=backup-header device=/dev/vdb4 file=/tmp/astra-luks-header.img uuid='
+[ -s /tmp/astra-luks-header.img ] || fail "LUKS header backup missing"
+[ "$(stat -c '%u %a' /tmp/astra-luks-header.img)" = "0 600" ] || fail "LUKS header backup metadata wrong"
+expect_fail_rc_grep 1 'already exists' astra-ctl storage luks backup-header /dev/vdb4 --file /tmp/astra-luks-header.img --yes
+run_out /tmp/astra-luks-verify-header.txt astra-ctl storage luks verify-header /dev/vdb4 --file /tmp/astra-luks-header.img
+check_out /tmp/astra-luks-verify-header.txt 'ASTRA-LUKS: PASS action=verify-header device=/dev/vdb4 file=/tmp/astra-luks-header.img'
+printf 'not a LUKS header\n' > /tmp/astra-luks-notheader.img
+expect_fail_rc_grep 1 'not a valid LUKS header backup' astra-ctl storage luks verify-header /dev/vdb4 --file /tmp/astra-luks-notheader.img
+expect_fail_rc_grep 1 'not a valid LUKS header backup' astra-ctl storage luks restore-header /dev/vdb4 --file /tmp/astra-luks-notheader.img --yes
+printf 'world-writable-key-material\n' > /tmp/astra-luks-badww.key
+chmod 666 /tmp/astra-luks-badww.key
+expect_fail_rc_grep 1 'writable by group/other' astra-ctl storage luks add-key /dev/vdb4 --key-file /tmp/astra-luks.key --new-key-file /tmp/astra-luks-badww.key --yes
+run_out /tmp/astra-luks-addkey.txt astra-ctl storage luks add-key /dev/vdb4 --key-file /tmp/astra-luks.key --new-key-file /tmp/astra-luks-key2.key --yes
+check_out /tmp/astra-luks-addkey.txt 'ASTRA-LUKS: PASS action=add-key device=/dev/vdb4 slot=1 keyslots=1->2'
+cryptsetup open --test-passphrase --key-file /tmp/astra-luks-key2.key /dev/vdb4 >/dev/null 2>&1 || fail "added LUKS key does not unlock the container"
+run_out /tmp/astra-luks-dump2.txt astra-ctl storage luks dump /dev/vdb4
+check_out /tmp/astra-luks-dump2.txt 'keyslots=2'
+run_out /tmp/astra-luks-changekey.txt astra-ctl storage luks change-key /dev/vdb4 --key-file /tmp/astra-luks-key2.key --new-key-file /tmp/astra-luks-key2b.key --yes
+check_out /tmp/astra-luks-changekey.txt 'ASTRA-LUKS: PASS action=change-key device=/dev/vdb4 slot=1 keyslots=2'
+if cryptsetup open --test-passphrase --key-slot 1 --key-file /tmp/astra-luks-key2.key /dev/vdb4 >/dev/null 2>&1; then fail "old LUKS passphrase still unlocks keyslot 1 after change-key"; fi
+cryptsetup open --test-passphrase --key-slot 1 --key-file /tmp/astra-luks-key2b.key /dev/vdb4 >/dev/null 2>&1 || fail "new LUKS passphrase does not unlock keyslot 1"
+run_out /tmp/astra-luks-killslot.txt astra-ctl storage luks kill-slot /dev/vdb4 --slot 1 --key-file /tmp/astra-luks.key --yes
+check_out /tmp/astra-luks-killslot.txt 'ASTRA-LUKS: PASS action=kill-slot device=/dev/vdb4 slot=1 keyslots=2->1'
+if cryptsetup open --test-passphrase --key-file /tmp/astra-luks-key2b.key /dev/vdb4 >/dev/null 2>&1; then fail "killed LUKS keyslot still unlocks the container"; fi
+cryptsetup open --test-passphrase --key-file /tmp/astra-luks.key /dev/vdb4 >/dev/null 2>&1 || fail "remaining LUKS key no longer unlocks the container"
+expect_fail_rc_grep 1 'last remaining keyslot' astra-ctl storage luks kill-slot /dev/vdb4 --slot 0 --key-file /tmp/astra-luks.key --yes
+run_out /tmp/astra-luks-restore.txt astra-ctl storage luks restore-header /dev/vdb4 --file /tmp/astra-luks-header.img --yes
+check_out /tmp/astra-luks-restore.txt 'ASTRA-LUKS: PASS action=restore-header device=/dev/vdb4 file=/tmp/astra-luks-header.img'
+run_out /tmp/astra-luks-verify-header2.txt astra-ctl storage luks verify-header /dev/vdb4 --file /tmp/astra-luks-header.img
+check_out /tmp/astra-luks-verify-header2.txt 'ASTRA-LUKS: PASS action=verify-header'
+cryptsetup open --test-passphrase --key-file /tmp/astra-luks.key /dev/vdb4 >/dev/null 2>&1 || fail "restored LUKS header does not accept the original key"
 expect_fail_rc_grep 1 'is a LUKS container' astra-ctl storage fsck /dev/vdb4
 expect_fail_rc_grep 2 'invalid LUKS mapping name' astra-ctl storage luks open /dev/vdb4 Bad/Name --key-file /tmp/astra-luks.key
 expect_fail_rc_grep 1 'ASTRA-LUKS: FAIL action=open' astra-ctl storage luks open /dev/vdb4 astra-test --key-file /tmp/astra-luks-wrong.key
@@ -375,6 +574,14 @@ chmod 600 /tmp/astra-luks.key
 [ -b /dev/mapper/astra-test ] || fail "LUKS mapping device missing"
 cryptsetup status astra-test | grep -q 'is active' || fail "cryptsetup status not active"
 expect_fail_rc_grep 1 'already active' astra-ctl storage luks open /dev/vdb4 astra-test --key-file /tmp/astra-luks.key
+run_out /tmp/astra-luks-dump3.txt astra-ctl storage luks dump /dev/vdb4
+check_out /tmp/astra-luks-dump3.txt 'state unlocked'
+check_out /tmp/astra-luks-dump3.txt 'mappings=astra-test'
+run_out /tmp/astra-luks-diag2.txt astra-ctl storage luks diagnose /dev/vdb4
+check_out /tmp/astra-luks-diag2.txt 'state=unlocked'
+check_out /tmp/astra-luks-diag2.txt 'LUKS-DIAGNOSE: PASS'
+expect_fail_rc_grep 1 'has dependent device-mapper holders' astra-ctl storage partition resize /dev/vdb4 --size 100 --yes
+expect_fail_rc_grep 1 'is in use (active mapping' astra-ctl storage luks restore-header /dev/vdb4 --file /tmp/astra-luks-header.img --yes
 run_out /tmp/astra-mkfs-luks.txt astra-ctl storage mkfs /dev/mapper/astra-test --fstype ext4 --label LUKSFS --yes
 check_out /tmp/astra-mkfs-luks.txt 'ASTRA-MKFS: PASS'
 run mount /dev/mapper/astra-test /mnt/astra-luks
@@ -384,11 +591,115 @@ run_out /tmp/astra-luks-close.txt astra-ctl storage luks close astra-test
 check_out /tmp/astra-luks-close.txt 'ASTRA-LUKS: PASS action=close mapping=astra-test'
 [ ! -e /dev/mapper/astra-test ] || fail "LUKS mapping still present after close"
 expect_fail_rc_grep 1 'mapping is not active' astra-ctl storage luks close astra-test
-if grep -qE 'astra-luks-test-key|wrong-luks-key' /tmp/astra-luks-*.txt; then
+expect_fail_rc_grep 1 'crypto_LUKS container' astra-ctl storage partition resize /dev/vdb4 --size 100 --yes
+if grep -qE 'astra-luks-test-key|wrong-luks-key|second-luks-key|changed-luks-key|world-writable-key-material' /tmp/astra-luks-*.txt; then
   fail "LUKS key material leaked into CLI output"
 fi
-rm -f /tmp/astra-luks.key /tmp/astra-luks-wrong.key
-say "LUKS format/open/close, wrong-key and key privacy checks OK"
+if grep -qE 'astra-luks-test-key|wrong-luks-key|second-luks-key|changed-luks-key|world-writable-key-material' "$LAST_OUT"; then
+  fail "LUKS key material leaked into last command output"
+fi
+rm -f /tmp/astra-luks.key /tmp/astra-luks-wrong.key /tmp/astra-luks-key2.key /tmp/astra-luks-key2b.key /tmp/astra-luks-badww.key /tmp/astra-luks-header.img /tmp/astra-luks-notheader.img
+say "LUKS keyslots, passphrase change, header backup/verify/restore and locked/unlocked diagnostics OK"
+
+# Filesystem coverage: ext2/ext3/xfs/btrfs on disposable loop devices.
+modprobe -q loop 2>/dev/null || true
+udevadm settle 2>/dev/null || true
+for spec in ext2:64 ext3:64 xfs:512 btrfs:256; do
+  fstype="${spec%%:*}"
+  size_mib="${spec##*:}"
+  img="/tmp/astra-fs-$fstype.img"
+  truncate -s "${size_mib}M" "$img"
+  loop_dev="$(losetup --find --show "$img")"
+  [ -b "$loop_dev" ] || fail "$fstype loop device was not created"
+  label="$(printf '%s' "$fstype" | tr 'a-z' 'A-Z')FS"
+  run_out "/tmp/astra-mkfs-$fstype.txt" astra-ctl storage mkfs "$loop_dev" --fstype "$fstype" --label "$label" --yes
+  check_out "/tmp/astra-mkfs-$fstype.txt" "ASTRA-MKFS: PASS device=$loop_dev fstype=$fstype label=$label"
+  [ "$(blkid -p -s TYPE -o value "$loop_dev")" = "$fstype" ] || fail "$fstype filesystem type verify failed"
+  [ "$(blkid -p -s LABEL -o value "$loop_dev")" = "$label" ] || fail "$fstype filesystem label verify failed"
+  run_out "/tmp/astra-fsck-$fstype.txt" astra-ctl storage fsck "$loop_dev"
+  check_out "/tmp/astra-fsck-$fstype.txt" "ASTRA-FSCK: PASS device=$loop_dev fstype=$fstype mode=readonly mounted=0 result=clean"
+  run_out "/tmp/astra-fsck-$fstype-repair.txt" astra-ctl storage fsck "$loop_dev" --repair --yes
+  check_out "/tmp/astra-fsck-$fstype-repair.txt" "ASTRA-FSCK: PASS device=$loop_dev fstype=$fstype mode=repair"
+  check_out "/tmp/astra-fsck-$fstype-repair.txt" 'verify=clean'
+  losetup -d "$loop_dev"
+  rm -f "$img"
+done
+say "ext2/ext3/xfs/btrfs mkfs and fsck checks OK"
+
+# RAID integration on disposable loop devices: create, identify, status,
+# explicit stop/assemble, unknown-UUID guard and degraded diagnostics.
+raid_img1=/tmp/astra-raid1.img
+raid_img2=/tmp/astra-raid2.img
+truncate -s 96M "$raid_img1"
+truncate -s 96M "$raid_img2"
+raid_loop1="$(losetup --find --show "$raid_img1")"
+raid_loop2="$(losetup --find --show "$raid_img2")"
+[ -b "$raid_loop1" ] && [ -b "$raid_loop2" ] || fail "RAID loop devices were not created"
+expect_fail_rc_grep 1 'is not a Linux software RAID member' astra-ctl storage raid members "$raid_loop1"
+expect_fail_rc_grep 1 'refusing RAID creation using system device' astra-ctl storage raid create /dev/md8 --level raid1 --raid-devices 2 --members "$root_dev,$raid_loop2" --yes
+expect_fail_rc_grep 1 'requires exactly 2 member' astra-ctl storage raid create /dev/md9 --level raid1 --raid-devices 2 --members "$raid_loop1" --yes
+run_out /tmp/astra-raid-create.txt astra-ctl storage raid create /dev/md9 --level raid1 --raid-devices 2 --members "$raid_loop1,$raid_loop2" --yes
+check_out /tmp/astra-raid-create.txt 'ASTRA-RAID: PASS action=create array=/dev/md9 level=raid1 devices=2 members=2'
+grep -q '^md9[[:space:]]*:' /proc/mdstat || fail "md9 not active after creation"
+for _ in $(seq 1 80); do
+  if ! grep -q 'resync=' /proc/mdstat && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]'; then break; fi
+  sleep 0.5
+done
+run_out /tmp/astra-raid-status1.txt astra-ctl storage raid status
+check_out /tmp/astra-raid-status1.txt 'md9'
+check_out /tmp/astra-raid-status1.txt 'RAID-STATUS: PASS mode=diagnostic arrays=1'
+run_out /tmp/astra-raid-diag1.txt astra-ctl storage raid diagnose
+check_out /tmp/astra-raid-diag1.txt 'RAID-DIAGNOSE: PASS'
+check_out /tmp/astra-raid-diag1.txt 'Recovery guidance'
+run_out /tmp/astra-raid-detail.txt astra-ctl storage raid detail /dev/md9
+check_out /tmp/astra-raid-detail.txt 'ASTRA-RAID: PASS action=detail array=/dev/md9'
+run_out /tmp/astra-raid-member.txt astra-ctl storage raid members "$raid_loop1"
+check_out /tmp/astra-raid-member.txt 'ASTRA-RAID: PASS action=members'
+raid_uuid="$(sed -n 's/^ASTRA-RAID: PASS action=members device=.* array_uuid=\([0-9A-Fa-f:]*\) .*/\1/p' /tmp/astra-raid-member.txt | head -n 1)"
+[ -n "$raid_uuid" ] || fail "RAID array UUID was not reported"
+run_out /tmp/astra-raid-stop1.txt astra-ctl storage raid stop /dev/md9 --yes
+check_out /tmp/astra-raid-stop1.txt 'ASTRA-RAID: PASS action=stop array=/dev/md9'
+! grep -q '^md9[[:space:]]*:' /proc/mdstat || fail "md9 still active after stop"
+expect_fail_rc_grep 1 'not active' astra-ctl storage raid stop /dev/md9 --yes
+expect_fail_rc_grep 1 'refusing to assemble an unknown array' astra-ctl storage raid assemble /dev/md9 --uuid 00000000:00000000:00000000:00000000 --members "$raid_loop1,$raid_loop2" --yes
+run_out /tmp/astra-raid-assemble.txt astra-ctl storage raid assemble /dev/md9 --uuid "$raid_uuid" --members "$raid_loop1,$raid_loop2" --yes
+check_out /tmp/astra-raid-assemble.txt "ASTRA-RAID: PASS action=assemble array=/dev/md9 uuid=$raid_uuid members=2 degraded=0"
+run_out /tmp/astra-raid-stop2.txt astra-ctl storage raid stop /dev/md9 --yes
+check_out /tmp/astra-raid-stop2.txt 'ASTRA-RAID: PASS action=stop array=/dev/md9'
+run_out /tmp/astra-raid-degraded.txt astra-ctl storage raid assemble /dev/md9 --uuid "$raid_uuid" --members "$raid_loop1" --degraded --yes
+check_out /tmp/astra-raid-degraded.txt "ASTRA-RAID: PASS action=assemble array=/dev/md9 uuid=$raid_uuid members=1 degraded=1"
+run_out /tmp/astra-raid-diag2.txt astra-ctl storage raid diagnose
+check_out /tmp/astra-raid-diag2.txt 'health=degraded'
+check_out /tmp/astra-raid-diag2.txt 'RAID-DIAGNOSE: PASS'
+run_out /tmp/astra-raid-status2.txt astra-ctl storage raid status
+check_out /tmp/astra-raid-status2.txt 'WARN array md9 health=degraded'
+run_out /tmp/astra-raid-stop3.txt astra-ctl storage raid stop /dev/md9 --yes
+check_out /tmp/astra-raid-stop3.txt 'ASTRA-RAID: PASS action=stop array=/dev/md9'
+losetup -d "$raid_loop1"
+losetup -d "$raid_loop2"
+rm -f "$raid_img1" "$raid_img2"
+say "RAID create, members, stop, explicit assemble and degraded diagnostics OK"
+
+# Storage recovery diagnostics and failure guidance (read-only).
+run_out /tmp/astra-recover-clean.txt astra-ctl storage recover
+check_out /tmp/astra-recover-clean.txt 'Root filesystem state:'
+check_out /tmp/astra-recover-clean.txt 'boot storage'
+check_out /tmp/astra-recover-clean.txt 'ASTRA-RECOVERY: PASS'
+{
+  cat /etc/fstab
+  echo 'UUID=00000000-0000-0000-0000-000000000000 /mnt/astra-recover-missing ext4 defaults,nofail 0 2'
+} > /tmp/astra-recover-bad-fstab
+chmod 600 /tmp/astra-recover-bad-fstab
+expect_fail_rc_grep 1 'ASTRA-RECOVERY: FAIL' astra-ctl storage recover --fstab /tmp/astra-recover-bad-fstab
+check_last 'Recovery guidance'
+touch /etc/.fstab-interrupted-test
+run_out /tmp/astra-recover-temp.txt astra-ctl storage recover
+check_out /tmp/astra-recover-temp.txt 'interrupted storage-operation temp files'
+check_out /tmp/astra-recover-temp.txt 'ASTRA-RECOVERY: PASS'
+rm -f /etc/.fstab-interrupted-test /tmp/astra-recover-bad-fstab
+run_out /tmp/astra-recover-final.txt astra-ctl storage recover
+check_out /tmp/astra-recover-final.txt 'ASTRA-RECOVERY: PASS'
+say "storage recovery diagnostics and failure guidance OK"
 
 # Account database backup, validation and guarded recovery.
 run_out /tmp/astra-user-check.txt astra-ctl user check

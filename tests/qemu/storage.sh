@@ -80,11 +80,16 @@ fi
 grep -aq 'ASTRA-STORAGE-TEST: PASS' "$WORK/storage.serial" || die "guest did not report ASTRA-STORAGE-TEST: PASS"
 for marker in \
   'partition create/delete on GPT and guards OK' \
+  'partition free/verify/flags/type/resize and guards OK' \
   'vfat corruption detection and repair verification OK' \
   'swap partition and swap file lifecycle OK' \
-  'LUKS format/open/close, wrong-key and key privacy checks OK' \
+  'LVM lifecycle, filesystem resize, metadata backup/restore and missing-PV diagnostics OK' \
+  'LUKS keyslots, passphrase change, header backup/verify/restore and locked/unlocked diagnostics OK' \
+  'ext2/ext3/xfs/btrfs mkfs and fsck checks OK' \
+  'RAID create, members, stop, explicit assemble and degraded diagnostics OK' \
+  'storage recovery diagnostics and failure guidance OK' \
   'account database backup validation and guarded recovery OK' \
   'msdos partition create, loop filesystem and device disappearance handling OK'; do
   grep -aqF -- "$marker" "$WORK/storage.serial" || die "storage guest evidence missing from transcript: $marker"
 done
-log "storage: PASS — partition/mkfs/fsck/fstab/swap/LUKS/account/LVM-status recovery and failure paths verified on disposable disks."
+log "storage: PASS — partition/mkfs/fsck/fstab/swap/LUKS/LVM/RAID/filesystem/recovery and failure paths verified on disposable disks."

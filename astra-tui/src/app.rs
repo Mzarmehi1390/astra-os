@@ -445,6 +445,46 @@ fn storage_swap_status_job_spec() -> JobSpec {
     )
 }
 
+fn storage_lvm_status_job_spec() -> JobSpec {
+    JobSpec::new(
+        "LVM status",
+        "astra-ctl storage lvm status",
+        "astra-ctl",
+        &["storage", "lvm", "status"],
+        false,
+    )
+}
+
+fn storage_luks_status_job_spec() -> JobSpec {
+    JobSpec::new(
+        "LUKS status",
+        "astra-ctl storage luks status",
+        "astra-ctl",
+        &["storage", "luks", "status"],
+        false,
+    )
+}
+
+fn storage_raid_status_job_spec() -> JobSpec {
+    JobSpec::new(
+        "RAID diagnostics",
+        "astra-ctl storage raid status",
+        "astra-ctl",
+        &["storage", "raid", "status"],
+        false,
+    )
+}
+
+fn storage_recovery_job_spec() -> JobSpec {
+    JobSpec::new(
+        "Storage recovery diagnostics",
+        "astra-ctl storage recover",
+        "astra-ctl",
+        &["storage", "recover"],
+        false,
+    )
+}
+
 fn safe_storage_path(path: &str) -> bool {
     path.starts_with("/dev/") && !path.chars().any(|c| c.is_whitespace() || c.is_control())
 }
@@ -1707,6 +1747,10 @@ impl App {
             KeyCode::Char('s') => self.start_job(storage_status_job_spec()),
             KeyCode::Char('f') => self.start_job(storage_fstab_check_job_spec()),
             KeyCode::Char('w') => self.start_job(storage_swap_status_job_spec()),
+            KeyCode::Char('l') => self.start_job(storage_lvm_status_job_spec()),
+            KeyCode::Char('k') => self.start_job(storage_luks_status_job_spec()),
+            KeyCode::Char('a') => self.start_job(storage_raid_status_job_spec()),
+            KeyCode::Char('g') => self.start_job(storage_recovery_job_spec()),
             KeyCode::Char('F') => match self.selected_storage() {
                 Some(row) => {
                     if !safe_storage_path(&row.path) {
@@ -2878,6 +2922,14 @@ mod tests {
         assert_eq!(fstab.args.join(" "), "storage fstab check");
         let swap_status = storage_swap_status_job_spec();
         assert_eq!(swap_status.args.join(" "), "storage swap status");
+        let lvm_status = storage_lvm_status_job_spec();
+        assert_eq!(lvm_status.args.join(" "), "storage lvm status");
+        let luks_status = storage_luks_status_job_spec();
+        assert_eq!(luks_status.args.join(" "), "storage luks status");
+        let raid_status = storage_raid_status_job_spec();
+        assert_eq!(raid_status.args.join(" "), "storage raid status");
+        let recovery = storage_recovery_job_spec();
+        assert_eq!(recovery.args.join(" "), "storage recover");
         let check = storage_fsck_job_spec("/dev/vdb1", false);
         assert_eq!(check.program, "astra-ctl");
         assert_eq!(check.args.join(" "), "storage fsck /dev/vdb1");

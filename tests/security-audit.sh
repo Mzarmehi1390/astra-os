@@ -120,6 +120,32 @@ grep -qF 'chmod 0600 "$dir/$f"' "$SLIB" || err "account backup files not mode 06
 grep -qF 'accountdb_validate_current_metadata' "$SLIB" || err "account metadata validation missing"
 grep -qF 'core_fstab_entry_audit' "$SLIB" || err "fstab entry validation missing"
 grep -qF 'storage_lvm_verify_mappers' "$SLIB" || err "LVM mapper verification missing"
+for guard in \
+  'storage_keyfile_check' \
+  'storage_keyfile_check "$oldkey"' \
+  'storage_keyfile_check "$newkey"' \
+  'chmod 0600 "$tmp"' \
+  'storage_luks_mappings_for' \
+  'refusing to remove the last remaining keyslot' \
+  'storage_partition_holders_check' \
+  'storage_partition_container_check' \
+  'has dependent device-mapper/LVM/RAID holders' \
+  'refusing to assemble an unknown array' \
+  'storage_lvm_backup_one'; do
+  grep -qF -- "$guard" "$SLIB" || err "storage-lib missing Cycle 7 safety guard: $guard"
+done
+grep -qF 'install -d -m 0700 "$dir"' "$SLIB" || err "LVM metadata backup directory not root-only"
+grep -qF 'luksFormat --batch-mode --type luks2 --key-file "$2"' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer LUKS format does not pass key file path only"
+grep -qF 'chmod 0600 "$TEMP_KEY_FILE"' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer temporary encryption key file not restricted"
+grep -qF 'chmod 0600 "$keyfile"' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest encryption key file not restricted"
+if grep -qE -- '--encryption-passphrase|luks-passphrase.*argv|key_content' packages/astra-installer/rootfs/usr/bin/astra-installer packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh; then
+  err "key material may be passed in argv"
+else
+  ok "LUKS key material is passed via key file paths, never argv"
+fi
+grep -qF '%s UUID=%s none luks' packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || err "crypttab entry does not use a keyless luks mapping"
+grep -qF 'storage_raid_diagnose' "$SLIB" || err "RAID diagnostics missing"
+grep -qF 'storage_cmd_recover' "$SLIB" || err "storage recovery diagnostics missing"
 ok "storage safety guards, atomic fstab rollback, LUKS key handling and account DB checks verified"
 grep -q 'core_shadow_state' packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh || err "core-lib lacks shadow lock-state parser"
 grep -q 'core_shadow_state' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl user tooling lacks shadow lock-state parser"

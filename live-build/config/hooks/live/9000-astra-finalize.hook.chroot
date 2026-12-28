@@ -45,7 +45,8 @@ for unit in \
   NetworkManager-wait-online.service \
   systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service \
   e2scrub_all.timer e2scrub_reap.service \
-  dm-event.service dm-event.socket lvm2-lvmpolld.service lvm2-lvmpolld.socket lvm2-monitor.service; do
+  dm-event.service dm-event.socket lvm2-lvmpolld.service lvm2-lvmpolld.socket lvm2-monitor.service \
+  mdmonitor.service mdmonitor-oneshot.service mdmonitor-oneshot.timer; do
   systemctl disable "$unit" >/dev/null 2>&1 || true
 done
 systemctl mask ModemManager.service >/dev/null 2>&1 || true
@@ -83,6 +84,13 @@ test -x /usr/bin/astra-ctl
 test -x /usr/sbin/lvm || true
 command -v lvs >/dev/null 2>&1 || { echo "E: lvm2 tools missing from image" >&2; exit 1; }
 command -v cryptsetup >/dev/null 2>&1 || { echo "E: cryptsetup tools missing from image" >&2; exit 1; }
+command -v mdadm >/dev/null 2>&1 || { echo "E: mdadm RAID tool missing from image" >&2; exit 1; }
+for pkg in cryptsetup-initramfs mdadm; do
+  dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -q 'install ok installed' || {
+    echo "E: required storage package not installed: $pkg" >&2
+    exit 1
+  }
+done
 test -s /usr/lib/os-release
 grep -q '^ID=astra$' /usr/lib/os-release
 for pkg in astra-base-files astra-tui astra-installer; do

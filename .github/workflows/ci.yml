@@ -430,6 +430,26 @@ jobs:
         timeout-minutes: 80
         run: bash tests/qemu/grub-recovery.sh amd64
 
+  encrypted-root-amd64:
+    name: Encrypted root installation and boot (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Install LUKS/LUKS+LVM encrypted root, unlock initramfs and verify installed system
+        timeout-minutes: 110
+        run: bash tests/qemu/encrypted-root.sh amd64
+
   release-integrity:
     name: Release artifact integrity
     needs: [build-amd64, build-arm64]
@@ -479,7 +499,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, storage-amd64, recovery-entry-amd64, release-integrity]
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, storage-amd64, recovery-entry-amd64, encrypted-root-amd64, release-integrity]
     runs-on: ubuntu-latest
     permissions:
       contents: write
