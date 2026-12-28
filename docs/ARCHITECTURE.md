@@ -241,7 +241,10 @@ filesystems, partitioning, bootloading or copying itself:
   single-user recovery entry and supports separate `/boot`), a UEFI fallback
   loader at `/EFI/BOOT/BOOTX64.EFI` (amd64) or `BOOTAA64.EFI` (arm64) for
   whole-disk installs or when no existing fallback exists, and the
-  `/etc/astra/first-boot` marker.
+  `/etc/astra/first-boot` marker. LUKS passphrases are normalized to a
+  no-trailing-newline mode-0600 `/run` temp file (interactive input or first
+  line of `--encryption-key-file`) so keyslot creation matches the initramfs
+  unlock prompt; the temp file is removed by cleanup.
 - Secure Boot chain (amd64 and arm64): when signed packages are present and
   no other OS's `/EFI/debian/grub.cfg` exists, the installer installs Debian's
   Microsoft-signed shim and Debian-signed GRUB under `EFI/astra` and

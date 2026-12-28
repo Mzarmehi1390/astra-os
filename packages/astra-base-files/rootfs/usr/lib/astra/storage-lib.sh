@@ -295,19 +295,19 @@ storage_fstype_of() {
 # Validate a key file path without reading its contents into output/argv.
 # World-writable key files are refused; group/other-readable files warn.
 storage_keyfile_check() {
-  local file="$1" mode="" last
+  local file="$1" mode="" total
   if [ -z "$file" ] || [ ! -f "$file" ] || [ ! -r "$file" ] || [ ! -s "$file" ]; then
     echo "FAIL key file is missing, unreadable or empty: $file"
     return 1
   fi
   mode="$(stat -c '%a' "$file" 2>/dev/null || true)"
   if [ -n "$mode" ] && [[ "$mode" =~ ^[0-7]{3,4}$ ]]; then
-    last=$(( 8#${mode: -1} ))
-    if [ $(( last & 2 )) -ne 0 ]; then
+    total=$(( 8#$mode ))
+    if (( (total & 8#022) != 0 )); then
       echo "FAIL key file $file is writable by group/other (mode $mode; chmod 600 $file)"
       return 1
     fi
-    if ! core_mode_private "$mode" && [ "$mode" != "400" ]; then
+    if (( (total & 8#044) != 0 )); then
       echo "WARN key file $file is accessible by group/other (mode $mode; expected 600)"
     fi
   fi

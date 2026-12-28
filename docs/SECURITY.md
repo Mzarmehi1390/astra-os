@@ -409,15 +409,18 @@ The following are exercised automatically in CI/QEMU:
   temporary file in `/run` removed by the cleanup trap; unattended installs
   require `--encryption-key-file FILE`, validate that it is a regular,
   readable, non-empty file with no group/other write permission (warn when
-  group/other readable), reject empty first lines, and pass only the file path
-  to `cryptsetup` (`luksFormat --key-file`, `open --key-file`, then close the
-  mapping). The passphrase is not copied to the target, `/etc/crypttab`
-  contains no key path (`cryptroot UUID=<uuid> none luks`), and installer logs
-  record only layout status, not secret contents. Interactive passphrases must
-  be at least 8 characters; the QEMU automation uses a mode-0600 host file and
-  never places the passphrase in QEMU/installer argv.
+  group/other readable), reject empty first lines, read only the first line
+  (trailing CR/LF stripped), normalize it into a mode-0600 no-trailing-newline
+  `/run` temp file (so the keyslot matches the initramfs prompt's typed line),
+  and pass only file paths to `cryptsetup` (`luksFormat --key-file`,
+  `open --key-file`, then close the mapping). The temp file is removed on
+  success and failure; the passphrase is not copied to the target,
+  `/etc/crypttab` contains no key path (`cryptroot UUID=<uuid> none luks`), and
+  installer logs record only layout status, not secret contents. Interactive
+  passphrases must be at least 8 characters; the QEMU automation uses a
+  mode-0600 host file and never places the passphrase in QEMU/installer argv.
 - **LUKS key files and header backups:** all LUKS commands use
-  `storage_keyfile_check`: missing/unreadable/empty files fail, world-writable
+  `storage_keyfile_check`: missing/unreadable/empty files fail, group/other-writable
   files are refused, and group/other-readable files warn. Key contents are
   never read into variables for output, argv or logs; only paths are printed.
   Header backups are created in the same directory as the target via a temporary

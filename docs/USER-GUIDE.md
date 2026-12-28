@@ -227,7 +227,15 @@ for non-standard layouts `lvm2`, `cryptsetup`, and initramfs hooks.
   Interactive installs ask for the LUKS2 passphrase twice (minimum 8
   characters) and keep it in a mode-0600 temporary file in `/run` only for the
   install; unattended installs require `--encryption-key-file FILE` (mode 0600
-  recommended; world-writable refused). No key file is copied to the target;
+  recommended; group/other-writable files refused, group/other-readable warn).
+  The installer reads the first line (trailing CR/LF stripped), writes a
+  normalized no-trailing-newline copy to a mode-0600 `/run` temp file so the
+  keyslot matches the passphrase typed at the initramfs prompt, and removes the
+  temp file afterwards.
+  The installer reads the first line of the key file (trailing CR/LF stripped),
+  writes a normalized no-trailing-newline copy to a mode-0600 `/run` temp file
+  so the keyslot matches the passphrase typed at the initramfs prompt, and
+  removes the temp file afterwards. No key file is copied to the target;
   `/etc/crypttab` contains `cryptroot UUID=<luks-uuid> none luks`.
 - **Use unallocated space (free / dual boot)** — keeps every existing
   partition untouched and creates one new ext4 root partition inside the
@@ -341,9 +349,10 @@ with `cryptsetup-initramfs`/`lvm2` hooks, installs GRUB to read `/boot`, and
 verifies the mapper, crypttab, LVM LV, fstab entries and initramfs cryptroot
 support before unmounting. Interactive installs use a mode-0600 temporary key
 file in `/run`; unattended installs use `--encryption-key-file FILE` (mode 0600
-recommended; world-writable files are refused and the path—not the passphrase—
-is passed to `cryptsetup`). The passphrase is never stored on the target disk,
-logged or placed in argv. Encrypted-root installation and initramfs unlock are
+recommended; group/other-writable files are refused; the first line is read,
+trailing CR/LF stripped and normalized to a mode-0600 no-newline temp file;
+only file paths—not the passphrase—are passed to `cryptsetup`). The
+passphrase is never stored on the target disk, logged or placed in argv. Encrypted-root installation and initramfs unlock are
 QEMU-verified on amd64 UEFI for both `luks` and `luks-lvm`; arm64 uses the same
 packages and signed Secure Boot chain design, but arm64 encrypted-root boot is
 not separately QEMU-verified in Cycle 7.
@@ -525,11 +534,14 @@ Details, data-loss rules and limits:
   `change-key`, `kill-slot`, `backup-header`, `verify-header` and
   `restore-header` use `cryptsetup` with key files only. Only key file paths are
   passed in arguments or printed; contents are never placed in argv, logs or
-  reports. Key files must be regular, readable and non-empty; world-writable
+  reports. Key files must be regular, readable and non-empty; group/other-writable
   files are refused and group/other-readable files warn (expected mode 0600).
   `format` warns when overwriting an existing LUKS container; `open` refuses
   duplicate mappings; `close` refuses mounted, active-swap or holder-bearing
   mappings. Mapping names are restricted to lowercase letters/digits/`_`/`-`.
+  (The storage CLI uses the exact bytes of a key file; the installer normalizes
+  its passphrase input to a single line without trailing newline so it matches
+  interactive initramfs typing.)
   `add-key` picks a free key slot or verifies an explicit slot; `change-key`
   finds the slot matching the old key (or verifies an explicit slot) and
   verifies the new key works and the old key no longer unlocks that slot;
@@ -724,7 +736,11 @@ sudo astra-installer --unattended --yes --mode wipe --disk /dev/vda \
 password out of process arguments; `--password 'secret'` remains supported for
 compatibility. `--storage-layout standard|lvm|luks|luks-lvm` defaults to
 `standard`; `--encryption-key-file FILE` is required for `luks`/`luks-lvm`
-unattended installs and its path (not contents) is passed to `cryptsetup`.
+unattended installs. Its first line (trailing CR/LF stripped) is normalized to
+a mode-0600 temporary file without a trailing newline and only that path (not
+the passphrase) is passed to `cryptsetup`; the temporary file is removed on
+exit. A trailing newline in the input file is therefore not part of the
+keyslot passphrase, matching what is typed at boot.
 Use `--mode free` to install into free space (existing partitions are
 preserved; non-standard layouts need room for `/boot` plus the container as
 described above). Unattended mode never reboots. The passphrase is requested by

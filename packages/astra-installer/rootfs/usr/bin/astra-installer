@@ -44,6 +44,7 @@ VG_NAME="astra"
 LUKS_MAPPING="cryptroot"
 ENCRYPTION_KEY_FILE=""
 TEMP_KEY_FILE=""
+KEY_FILE_NORMALIZED=0
 ERRORS=0
 
 FREE_START=""
@@ -275,7 +276,7 @@ layout_root_description() {
 }
 
 validate_layout_prereqs() {
-  local issue tool
+  local issue tool pass normalized
   validate_storage_layout "$STORAGE_LAYOUT" || die "invalid storage layout '$STORAGE_LAYOUT' (expected standard, lvm, luks or luks-lvm)"
   if storage_layout_uses_lvm "$STORAGE_LAYOUT"; then
     for tool in pvcreate vgcreate lvcreate lvchange vgchange; do
@@ -285,18 +286,35 @@ validate_layout_prereqs() {
   if storage_layout_uses_luks "$STORAGE_LAYOUT"; then
     command -v cryptsetup >/dev/null 2>&1 || die "storage layout $STORAGE_LAYOUT requires cryptsetup (cryptsetup-bin package)"
     [ -n "$ENCRYPTION_KEY_FILE" ] || die "storage layout $STORAGE_LAYOUT requires a LUKS2 passphrase"
-    issue="$(key_file_permission_issue "$ENCRYPTION_KEY_FILE")"
-    case "$issue" in
-      '') ;;
-      not-a-regular-file) die "encryption key file does not exist or is not a regular file: $ENCRYPTION_KEY_FILE" ;;
-      unreadable) die "encryption key file is not readable: $ENCRYPTION_KEY_FILE" ;;
-      empty) die "encryption key file is empty: $ENCRYPTION_KEY_FILE" ;;
-      world-writable) die "encryption key file is writable by group/other; chmod 600 $ENCRYPTION_KEY_FILE" ;;
-      readable-by-group-or-other) log "WARN encryption key file $ENCRYPTION_KEY_FILE is readable by group/other (chmod 600 recommended)" ;;
-      invalid-mode) die "cannot determine permissions of encryption key file: $ENCRYPTION_KEY_FILE" ;;
-      *) die "encryption key file $ENCRYPTION_KEY_FILE is not usable ($issue)" ;;
-    esac
-    read_password_file "$ENCRYPTION_KEY_FILE" >/dev/null || die "encryption key file is missing or has an empty first line: $ENCRYPTION_KEY_FILE"
+    if [ "${KEY_FILE_NORMALIZED:-0}" -ne 1 ]; then
+      issue="$(key_file_permission_issue "$ENCRYPTION_KEY_FILE")"
+      case "$issue" in
+        '') ;;
+        not-a-regular-file) die "encryption key file does not exist or is not a regular file: $ENCRYPTION_KEY_FILE" ;;
+        unreadable) die "encryption key file is not readable: $ENCRYPTION_KEY_FILE" ;;
+        empty) die "encryption key file is empty: $ENCRYPTION_KEY_FILE" ;;
+        world-writable|group-writable) die "encryption key file is writable by group/other; chmod 600 $ENCRYPTION_KEY_FILE" ;;
+        readable-by-group-or-other) log "WARN encryption key file $ENCRYPTION_KEY_FILE is readable by group/other (chmod 600 recommended)" ;;
+        invalid-mode) die "cannot determine permissions of encryption key file: $ENCRYPTION_KEY_FILE" ;;
+        *) die "encryption key file $ENCRYPTION_KEY_FILE is not usable ($issue)" ;;
+      esac
+      # Use the first line without trailing CR/LF as the passphrase, written to
+      # a root-only temporary file without a trailing newline. The initramfs
+      # unlock prompt reads a typed line (no newline), so the keyslot must be
+      # created from identical key material; the passphrase never enters argv/logs.
+      pass="$(read_password_file "$ENCRYPTION_KEY_FILE")" || die "encryption key file is missing or has an empty first line: $ENCRYPTION_KEY_FILE"
+      normalized="$(mktemp /run/astra-encryption-key.XXXXXX)" || die "cannot create temporary encryption key file in /run"
+      chmod 0600 "$normalized"
+      TEMP_KEY_FILE="$normalized"
+      printf '%s' "$pass" > "$normalized" || die "cannot write temporary encryption key file"
+      unset pass
+      ENCRYPTION_KEY_FILE="$TEMP_KEY_FILE"
+      KEY_FILE_NORMALIZED=1
+    else
+      if [ ! -f "$ENCRYPTION_KEY_FILE" ] || [ ! -r "$ENCRYPTION_KEY_FILE" ] || [ ! -s "$ENCRYPTION_KEY_FILE" ]; then
+        die "normalized encryption key file is missing or unreadable: $ENCRYPTION_KEY_FILE"
+      fi
+    fi
   elif [ -n "$ENCRYPTION_KEY_FILE" ]; then
     die "--encryption-key-file is only valid with --storage-layout luks or luks-lvm"
   fi
@@ -604,9 +622,10 @@ choose_storage_layout_interactive() {
     done
     TEMP_KEY_FILE="$(mktemp /run/astra-encryption-key.XXXXXX)" || die "cannot create temporary encryption key file in /run"
     chmod 0600 "$TEMP_KEY_FILE"
-    printf '%s\n' "$first" > "$TEMP_KEY_FILE"
+    printf '%s' "$first" > "$TEMP_KEY_FILE"
     unset first second
     ENCRYPTION_KEY_FILE="$TEMP_KEY_FILE"
+    KEY_FILE_NORMALIZED=1
     log "LUKS2 passphrase accepted (written to a mode-0600 temporary file for cryptsetup; not copied to the target)"
   fi
   validate_layout_prereqs

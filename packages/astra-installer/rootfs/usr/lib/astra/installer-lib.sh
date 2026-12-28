@@ -164,6 +164,8 @@ key_file_permission_issue() {
   last=$(( 8#${mode:2:1} ))
   if [ $(( last & 2 )) -ne 0 ]; then
     echo "world-writable"
+  elif [ $(( mid & 2 )) -ne 0 ]; then
+    echo "group-writable"
   elif [ $(( mid & 4 )) -ne 0 ] || [ $(( last & 4 )) -ne 0 ]; then
     echo "readable-by-group-or-other"
   fi
