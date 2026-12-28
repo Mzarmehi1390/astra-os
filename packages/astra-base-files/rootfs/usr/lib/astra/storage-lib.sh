@@ -2101,7 +2101,7 @@ storage_lvm_backup_one() {
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
   tmp="$(mktemp "$dir/.backup-${vg}.XXXXXX")" || return 1
   chmod 0600 "$tmp"
-  if ! vgcfgbackup --config "$STORAGE_LVM_CONFIG" -f "$tmp" "$vg" >/dev/null 2>&1; then
+  if ! vgcfgbackup --config "$STORAGE_LVM_CONFIG" -y -f "$tmp" "$vg" >/dev/null 2>&1; then
     rm -f "$tmp"
     echo "FAIL vgcfgbackup failed for VG $vg" >&2
     return 1
@@ -2381,7 +2381,7 @@ storage_cmd_lvm() {
         echo "ASTRA-LVM-METADATA: FAIL action=restore vg=$vg safety_backup_failed=1"
         return 1
       fi
-      out="$(vgcfgrestore --config "$STORAGE_LVM_CONFIG" -f "$file" "$vg" 2>&1)"; rc=$?
+      out="$(vgcfgrestore --config "$STORAGE_LVM_CONFIG" -y -f "$file" "$vg" 2>&1)"; rc=$?
       if [ "$rc" -ne 0 ]; then
         printf '%s\n' "$out"
         echo "ASTRA-LVM-METADATA: FAIL action=restore vg=$vg file=$file safety_backup=$safety recovery=restore current metadata with vgcfgrestore -f $safety $vg"
