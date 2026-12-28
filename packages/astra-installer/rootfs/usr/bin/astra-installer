@@ -1117,7 +1117,7 @@ partition_and_format() {
         pvcreate --config "devices { use_devicesfile = 0 }" -ff -y "$1"
       ' _ "$DATA_PART"
       run_step "Creating LVM volume group $VG_NAME" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "$DATA_PART"
-      run_step "Creating LVM logical volume $VG_NAME/root" lvcreate --config 'devices { use_devicesfile = 0 }' -l 100%FREE -n root "$VG_NAME"
+      run_step "Creating LVM logical volume $VG_NAME/root" lvcreate --config 'devices { use_devicesfile = 0 }' -y -l 100%FREE -n root "$VG_NAME"
       TARGET_VG_CREATED=1
       ROOT_PART="/dev/mapper/${VG_NAME}-root"
       wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART did not appear"
@@ -1147,7 +1147,7 @@ partition_and_format() {
           pvcreate --config "devices { use_devicesfile = 0 }" -ff -y "$1"
         ' _ "/dev/mapper/$LUKS_MAPPING"
         run_step "Creating LVM volume group $VG_NAME inside LUKS" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "/dev/mapper/$LUKS_MAPPING"
-        run_step "Creating LVM logical volume $VG_NAME/root inside LUKS" lvcreate --config 'devices { use_devicesfile = 0 }' -l 100%FREE -n root "$VG_NAME"
+        run_step "Creating LVM logical volume $VG_NAME/root inside LUKS" lvcreate --config 'devices { use_devicesfile = 0 }' -y -l 100%FREE -n root "$VG_NAME"
         TARGET_VG_CREATED=1
         ROOT_PART="/dev/mapper/${VG_NAME}-root"
         wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART (inside LUKS) did not appear"

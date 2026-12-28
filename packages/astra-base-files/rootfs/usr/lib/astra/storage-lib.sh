@@ -2677,7 +2677,7 @@ storage_cmd_lvm() {
       echo "ASTRA-LVM: preview action=create-lv lv=$vg/$name size=${size:+${size}MiB}${extents:+${extents}} vg_free_mib=$(( free_bytes / 1048576 )) extent_bytes=$extent_bytes"
       storage_confirm "$yes" "Create logical volume $vg/$name? Formatting/mounting is a separate step." || return 1
       storage_ensure_dm dm_mod || true
-      if ! out="$(lvcreate --config "$STORAGE_LVM_CONFIG" -n "$name" -l "$extents_count" "$vg" 2>&1)"; then
+      if ! out="$(lvcreate --config "$STORAGE_LVM_CONFIG" -y -n "$name" -l "$extents_count" "$vg" 2>&1)"; then
         printf '%s\n' "$out"
         echo "ASTRA-LVM: FAIL action=create-lv lv=$vg/$name"
         return 1
