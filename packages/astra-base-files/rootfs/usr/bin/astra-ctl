@@ -2,6 +2,20 @@
 # astra-ctl — Astra OS information and health helper.
 set -u
 
+# Debian's default non-root login PATH omits sbin, where the read-only LVM,
+# LUKS and RAID tools live. Root invocations keep the caller's PATH exactly
+# (the storage tests rely on a restricted PATH to simulate missing tools).
+if [ "${EUID:-0}" -ne 0 ]; then
+  for _astra_sbin in /usr/local/sbin /usr/sbin /sbin; do
+    case ":${PATH:-}:" in
+      *":$_astra_sbin:"*) ;;
+      *) PATH="${PATH:+$PATH:}$_astra_sbin" ;;
+    esac
+  done
+  export PATH
+  unset _astra_sbin
+fi
+
 VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
 CMD="${1:-help}"
 CORE_LIB="/usr/lib/astra/core-lib.sh"

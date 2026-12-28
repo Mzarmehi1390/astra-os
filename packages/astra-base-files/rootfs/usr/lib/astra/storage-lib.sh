@@ -3016,15 +3016,11 @@ storage_cmd_lvm() {
           return 1
         fi
       fi
-      if ! out="$(lvchange --config "$STORAGE_LVM_CONFIG" -an "$target" 2>&1)"; then
-        printf '%s\n' "$out"
-        echo "ASTRA-LVM: FAIL action=reduce-lv lv=$target stage=deactivate fs_resized=$([ -n "$fstype" ] && echo 1 || echo 0) recovery=filesystem may be smaller than the LV; keep the LV inactive and rerun lvreduce after checking"
-        return 1
-      fi
-      storage_wait_block "$mapper" absent >/dev/null 2>&1 || true
+      # LVM requires the LV to be active for a safe shrink (see lvreduce --fs).
+      # The filesystem was already shrunk offline above and is not mounted.
       if ! out="$(lvreduce --config "$STORAGE_LVM_CONFIG" -f -L "${final_bytes}b" "$target" 2>&1)"; then
         printf '%s\n' "$out"
-        echo "ASTRA-LVM: FAIL action=reduce-lv lv=$target stage=lvreduce fs_resized=$([ -n "$fstype" ] && echo 1 || echo 0) lv_unchanged=unknown recovery=LV is inactive; inspect with lvs and verify filesystem with e2fsck before activating"
+        echo "ASTRA-LVM: FAIL action=reduce-lv lv=$target stage=lvreduce fs_resized=$([ -n "$fstype" ] && echo 1 || echo 0) lv_unchanged=unknown recovery=LV remains active; inspect with lvs and verify filesystem with e2fsck before remounting"
         return 1
       fi
       actual_bytes="$(storage_lvm_lv_bytes "$target" 2>/dev/null || echo 0)"
@@ -3033,11 +3029,6 @@ storage_cmd_lvm() {
         return 1
       fi
       if [ -n "$fstype" ]; then
-        if ! out="$(lvchange --config "$STORAGE_LVM_CONFIG" -ay "$target" 2>&1)"; then
-          printf '%s\n' "$out"
-          echo "ASTRA-LVM: FAIL action=reduce-lv lv=$target stage=verify_activate recovery=LV reduced; activate manually and run e2fsck -f -n $mapper"
-          return 1
-        fi
         storage_wait_block "$mapper" present || { echo "ASTRA-LVM: FAIL action=reduce-lv lv=$target stage=verify_activate mapper_missing"; return 1; }
         if ! storage_ext_clean_check "$mapper"; then
           echo "ASTRA-LVM: FAIL action=reduce-lv lv=$target stage=fs_verify fs_resized=1 lv_reduced=1"
@@ -3048,9 +3039,9 @@ storage_cmd_lvm() {
           echo "ASTRA-LVM: FAIL action=reduce-lv lv=$target stage=fs_verify fs_bytes=$fs_bytes lv_bytes=$actual_bytes"
           return 1
         fi
-        if [ "$orig_state" -eq 1 ]; then
-          lvchange --config "$STORAGE_LVM_CONFIG" -an "$target" >/dev/null 2>&1 || true
-        fi
+      fi
+      if [ "$orig_state" -eq 1 ]; then
+        lvchange --config "$STORAGE_LVM_CONFIG" -an "$target" >/dev/null 2>&1 || true
       fi
       echo "ASTRA-LVM: PASS action=reduce-lv lv=$target size_bytes=$actual_bytes size_mib=$(( actual_bytes / 1048576 )) fstype=${fstype:-none} fs_resized=$([ -n "$fstype" ] && echo 1 || echo 0)"
       return 0
