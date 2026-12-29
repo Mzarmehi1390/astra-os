@@ -1,15 +1,16 @@
 #!/bin/bash
 # Installer failure injection and clean rollback test (amd64 UEFI):
-# Deliberately fails a free-space LUKS+LVM installation at each controlled
-# stage on a disposable disk that also holds unrelated ESP and data partitions.
-# For each stage it verifies:
+# Deliberately fails a free-space installation at each supported stage for the
+# requested storage layout(s) on disposable disks that also hold unrelated ESP
+# and data partitions. For each stage it verifies:
 #   - the installer reported the expected injected failure and recovery report
 #   - temporary credentials/key files were removed
 #   - LUKS mappings were closed, LVM volumes deactivated and mounts cleaned up
 #   - existing unrelated ESP/data partitions and their files remain intact
-# Also checks preflight failures (disk too small, missing ESP) leave the disk
-# unchanged.
-# Usage: tests/qemu/install-failure.sh [amd64]
+# Also checks preflight failures (disk too small, encrypted free-space too
+# small, missing ESP) leave the disk unchanged.
+# Usage: tests/qemu/install-failure.sh <amd64> [layout...]
+# Layouts: standard, lvm, luks, luks-lvm (all when omitted).
 set -euo pipefail
 export LC_ALL=C
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,7 +19,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 . "$SCRIPT_DIR/common.sh"
 
 ARCH="${1:-amd64}"
-[ "$ARCH" = "amd64" ] || die "install-failure.sh validates amd64 UEFI only"
+shift || true
+case "$ARCH" in amd64) ;; *) die "install-failure.sh validates amd64 UEFI only" ;; esac
+LAYOUTS=("$@")
+[ "${#LAYOUTS[@]}" -gt 0 ] || LAYOUTS=(standard lvm luks luks-lvm)
+for layout in "${LAYOUTS[@]}"; do
+  case "$layout" in standard|lvm|luks|luks-lvm) ;; *) die "unsupported layout '$layout' (expected standard, lvm, luks or luks-lvm)" ;; esac
+done
 FIRMWARE="uefi"
 QEMU_ARCH="$ARCH"
 ISO="$(find_iso "$ARCH")"
@@ -110,59 +117,111 @@ wait_guest() {
   PID=""
 }
 
-STAGES=(partition filesystem lvm luks_format luks_open packages initramfs grub final)
-for stage in "${STAGES[@]}"; do
-  DISK="$WORK/disk-${stage}.img"
-  make_fixture_disk "$DISK" "$stage"
-  run_guest_action "stage-${stage}" "install-fail ${stage} /dev/vda" 1500
-  wait_guest "stage-${stage}" "ASTRA-INSTALL-FAIL-TEST: PASS stage=${stage}" "ASTRA-INSTALL-FAIL-TEST: FAIL" "${STAGE_TIMEOUT:-1500}"
-  serial="$WORK/stage-${stage}.serial"
-  grep -aq "ASTRA-INSTALLER: FAILURE stage=${stage}" "$serial" \
-    || die "[$stage] installer did not report injected failure stage"
-  grep -aq "ASTRA-INSTALLER: CLEANUP mounts=0 luks=inactive vg=inactive temp_key=absent stage=${stage}" "$serial" \
-    || die "[$stage] cleanup state was not clean (mounts/LUKS/VG/temp key)"
-  grep -aq "ASTRA-INSTALLER: RECOVERY stage=${stage}" "$serial" \
-    || die "[$stage] installer did not emit recovery guidance with remaining state"
-  grep -aq "ASTRA-INSTALLER: STATE disk=/dev/vda" "$serial" \
-    || die "[$stage] installer did not emit disk state report"
-  verify_existing_partitions "$DISK" "$stage"
-  log "[$stage] PASS: failure reported, cleanup state clean, existing partitions and ESP/data markers preserved"
+for layout in "${LAYOUTS[@]}"; do
+  case "$layout" in
+    standard) STAGES=(partition filesystem packages initramfs grub final) ;;
+    lvm) STAGES=(partition filesystem lvm packages initramfs grub final) ;;
+    luks) STAGES=(partition filesystem luks_format luks_open packages initramfs grub final) ;;
+    luks-lvm) STAGES=(partition filesystem lvm luks_format luks_open packages initramfs grub final) ;;
+  esac
+  for stage in "${STAGES[@]}"; do
+    tag="stage-${layout}-${stage}"
+    DISK="$WORK/disk-${layout}-${stage}.img"
+    make_fixture_disk "$DISK" "$tag"
+    run_guest_action "$tag" "install-fail ${stage} /dev/vda ${layout}" 1500
+    wait_guest "$tag" "ASTRA-INSTALL-FAIL-TEST: PASS layout=${layout} stage=${stage}" "ASTRA-INSTALL-FAIL-TEST: FAIL" "${STAGE_TIMEOUT:-1500}"
+    serial="$WORK/${tag}.serial"
+    grep -aq "ASTRA-INSTALLER: FAILURE stage=${stage}" "$serial" \
+      || die "[$tag] installer did not report injected failure stage"
+    grep -aq "ASTRA-INSTALLER: CLEANUP mounts=0 luks=inactive vg=inactive temp_key=absent stage=${stage}" "$serial" \
+      || die "[$tag] cleanup state was not clean (mounts/LUKS/VG/temp key)"
+    grep -aq "ASTRA-INSTALLER: RECOVERY stage=${stage}" "$serial" \
+      || die "[$tag] installer did not emit recovery guidance with remaining state"
+    grep -aq 'Existing unrelated partitions and boot entries were not modified' "$serial" \
+      || die "[$tag] installer recovery guidance did not state unrelated partition preservation"
+    grep -aq "ASTRA-INSTALLER: STATE disk=/dev/vda" "$serial" \
+      || die "[$tag] installer did not emit disk state report"
+    verify_existing_partitions "$DISK" "$tag"
+    log "[$layout/$stage] PASS: failure reported, cleanup state clean, existing partitions and ESP/data markers preserved"
+    rm -f "$DISK"
+  done
+  log "[$layout] PASS: injected failure stages (${STAGES[*]}) cleaned up with existing partitions preserved"
 done
 
-# Preflight failure: disk too small (no partition table created).
-DISK="$WORK/disk-too-small.img"
-truncate -s 3G "$DISK"
-run_guest_action "preflight-too-small" "install-preflight-fail too-small /dev/vda" 900
-wait_guest "preflight-too-small" "ASTRA-INSTALL-PREFLIGHT-TEST: PASS case=too-small" "ASTRA-INSTALL-PREFLIGHT-TEST: FAIL" "${PREFLIGHT_TIMEOUT:-900}"
-grep -aq 'disk too small' "$WORK/preflight-too-small.serial" || die "too-small preflight did not report disk size failure"
-[ "$(lsblk -dn -o PTTYPE "$DISK" 2>/dev/null | tr -d '[:space:]')" = "" ] || die "too-small preflight modified the disk partition table"
-log "[preflight-too-small] PASS: installer refused undersized disk before writing"
+if [ "${SKIP_PREFLIGHT:-0}" != "1" ]; then
+  # Preflight failure: disk too small (no partition table created).
+  DISK="$WORK/disk-too-small.img"
+  truncate -s 3G "$DISK"
+  run_guest_action "preflight-too-small" "install-preflight-fail too-small /dev/vda standard" 900
+  wait_guest "preflight-too-small" "ASTRA-INSTALL-PREFLIGHT-TEST: PASS case=too-small" "ASTRA-INSTALL-PREFLIGHT-TEST: FAIL" "${PREFLIGHT_TIMEOUT:-900}"
+  grep -aq 'disk too small' "$WORK/preflight-too-small.serial" || die "too-small preflight did not report disk size failure"
+  [ "$(lsblk -dn -o PTTYPE "$DISK" 2>/dev/null | tr -d '[:space:]')" = "" ] || die "too-small preflight modified the disk partition table"
+  log "[preflight-too-small] PASS: installer refused undersized disk before writing"
 
-# Preflight failure: missing ESP on a GPT disk in free mode.
-DISK="$WORK/disk-no-esp.img"
-rm -f "$DISK"
-truncate -s 6G "$DISK"
-parted -s "$DISK" mklabel gpt
-parted -s "$DISK" mkpart existing ext4 1MiB 2049MiB
-LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
-for _ in $(seq 1 40); do [ -b "${LOOP}p1" ] && break; sleep 0.5; done
-[ -b "${LOOP}p1" ] || die "missing-ESP fixture partition did not appear"
-$SUDO mkfs.ext4 -F -q -L EXISTING_DATA "${LOOP}p1" >/dev/null
-MNT="$(mktemp -d "$WORK/mnt.XXXXXX")"
-$SUDO mount "${LOOP}p1" "$MNT"
-printf 'ASTRA-EXISTING-DATA\n' | $SUDO tee "$MNT/keep.txt" >/dev/null
-sync
-$SUDO umount "$MNT"
-rmdir "$MNT"
-MNT=""
-$SUDO losetup -d "$LOOP"
-LOOP=""
-parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/before-no-esp.partitions"
-run_guest_action "preflight-no-esp" "install-preflight-fail missing-esp /dev/vda" 900
-wait_guest "preflight-no-esp" "ASTRA-INSTALL-PREFLIGHT-TEST: PASS case=missing-esp" "ASTRA-INSTALL-PREFLIGHT-TEST: FAIL" "${PREFLIGHT_TIMEOUT:-900}"
-grep -aq 'no existing EFI System Partition' "$WORK/preflight-no-esp.serial" \
-  || die "missing-ESP preflight did not report missing ESP"
-verify_existing_partitions "$DISK" "no-esp"
-log "[preflight-no-esp] PASS: installer refused missing ESP before modifying partitions"
+  # Preflight failure: missing ESP on a GPT disk in free mode.
+  DISK="$WORK/disk-no-esp.img"
+  rm -f "$DISK"
+  truncate -s 6G "$DISK"
+  parted -s "$DISK" mklabel gpt
+  parted -s "$DISK" mkpart existing ext4 1MiB 2049MiB
+  LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
+  for _ in $(seq 1 40); do [ -b "${LOOP}p1" ] && break; sleep 0.5; done
+  [ -b "${LOOP}p1" ] || die "missing-ESP fixture partition did not appear"
+  $SUDO mkfs.ext4 -F -q -L EXISTING_DATA "${LOOP}p1" >/dev/null
+  MNT="$(mktemp -d "$WORK/mnt.XXXXXX")"
+  $SUDO mount "${LOOP}p1" "$MNT"
+  printf 'ASTRA-EXISTING-DATA\n' | $SUDO tee "$MNT/keep.txt" >/dev/null
+  sync
+  $SUDO umount "$MNT"
+  rmdir "$MNT"
+  MNT=""
+  $SUDO losetup -d "$LOOP"
+  LOOP=""
+  parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/before-no-esp.partitions"
+  run_guest_action "preflight-no-esp" "install-preflight-fail missing-esp /dev/vda standard" 900
+  wait_guest "preflight-no-esp" "ASTRA-INSTALL-PREFLIGHT-TEST: PASS case=missing-esp" "ASTRA-INSTALL-PREFLIGHT-TEST: FAIL" "${PREFLIGHT_TIMEOUT:-900}"
+  grep -aq 'no existing EFI System Partition' "$WORK/preflight-no-esp.serial" \
+    || die "missing-ESP preflight did not report missing ESP"
+  verify_existing_partitions "$DISK" "no-esp"
+  log "[preflight-no-esp] PASS: installer refused missing ESP before modifying partitions"
 
-log "install-failure: PASS — injected failures (${STAGES[*]}) and preflight failures cleaned up with existing partitions preserved."
+  # Preflight failure: encrypted free-space layout on a disk with an existing
+  # ESP and data partition but too little remaining space for /boot + root.
+  DISK="$WORK/disk-small-free.img"
+  rm -f "$DISK"
+  truncate -s 6G "$DISK"
+  parted -s "$DISK" mklabel gpt
+  parted -s "$DISK" mkpart ESP fat32 1MiB 513MiB
+  parted -s "$DISK" set 1 esp on
+  parted -s "$DISK" mkpart existing ext4 513MiB 5633MiB
+  LOOP="$($SUDO losetup --find --show --partscan "$DISK")"
+  for _ in $(seq 1 40); do [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] && break; sleep 0.5; done
+  [ -b "${LOOP}p1" ] && [ -b "${LOOP}p2" ] || die "small-free fixture loop partitions did not appear"
+  $SUDO mkfs.vfat -F 32 -n EXISTINGESP "${LOOP}p1" >/dev/null
+  $SUDO mkfs.ext4 -F -q -L EXISTING_DATA "${LOOP}p2" >/dev/null
+  MNT="$(mktemp -d "$WORK/mnt.XXXXXX")"
+  $SUDO mount "${LOOP}p1" "$MNT"
+  $SUDO install -d -m 0755 "$MNT/EFI/EXISTING"
+  printf 'ASTRA-EXISTING-ESP\n' | $SUDO tee "$MNT/EFI/EXISTING/BOOT.TXT" >/dev/null
+  sync
+  $SUDO umount "$MNT"
+  $SUDO mount "${LOOP}p2" "$MNT"
+  printf 'ASTRA-EXISTING-DATA\n' | $SUDO tee "$MNT/keep.txt" >/dev/null
+  sync
+  $SUDO umount "$MNT"
+  rmdir "$MNT"
+  MNT=""
+  $SUDO losetup -d "$LOOP"
+  LOOP=""
+  parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' > "$WORK/before-small-free.partitions"
+  run_guest_action "preflight-small-free" "install-preflight-fail too-small-free /dev/vda luks-lvm" 900
+  wait_guest "preflight-small-free" "ASTRA-INSTALL-PREFLIGHT-TEST: PASS case=too-small-free layout=luks-lvm" "ASTRA-INSTALL-PREFLIGHT-TEST: FAIL" "${PREFLIGHT_TIMEOUT:-900}"
+  grep -aq 'largest free region' "$WORK/preflight-small-free.serial" \
+    || die "too-small-free preflight did not report insufficient free space"
+  verify_existing_partitions "$DISK" "small-free"
+  after_count="$(parted -m -s "$DISK" unit MiB print | grep -E '^[0-9]+:' | wc -l | tr -d ' ')"
+  [ "$after_count" -eq 2 ] || die "too-small-free preflight modified the partition table (count=$after_count)"
+  log "[preflight-small-free] PASS: installer refused insufficient free space for luks-lvm before modifying partitions"
+fi
+
+log "install-failure: PASS — injected failures for layouts (${LAYOUTS[*]}) and preflight failures cleaned up with existing partitions preserved."

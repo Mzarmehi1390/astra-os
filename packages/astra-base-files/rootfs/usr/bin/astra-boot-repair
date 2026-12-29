@@ -41,15 +41,26 @@ EFI_FALLBACK=""
 GRUB_FS_UUID=""
 GRUB_PREFIX="/boot/grub"
 LUKS_CFG_NEEDS_REPAIR=0
+INTERRUPTED=0
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo unknown)"
 STORAGE_LVM_CONFIG='devices { use_devicesfile = 0 }'
 
 log() { printf '%s\n' "$*"; }
 die() { printf 'astra-boot-repair: ERROR: %s\n' "$*" >&2; exit 1; }
 
+backup_boot_file() {
+  local path="$1"
+  [ -e "$MNT$path" ] || return 0
+  cp -a "$MNT$path" "$MNT$path.astra-boot-repair.bak" || die "cannot back up $path before repair"
+  log "ASTRA-BOOT-REPAIR: BACKUP file=$path backup=$path.astra-boot-repair.bak"
+}
+
 cleanup() {
   set +e
   trap - ERR
+  if [ "$INTERRUPTED" -eq 1 ]; then
+    log "ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=started"
+  fi
   if mountpoint -q "$MNT" 2>/dev/null; then
     sync
     umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R "$MNT" 2>/dev/null || true; }
@@ -76,8 +87,18 @@ cleanup() {
     done
   fi
   rmdir "$MNT" 2>/dev/null || true
+  if [ "$INTERRUPTED" -eq 1 ]; then
+    log "ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete"
+  fi
+}
+signal_cleanup() {
+  INTERRUPTED=1
+  exit "$1"
 }
 trap cleanup EXIT
+trap 'signal_cleanup 130' INT
+trap 'signal_cleanup 143' TERM
+trap 'signal_cleanup 129' HUP
 
 usage() {
   cat <<EOF
@@ -456,6 +477,7 @@ if [ -n "$LUKS_PART" ]; then
     log "==> Rebuilding keyless /etc/crypttab entry for $LUKS_MAPPING (backup retained)"
     if [ -f "$MNT/etc/crypttab" ]; then
       cp -a "$MNT/etc/crypttab" "$MNT/etc/crypttab.astra-boot-repair.bak" || die "cannot back up /etc/crypttab"
+      log "ASTRA-BOOT-REPAIR: BACKUP file=/etc/crypttab backup=/etc/crypttab.astra-boot-repair.bak"
     fi
     crypt_tmp="$(mktemp "$MNT/etc/.crypttab.XXXXXX")" || die "cannot create temporary crypttab"
     if [ -f "$MNT/etc/crypttab" ]; then
@@ -565,6 +587,8 @@ if [ "$UEFI" -eq 1 ]; then
     cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/astra/$SIGNED_GRUB"
     cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_SHIM"
     cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_GRUB"
+    backup_boot_file "/boot/efi/EFI/debian/grub.cfg"
+    backup_boot_file "/boot/efi/EFI/astra/grub.cfg"
     {
       echo "search.fs_uuid $GRUB_FS_UUID root"
       echo "set prefix=(\$root)$GRUB_PREFIX"
@@ -598,6 +622,7 @@ else
 fi
 
 log "==> Regenerating GRUB configuration"
+backup_boot_file "/boot/grub/grub.cfg"
 in_target update-grub >/dev/null
 
 [ -s "$MNT/boot/grub/grub.cfg" ] || die "grub.cfg was not generated"

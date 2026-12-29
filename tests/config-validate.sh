@@ -283,6 +283,43 @@ done
 grep -q 'Type=oneshot' packages/astra-base-files/rootfs/usr/lib/systemd/system/astra-raid-assemble.service || err "RAID boot assembly unit is not a oneshot service"
 grep -q 'WantedBy=sysinit.target' packages/astra-base-files/rootfs/usr/lib/systemd/system/astra-raid-assemble.service || err "RAID boot assembly unit lacks sysinit target"
 
+# Cycle 9: ARM64 parity, Secure Boot encrypted root, RAID recovery,
+# boot-repair backups/stress, TUI interactive safety and installer matrix.
+for job in storage-arm64 secureboot-encrypted-arm64 recovery-storage-arm64 raid-persistence-arm64 install-failure-matrix-amd64; do
+  grep -q "$job" .github/workflows/ci.yml || err "CI lacks Cycle 9 job: $job"
+done
+grep -q 'storage.sh arm64' .github/workflows/ci.yml || err "CI does not run storage tests on arm64"
+grep -q 'ASTRA_SECUREBOOT=1 bash tests/qemu/encrypted-root.sh arm64' .github/workflows/ci.yml || err "CI lacks arm64 Secure Boot encrypted-root test"
+grep -q 'recovery-storage.sh arm64' .github/workflows/ci.yml || err "CI lacks arm64 advanced boot-repair test"
+grep -q 'raid-persistence.sh arm64' .github/workflows/ci.yml || err "CI lacks arm64 RAID persistence test"
+grep -q 'install-failure.sh amd64 ${{ matrix.layout }}' .github/workflows/ci.yml || err "CI lacks installer failure layout matrix"
+grep -q 'STORAGE_TEST_TIMEOUT' tests/qemu/installed-login.py || err "storage guest test timeout is not configurable"
+grep -q 'TUI_STORAGE_SAFETY' tests/qemu/installed-login.py || err "installed-login lacks TUI storage safety workflow hook"
+grep -q 'run_tui_storage_safety_tests' tests/qemu/installed-login.py || err "installed-login lacks TUI destructive storage workflow tests"
+grep -q 'ASTRA-TUI-STORAGE-SAFETY: PASS' tests/qemu/installed-login.py || err "TUI storage safety test lacks completion marker"
+grep -q 'tui-luks-secret-0123456789' tests/qemu/storage.sh || err "storage QEMU test does not verify TUI key secret stays out of transcript"
+grep -q 'BOOT_REPAIR_BACKUP_CHECK' tests/qemu/installed-login.py || err "installed-login lacks boot repair backup verification"
+grep -q 'ASTRA-BOOT-REPAIR: BACKUP file=' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not log configuration backups"
+grep -q 'astra-boot-repair.bak' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not retain boot configuration backups"
+grep -q "trap 'signal_cleanup 143' TERM" packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks TERM cleanup handling"
+grep -q 'ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not report interrupted cleanup"
+grep -q 'boot-repair-stress' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks boot repair stress action"
+grep -q 'ASTRA-BOOT-REPAIR-STRESS-TEST: PASS' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks boot repair stress PASS marker"
+grep -q 'damage_mode' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest crypttab damage lacks invalid mode"
+grep -q 'damage-crypttab /dev/vda invalid' tests/qemu/recovery-storage.sh || err "advanced boot repair test does not exercise invalid crypttab recovery"
+grep -q 'ASTRA-BOOT-REPAIR: BACKUP file=/etc/crypttab' tests/qemu/recovery-storage.sh || err "advanced boot repair test does not verify crypttab backup"
+grep -q 'ASTRA-BOOT-REPAIR-STRESS-TEST: PASS' tests/qemu/recovery-storage.sh || err "advanced boot repair test does not run interrupted/repeated stress"
+grep -q 'too-small-free' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks encrypted free-space preflight failure case"
+grep -q 'too-small-free' tests/qemu/install-failure.sh || err "installer failure test does not exercise insufficient encrypted free-space preflight"
+grep -q 'install-failure.sh amd64 luks-lvm' .github/workflows/ci.yml || err "CI existing installer failure job does not pin luks-lvm"
+grep -qF 'layout=${layout} stage=${stage}' tests/qemu/install-failure.sh || err "installer failure test does not check layout-specific stage markers"
+grep -q 'config_corruption_recovered=1' tests/qemu/raid-persistence-guest.sh || err "RAID persistence test lacks config corruption recovery"
+grep -q 'ASTRA-RAID-PERSIST-TEST: REBUILD' tests/qemu/raid-persistence-guest.sh || err "RAID persistence test lacks member rebuild verification"
+grep -q 'degraded_data=verified' tests/qemu/raid-persistence-guest.sh || err "RAID missing-member test does not verify degraded data"
+grep -q 'incomplete_members_rejected=1' tests/qemu/raid-persistence-guest.sh || err "RAID setup test lacks incomplete member-list guard"
+grep -q 'tui_wait_job_completed' tests/qemu/installed-login.py || err "TUI safety tests lack confirmed job completion verification"
+grep -q 'failed' tests/qemu/installed-login.py || err "TUI storage tests lack failed-job display verification"
+
 # Docs that define done-ness.
 for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/HARDWARE-TESTING.md docs/SECURE-BOOT.md docs/RELEASING.md; do
   [ -s "$doc" ] || err "missing documentation file: $doc"

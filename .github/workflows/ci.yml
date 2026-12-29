@@ -393,10 +393,10 @@ jobs:
         run: bash tests/qemu/recovery-bios.sh amd64
 
   storage-amd64:
-    name: Storage safety and recovery (amd64 UEFI)
+    name: Storage safety and TUI workflows (amd64 UEFI)
     needs: build-amd64
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -408,9 +408,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
-      - name: Disposable-disk storage, fstab, fsck, swap, LUKS, account and failure-path tests
-        timeout-minutes: 80
+      - name: Disposable-disk storage, fstab, fsck, swap, LUKS, LVM, RAID, account and TUI confirmation tests
+        timeout-minutes: 90
         run: bash tests/qemu/storage.sh amd64
+
+  storage-arm64:
+    name: Storage safety and TUI workflows (arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Disposable-disk storage, fstab, fsck, swap, LUKS, LVM, RAID, account and TUI confirmation tests
+        timeout-minutes: 210
+        run: bash tests/qemu/storage.sh arm64
 
   recovery-entry-amd64:
     name: GRUB recovery entry boot selection (amd64 UEFI)
@@ -492,8 +512,28 @@ jobs:
         timeout-minutes: 90
         run: ASTRA_SECUREBOOT=1 bash tests/qemu/encrypted-root.sh amd64 luks-lvm
 
+  secureboot-encrypted-arm64:
+    name: Secure Boot encrypted root (arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Install signed-chain LUKS+LVM root and boot under Secure Boot enforcement (AAVMF)
+        timeout-minutes: 130
+        run: ASTRA_SECUREBOOT=1 bash tests/qemu/encrypted-root.sh arm64 luks-lvm
+
   install-failure-amd64:
-    name: Installer failure injection and rollback (amd64 UEFI)
+    name: Installer failure injection and rollback (amd64 UEFI, luks-lvm)
     needs: build-amd64
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -508,9 +548,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
-      - name: Inject installer failures at each stage and verify clean rollback state
-        timeout-minutes: 140
-        run: bash tests/qemu/install-failure.sh amd64
+      - name: Inject failures for LUKS+LVM at each stage, verify clean rollback and preflight failures
+        timeout-minutes: 145
+        run: bash tests/qemu/install-failure.sh amd64 luks-lvm
+
+  install-failure-matrix-amd64:
+    name: Installer failure matrix (${{ matrix.layout }}, amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [standard, lvm, luks]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Inject failures for ${{ matrix.layout }} at each applicable stage and verify clean rollback
+        timeout-minutes: 145
+        run: SKIP_PREFLIGHT=1 bash tests/qemu/install-failure.sh amd64 ${{ matrix.layout }}
 
   recovery-storage-amd64:
     name: Advanced storage boot repair (amd64 UEFI)
@@ -528,9 +592,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
-      - name: Repair LVM, LUKS and LUKS+LVM separate-/boot installations and verify boot
+      - name: Repair LVM (interrupted/repeated stress), LUKS and LUKS+LVM separate-/boot installations and verify boot and backups
         timeout-minutes: 140
         run: bash tests/qemu/recovery-storage.sh amd64
+
+  recovery-storage-arm64:
+    name: Advanced storage boot repair (arm64 UEFI, luks-lvm)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Repair a damaged LUKS+LVM separate-/boot installation, verify signed chain, crypttab backup and boot
+        timeout-minutes: 210
+        run: bash tests/qemu/recovery-storage.sh arm64 luks-lvm
 
   raid-persistence-amd64:
     name: RAID persistence and recovery (amd64 UEFI)
@@ -548,9 +632,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
-      - name: Persist RAID1 configuration, verify boot assembly, missing member and recovery
+      - name: Persist RAID1 configuration, verify boot assembly, config corruption, rebuild, missing member and recovery
         timeout-minutes: 90
         run: bash tests/qemu/raid-persistence.sh amd64
+
+  raid-persistence-arm64:
+    name: RAID persistence and recovery (arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Persist RAID1 configuration, verify boot assembly, config corruption, rebuild, missing member and recovery
+        timeout-minutes: 180
+        run: bash tests/qemu/raid-persistence.sh arm64
 
   release-integrity:
     name: Release artifact integrity
@@ -601,7 +705,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, storage-amd64, recovery-entry-amd64, encrypted-root-amd64, encrypted-root-arm64, secureboot-encrypted-amd64, install-failure-amd64, recovery-storage-amd64, raid-persistence-amd64, release-integrity]
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, storage-amd64, storage-arm64, recovery-entry-amd64, encrypted-root-amd64, encrypted-root-arm64, secureboot-encrypted-amd64, secureboot-encrypted-arm64, install-failure-amd64, install-failure-matrix-amd64, recovery-storage-amd64, recovery-storage-arm64, raid-persistence-amd64, raid-persistence-arm64, release-integrity]
     runs-on: ubuntu-latest
     permissions:
       contents: write

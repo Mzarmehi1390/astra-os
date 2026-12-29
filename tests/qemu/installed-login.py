@@ -29,6 +29,12 @@ expect_secure_boot = os.environ.get("EXPECT_SECURE_BOOT") == "1"
 boot_check_only = os.environ.get("BOOT_CHECK_ONLY") == "1"
 kernel_reinstall = os.environ.get("KERNEL_REINSTALL") == "1"
 storage_only = os.environ.get("STORAGE_ONLY") == "1"
+storage_test_timeout = float(os.environ.get("STORAGE_TEST_TIMEOUT", "1800"))
+tui_storage_safety = os.environ.get("TUI_STORAGE_SAFETY") == "1"
+tui_spare = os.environ.get("TUI_SPARE", "/dev/vdc")
+boot_repair_backup_check = os.environ.get("BOOT_REPAIR_BACKUP_CHECK") == "1"
+boot_repair_expect_grub_cfg_backup = os.environ.get("BOOT_REPAIR_EXPECT_GRUB_CFG_BACKUP") == "1"
+boot_repair_expect_crypttab_backup = os.environ.get("BOOT_REPAIR_EXPECT_CRYPTTAB_BACKUP") == "1"
 raid_persist_phase = os.environ.get("RAID_PERSIST_PHASE", "")
 lvm_tests = os.environ.get("LVM_TESTS") == "1"
 grub_recovery_setup = os.environ.get("GRUB_RECOVERY_SETUP") == "1"
@@ -473,6 +479,166 @@ def guest_disk_row_index(child, path="/dev/vda"):
     return row
 
 
+def tui_open_storage(child, path):
+    row = guest_disk_row_index(child, path)
+    send_line(child, "sudo -n astra-tui")
+    child.expect("CONTROL", timeout=step_timeout)
+    child.send("6")
+    child.expect("Block devices", timeout=step_timeout)
+    for _ in range(row):
+        child.send("\x1b[B")
+        time.sleep(0.05)
+    time.sleep(0.1)
+
+
+def tui_quit(child):
+    child.send("q")
+    expect_prompt(child, timeout=step_timeout)
+
+
+def tui_wait_job_completed(child):
+    child.expect("completed", timeout=max(step_timeout, 180))
+    child.send("\r")
+    child.expect("Select", timeout=step_timeout)
+
+
+def run_tui_storage_safety_tests(child, spare):
+    cache_sudo(child)
+    key_path = "/home/astra/.tui-luks.key"
+    secret = "tui-luks-secret-0123456789"
+    encoded = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+    sh(child, "stty rows 28 cols 96")
+    sh(child, f"sudo -n parted -s {spare} mklabel gpt")
+    sh(child, f"test -b {spare}")
+    sh(child, f"( umask 077; printf '%s\\n' '{encoded}' | base64 -d > {key_path} ); chmod 600 {key_path}")
+
+    # Partition create: cancel leaves the disposable disk unchanged.
+    tui_open_storage(child, spare)
+    child.send("p")
+    child.expect("Create partition", timeout=step_timeout)
+    send_line(child, "256 linux")
+    child.expect("Preview", timeout=step_timeout)
+    child.send("n")
+    child.expect("Cancelled", timeout=step_timeout)
+    tui_quit(child)
+    sh(child, f"test \"$(lsblk -nrpo TYPE {spare} | grep -c '^part$' || true)\" = 0")
+
+    # Partition create: confirmed creation is executed and verified on disk.
+    tui_open_storage(child, spare)
+    child.send("p")
+    child.expect("Create partition", timeout=step_timeout)
+    send_line(child, "256 linux")
+    child.expect("Preview", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, f"test -b {spare}1")
+
+    # Partition resize: invalid input is rejected, Esc cancels, confirmation resizes.
+    tui_open_storage(child, f"{spare}1")
+    child.send("z")
+    child.expect("Resize partition", timeout=step_timeout)
+    send_line(child, "abc")
+    child.expect("SIZE_MIB", timeout=step_timeout)
+    child.send("\x1b")
+    child.expect("Input cancelled", timeout=step_timeout)
+    tui_quit(child)
+    tui_open_storage(child, f"{spare}1")
+    child.send("z")
+    child.expect("Resize partition", timeout=step_timeout)
+    send_line(child, "128")
+    child.expect("Preview", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, f"sz=$(lsblk -bdn -o SIZE {spare}1 | tr -d ' '); awk -v s=\"$sz\" 'BEGIN {{ exit !(s + 0 >= 126 * 1048576 && s + 0 <= 130 * 1048576) }}'")
+
+    # Partition delete: cancel keeps the partition, confirmation removes it.
+    tui_open_storage(child, f"{spare}1")
+    child.send("x")
+    child.expect("Delete partition", timeout=step_timeout)
+    child.send("n")
+    child.expect("Cancelled", timeout=step_timeout)
+    tui_quit(child)
+    sh(child, f"test -b {spare}1")
+    tui_open_storage(child, f"{spare}1")
+    child.send("x")
+    child.expect("Delete partition", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, f"test ! -b {spare}1")
+
+    # LUKS format, open and close through TUI previews and confirmations.
+    sh(child, f"sudo -n astra-ctl storage partition create {spare} --size 128 --role linux --yes")
+    sh(child, f"test -b {spare}1")
+    tui_open_storage(child, f"{spare}1")
+    child.send("K")
+    child.expect("LUKS2", timeout=step_timeout)
+    send_line(child, key_path)
+    child.expect("DESTRUCTIVE", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, f"sudo -n cryptsetup isLuks {spare}1")
+    tui_open_storage(child, f"{spare}1")
+    child.send("O")
+    child.expect("Open LUKS", timeout=step_timeout)
+    send_line(child, "tuitest")
+    child.expect("LUKS key file", timeout=step_timeout)
+    send_line(child, key_path)
+    child.expect("Preview", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, "test -b /dev/mapper/tuitest")
+    tui_open_storage(child, "/dev/mapper/tuitest")
+    child.send("C")
+    child.expect("Close LUKS", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, "test ! -e /dev/mapper/tuitest")
+
+    # RAID create and stop confirmations on two disposable partitions.
+    sh(child, f"sudo -n wipefs -a {spare}1 >/dev/null 2>&1 || true; sudo -n wipefs -a {spare} >/dev/null 2>&1 || true")
+    sh(child, f"sudo -n parted -s {spare} mklabel gpt")
+    sh(child, f"sudo -n astra-ctl storage partition create {spare} --size 128 --role linux --yes")
+    sh(child, f"sudo -n astra-ctl storage partition create {spare} --size 128 --role linux --yes")
+    sh(child, f"test -b {spare}1 && test -b {spare}2")
+    tui_open_storage(child, spare)
+    child.send("N")
+    child.expect("Create MD", timeout=step_timeout)
+    send_line(child, f"/dev/md9 raid1 2 {spare}1,{spare}2")
+    child.expect("Preview", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, "for i in $(seq 1 240); do grep -q '^md9[[:space:]]*:' /proc/mdstat && grep -A1 '^md9' /proc/mdstat | grep -q '\\[UU\\]' && ! grep -qE 'resync=|recovery=' /proc/mdstat && break; sleep 0.5; done; grep -A1 '^md9' /proc/mdstat | grep -q '\\[UU\\]'")
+    tui_open_storage(child, "/dev/md9")
+    child.send("S")
+    child.expect("Stop RAID", timeout=step_timeout)
+    child.send("y")
+    tui_wait_job_completed(child)
+    tui_quit(child)
+    sh(child, "! grep -q '^md9[[:space:]]*:' /proc/mdstat")
+    sh(child, f"rm -f {key_path}")
+    sh(child, "stty rows 24 cols 80")
+
+    log_handle = child.logfile_read
+    if log_handle is not None:
+        log_handle.flush()
+    with open(log_path, "r", encoding="utf-8", errors="replace") as transcript_file:
+        transcript = transcript_file.read()
+    if secret in transcript:
+        fail("TUI LUKS key material leaked into the serial transcript")
+    sh(child, "echo ASTRA-TUI-STORAGE-SAFETY: PASS")
+    print(
+        "installed-login: TUI destructive storage confirmations, cancellations, invalid input, LUKS/RAID jobs and secret hygiene passed",
+        flush=True,
+    )
+
+
 def run_tui_storage_tests(child):
     cache_sudo(child)
     sh(child, "lsblk -nrpo NAME /dev/vda | wc -l > /tmp/astra-part-before")
@@ -505,7 +671,26 @@ def run_tui_storage_tests(child):
     sh(child, "lsblk -nrpo NAME /dev/vda | wc -l > /tmp/astra-part-after")
     sh(child, "cmp -s /tmp/astra-part-before /tmp/astra-part-after")
     sh(child, "rm -f /tmp/astra-part-before /tmp/astra-part-after")
-    print("installed-login: TUI interactive storage input validation, streaming job and recovery workflow passed", flush=True)
+    # Error display and return to the TUI after a failing background job:
+    # temporarily break fstab validation, run the fstab job, close the failed
+    # message modal and restore fstab.
+    sh(child, "sudo -n cp /etc/fstab /tmp/astra-fstab-tui.bak")
+    sh(child, "printf 'broken tui fstab line\\n' | sudo -n tee -a /etc/fstab >/dev/null")
+    send_line(child, "sudo -n astra-tui")
+    child.expect("CONTROL", timeout=step_timeout)
+    child.send("6")
+    child.expect("Block devices", timeout=step_timeout)
+    child.send("f")
+    child.expect("failed", timeout=max(step_timeout, 120))
+    child.send("\r")
+    child.expect("Select", timeout=step_timeout)
+    child.send("q")
+    expect_prompt(child, timeout=step_timeout)
+    sh(child, "sudo -n cp /tmp/astra-fstab-tui.bak /etc/fstab && sudo -n rm -f /tmp/astra-fstab-tui.bak")
+    sh(child, "astra-ctl storage > /tmp/astra-fstab-tui-valid.txt")
+    sh(child, "grep -q 'Summary: 0 failure' /tmp/astra-fstab-tui-valid.txt")
+    sh(child, "rm -f /tmp/astra-fstab-tui-valid.txt")
+    print("installed-login: TUI interactive storage input validation, failed-job return, streaming job and recovery workflow passed", flush=True)
 
 
 def run_tui_terminal_tests(child):
@@ -587,7 +772,7 @@ def run_storage_tests(child):
     sh(
         child,
         "sudo -n bash /home/astra/astra-storage-tests.sh",
-        timeout=max(step_timeout, 1500),
+        timeout=max(step_timeout, storage_test_timeout),
     )
     sh(child, "echo ASTRA-STORAGE-ONLY-VERIFY: PASS")
     print("installed-login: storage safety, fstab, fsck, swap, LUKS and account recovery tests passed", flush=True)
@@ -746,6 +931,14 @@ def main():
                     sh(child, "sudo -n sh -c 'test -s /boot/efi/EFI/astra/shimx64.efi || test -s /boot/efi/EFI/astra/shimaa64.efi'")
                     print("installed-login: encrypted root signed Secure Boot chain present under Secure Boot enforcement", flush=True)
                 run_encrypted_root_checks(child)
+                if boot_repair_backup_check:
+                    sh(child, "sudo -n test -s /boot/efi/EFI/debian/grub.cfg.astra-boot-repair.bak")
+                    sh(child, "sudo -n test -s /boot/efi/EFI/astra/grub.cfg.astra-boot-repair.bak")
+                    if boot_repair_expect_grub_cfg_backup:
+                        sh(child, "sudo -n test -s /boot/grub/grub.cfg.astra-boot-repair.bak")
+                    if boot_repair_expect_crypttab_backup:
+                        sh(child, "sudo -n test -s /etc/crypttab.astra-boot-repair.bak")
+                    print("installed-login: boot repair configuration backups verified on the repaired system", flush=True)
                 send_line(child, "sudo -n poweroff")
                 try:
                     child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
@@ -784,6 +977,8 @@ def main():
 
             if storage_only:
                 run_storage_tests(child)
+                if tui_storage_safety:
+                    run_tui_storage_safety_tests(child, tui_spare)
                 send_line(child, "sudo -n poweroff")
                 try:
                     child.expect(pexpect.EOF, timeout=max(step_timeout, 300))

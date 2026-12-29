@@ -267,6 +267,39 @@ grep -q 'not an Astra OS root partition' packages/astra-base-files/rootfs/usr/bi
 grep -q 'confirmation required for persistent boot repairs' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks explicit confirmation for persistent changes"
 ok "Cycle 8 boot repair, RAID boot assembly, installer cleanup and TUI storage secret handling verified"
 
+# Cycle 9: boot repair never overwrites existing boot configuration without a
+# backup, interrupted repairs clean up mounts/activation, and TUI key material
+# stays out of serial transcripts.
+grep -qF 'ASTRA-BOOT-REPAIR: BACKUP file=' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not log recoverable configuration backups"
+grep -qF '.astra-boot-repair.bak' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair backup suffix missing"
+grep -qF "trap 'signal_cleanup 143' TERM" packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks TERM signal cleanup trap"
+grep -qF 'ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks interrupted cleanup completion evidence"
+grep -qF 'backup_boot_file "/boot/grub/grub.cfg"' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not back up grub.cfg before regeneration"
+grep -qF 'backup_boot_file "/boot/efi/EFI/debian/grub.cfg"' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not back up early signed GRUB config"
+if grep -qE 'echo .*astra-test-luks-passphrase|printf .*astra-test-luks-passphrase.*argv' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair packages/astra-base-files/rootfs/usr/bin/astra-autotest; then
+  err "LUKS test passphrase may leak through command-line arguments"
+else
+  ok "boot repair and autotest keep LUKS key material in mode-0600 key files"
+fi
+if grep -qE 'password.*printf.*-p|printf.*password.*\|.*chpasswd[^<]' packages/astra-installer/rootfs/usr/bin/astra-installer; then
+  err "installer password handling regressed"
+else
+  ok "installer credentials remain on stdin/temp files"
+fi
+grep -qF 'TUI_STORAGE_SAFETY' tests/qemu/storage.sh || err "storage QEMU test lacks TUI safety enablement"
+grep -qF 'tui-luks-secret-0123456789' tests/qemu/storage.sh || err "storage QEMU test lacks transcript secret-leak assertion"
+grep -qF 'base64 -d > {key_path}' tests/qemu/installed-login.py || err "TUI safety test should create key file without echoing plaintext secret"
+if grep -qE 'printf .*tui-luks-secret' tests/qemu/installed-login.py; then
+  err "TUI safety test may echo the LUKS secret into the serial transcript"
+else
+  ok "TUI LUKS fixture secret is created without plaintext in the serial transcript"
+fi
+grep -qF 'temp_key=absent stage=${stage}' tests/qemu/install-failure.sh || err "installer failure matrix does not require temporary key cleanup"
+grep -qF 'CLEANUP mounts=0 luks=inactive vg=inactive temp_key=absent' tests/qemu/install-failure.sh || err "installer failure matrix does not verify clean cleanup state"
+grep -qF 'incomplete_members_rejected=1' tests/qemu/raid-persistence-guest.sh || err "RAID persistence test does not verify incomplete member lists"
+grep -qF 'refusing to activate an incomplete VG' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair incomplete-VG guard missing"
+ok "Cycle 9 boot repair backups, interrupted cleanup, installer key hygiene, RAID guard assertions and TUI transcript secret checks verified"
+
 if [ "$fail" -eq 0 ]; then
   echo "security-audit: PASS"
 else
