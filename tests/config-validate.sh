@@ -258,7 +258,7 @@ grep -q 'confirmation required for persistent boot repairs' packages/astra-base-
 grep -q 'Rebuilding keyless /etc/crypttab entry' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks crypttab repair marker"
 grep -q 'refusing to activate an incomplete VG' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks incomplete-VG guard"
 grep -q 'initramfs=verified' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not verify initramfs contents"
-grep -q 'layout=luks-lvm' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks LUKS+LVM layout classification"
+grep -q 'LAYOUT="luks-lvm"' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks LUKS+LVM layout classification"
 grep -q 'install-fail' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks installer failure action"
 grep -q 'install-preflight-fail' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks preflight failure action"
 grep -q 'ASTRA-INSTALL-FAIL-TEST: PASS' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks install failure PASS marker"
