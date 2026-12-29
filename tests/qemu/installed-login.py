@@ -461,28 +461,45 @@ def run_interactive_firstboot(child):
     print("installed-login: interactive first-boot wizard validation, configuration and completion passed", flush=True)
 
 
+def guest_disk_row_index(child, path="/dev/vda"):
+    send_line(
+        child,
+        f"lsblk -b -P -o PATH | awk -F'\"' -v p={path} '$2 == p {{ print \"ASTRA-ROW=\" NR - 1; found = 1; exit }} END {{ if (!found) print \"ASTRA-ROW=0\" }}'; echo ASTRA-RC=$?",
+    )
+    child.expect(r"ASTRA-ROW=(\d+)", timeout=step_timeout)
+    row = int(child.match.group(1))
+    child.expect(r"ASTRA-RC=0", timeout=step_timeout)
+    expect_prompt(child, timeout=step_timeout)
+    return row
+
+
 def run_tui_storage_tests(child):
     cache_sudo(child)
     sh(child, "lsblk -nrpo NAME /dev/vda | wc -l > /tmp/astra-part-before")
+    disk_row = guest_disk_row_index(child, "/dev/vda")
     send_line(child, "sudo -n astra-tui")
     child.expect("CONTROL", timeout=step_timeout)
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
-    # Open the interactive partition-create prompt, verify invalid input is
-    # rejected without running a command, then cancel with Esc.
+    for _ in range(disk_row):
+        child.send("\x1b[B")
+        time.sleep(0.05)
+    time.sleep(0.1)
+    # Open the interactive partition-create prompt on /dev/vda, verify invalid
+    # input is rejected without running a command, then cancel with Esc.
     child.send("p")
     child.expect("Create partition", timeout=step_timeout)
     send_line(child, "bad")
     child.expect("SIZE_MIB", timeout=step_timeout)
     child.send("\x1b")
-    child.expect("Block devices", timeout=step_timeout)
+    child.expect("Input cancelled", timeout=step_timeout)
     # Run the privileged read-only recovery diagnostic job from the UI and
     # wait for streamed output plus the completion modal.
     child.send("g")
     child.expect("ASTRA-RECOVERY: PASS", timeout=max(step_timeout, 120))
     child.expect("Enter / Esc Close", timeout=step_timeout)
     child.send("\r")
-    child.expect("Block devices", timeout=step_timeout)
+    child.expect("Select", timeout=step_timeout)
     child.send("q")
     expect_prompt(child, timeout=step_timeout)
     sh(child, "lsblk -nrpo NAME /dev/vda | wc -l > /tmp/astra-part-after")

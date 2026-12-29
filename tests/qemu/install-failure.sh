@@ -72,7 +72,8 @@ make_fixture_disk() {
 }
 
 verify_existing_partitions() {
-  local disk="$1" tag="$2" after="$WORK/after-${tag}.partitions" old
+  local disk="$1" tag="$2" after old
+  after="$WORK/after-${tag}.partitions"
   parted -m -s "$disk" unit MiB print | grep -E '^[0-9]+:' > "$after"
   while IFS= read -r old; do
     case "$old" in

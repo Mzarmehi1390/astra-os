@@ -224,7 +224,7 @@ activate_vg_for_pv() {
 }
 
 resolve_root_layout() {
-  local part ptype active_dev
+  local part ptype
   local -a parts=()
   if [ -n "$ROOT_PART" ]; then
     [ -b "$ROOT_PART" ] || die "root partition does not exist: $ROOT_PART"
@@ -303,7 +303,6 @@ resolve_root_layout() {
   elif [ -n "$VG_DETECTED" ]; then LAYOUT="lvm"
   else LAYOUT="standard"
   fi
-  : "$active_dev"
 }
 
 resolve_root_layout

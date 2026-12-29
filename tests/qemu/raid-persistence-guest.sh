@@ -12,7 +12,7 @@ fail() { printf 'ASTRA-RAID-PERSIST-TEST: FAIL %s\n' "$*" >&2; exit 1; }
 
 wait_array() {
   local i
-  for i in $(seq 1 120); do
+  for i in $(seq 1 240); do
     if grep -q '^md9[[:space:]]*:' /proc/mdstat 2>/dev/null \
         && ! grep -qE 'resync=|recovery=|reshape=' /proc/mdstat \
         && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]'; then

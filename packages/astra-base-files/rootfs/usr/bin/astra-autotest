@@ -126,6 +126,7 @@ case "$action" in
       --storage-layout luks-lvm --encryption-key-file "$keyfile" \
       --hostname astra-test --fullname "Astra Test" --username astra --password-file "$pwfile" || rc=$?
     rm -f "$pwfile" "$keyfile"
+    udevadm settle >/dev/null 2>&1 || true
     cleanup_ok=1
     detail=""
     if mountpoint -q /mnt/astra-install 2>/dev/null; then cleanup_ok=0; detail="$detail mount_present=1"; else detail="$detail mount_present=0"; fi
@@ -209,7 +210,7 @@ case "$action" in
     disk="${arg:-/dev/vda}"
     umask 077
     keyfile="$(mktemp /run/astra-damage-key.XXXXXX)"
-    printf '%s\n' "astra-test-luks-passphrase" > "$keyfile"
+    printf '%s' "astra-test-luks-passphrase" > "$keyfile"
     chmod 0600 "$keyfile"
     umask 022
     luks_part="$(lsblk -nrpo NAME,FSTYPE "$disk" 2>/dev/null | awk '$2 == "crypto_LUKS" { print $1; exit }')"
@@ -344,7 +345,7 @@ case "$action" in
     disk="${arg:-/dev/vda}"
     umask 077
     keyfile="$(mktemp /run/astra-boot-repair-key.XXXXXX)"
-    printf '%s\n' "astra-test-luks-passphrase" > "$keyfile"
+    printf '%s' "astra-test-luks-passphrase" > "$keyfile"
     chmod 0600 "$keyfile"
     umask 022
     rc=0
