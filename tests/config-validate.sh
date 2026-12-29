@@ -314,10 +314,12 @@ grep -q 'too-small-free' tests/qemu/install-failure.sh || err "installer failure
 grep -q 'install-failure.sh amd64 luks-lvm' .github/workflows/ci.yml || err "CI existing installer failure job does not pin luks-lvm"
 grep -qF 'layout=${layout} stage=${stage}' tests/qemu/install-failure.sh || err "installer failure test does not check layout-specific stage markers"
 grep -q 'config_corruption_recovered=1' tests/qemu/raid-persistence-guest.sh || err "RAID persistence test lacks config corruption recovery"
-grep -q 'ASTRA-RAID-PERSIST-TEST: REBUILD' tests/qemu/raid-persistence-guest.sh || err "RAID persistence test lacks member rebuild verification"
+grep -q 'REBUILD degraded=reported recovered=1' tests/qemu/raid-persistence-guest.sh || err "RAID persistence test lacks member rebuild verification"
 grep -q 'degraded_data=verified' tests/qemu/raid-persistence-guest.sh || err "RAID missing-member test does not verify degraded data"
 grep -q 'incomplete_members_rejected=1' tests/qemu/raid-persistence-guest.sh || err "RAID setup test lacks incomplete member-list guard"
 grep -q 'tui_wait_job_completed' tests/qemu/installed-login.py || err "TUI safety tests lack confirmed job completion verification"
+grep -q 'Create LVM' tests/qemu/installed-login.py || err "TUI safety tests lack LVM PV confirmation coverage"
+grep -q 'Deactivate LVM' tests/qemu/installed-login.py || err "TUI safety tests lack LVM deactivation confirmation coverage"
 grep -q 'failed' tests/qemu/installed-login.py || err "TUI storage tests lack failed-job display verification"
 
 # Docs that define done-ness.
