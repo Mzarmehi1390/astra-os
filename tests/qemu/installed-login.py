@@ -496,8 +496,8 @@ def run_tui_storage_tests(child):
     # Run the privileged read-only recovery diagnostic job from the UI and
     # wait for the completion modal and its report output.
     child.send("g")
-    child.expect("completed", timeout=max(step_timeout, 120))
-    child.expect("layout=standard", timeout=step_timeout)
+    child.expect("layout=standard", timeout=max(step_timeout, 120))
+    child.expect("completed", timeout=step_timeout)
     child.send("\r")
     child.expect("Select", timeout=step_timeout)
     child.send("q")
