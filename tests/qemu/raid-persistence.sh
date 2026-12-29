@@ -107,8 +107,13 @@ boot_phase() {
     QEMU+=(-nic "user,model=e1000")
   fi
   log "Booting installed Astra for RAID persistence phase '$phase' (second member attached=$with_second)"
+  if [ "$ARCH" = "arm64" ]; then
+    qemu_step_timeout="${STEP_TIMEOUT:-240}"
+  else
+    qemu_step_timeout="${STEP_TIMEOUT:-120}"
+  fi
   if ! env RAID_PERSIST_PHASE="$phase" LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
-    BOOT_TIMEOUT="${PERSIST_BOOT_TIMEOUT:-$DEFAULT_BOOT_TIMEOUT}" STEP_TIMEOUT="${STEP_TIMEOUT:-120}" \
+    BOOT_TIMEOUT="${PERSIST_BOOT_TIMEOUT:-$DEFAULT_BOOT_TIMEOUT}" STEP_TIMEOUT="$qemu_step_timeout" \
     python3 "$SCRIPT_DIR/installed-login.py" "$serial" -- "${QEMU[@]}"; then
     [ -f "$serial" ] && tail -n 220 "$serial" >&2
     die "RAID persistence phase '$phase' failed"

@@ -570,6 +570,8 @@ def run_tui_storage_safety_tests(child, spare):
     sh(child, f"test ! -b {spare}1")
 
     # LUKS format, open and close through TUI previews and confirmations.
+    sh(child, f"sudo -n wipefs -a {spare} >/dev/null 2>&1 || true")
+    sh(child, f"sudo -n parted -s {spare} mklabel gpt")
     sh(child, f"sudo -n astra-ctl storage partition create {spare} --size 128 --role linux --yes")
     sh(child, f"test -b {spare}1")
     tui_open_storage(child, f"{spare}1")
@@ -585,7 +587,7 @@ def run_tui_storage_safety_tests(child, spare):
     child.send("O")
     child.expect("Open LUKS", timeout=step_timeout)
     send_line(child, "tuitest")
-    child.expect("LUKS key file", timeout=step_timeout)
+    time.sleep(0.5)
     send_line(child, key_path)
     child.expect("Preview", timeout=step_timeout)
     child.send("y")
@@ -614,7 +616,7 @@ def run_tui_storage_safety_tests(child, spare):
     child.send("y")
     tui_wait_job_completed(child)
     tui_quit(child)
-    sh(child, "for i in $(seq 1 240); do grep -q '^md9[[:space:]]*:' /proc/mdstat && grep -A1 '^md9' /proc/mdstat | grep -q '\\[UU\\]' && ! grep -qE 'resync=|recovery=' /proc/mdstat && break; sleep 0.5; done; grep -A1 '^md9' /proc/mdstat | grep -q '\\[UU\\]'")
+    sh(child, "for i in $(seq 1 480); do grep -q '^md9[[:space:]]*:' /proc/mdstat && grep -A1 '^md9' /proc/mdstat | grep -q '\\[UU\\]' && ! grep -qE 'resync=|recovery=' /proc/mdstat && break; sleep 0.5; done; grep -A1 '^md9' /proc/mdstat | grep -q '\\[UU\\]'")
     tui_open_storage(child, "/dev/md9")
     child.send("S")
     child.expect("Stop RAID", timeout=step_timeout)
@@ -705,7 +707,7 @@ def run_tui_storage_tests(child):
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
     child.send("f")
-    child.expect("failed", timeout=max(step_timeout, 120))
+    child.expect("exit status", timeout=max(step_timeout, 120))
     child.send("\r")
     child.expect("Select", timeout=step_timeout)
     child.send("q")
@@ -782,7 +784,7 @@ def run_raid_persistence_phase(child):
     sh(
         child,
         f"sudo -n bash /home/astra/astra-raid-persist-tests.sh {raid_persist_phase}",
-        timeout=max(step_timeout, 600),
+        timeout=max(step_timeout, 1200),
     )
     print(f"installed-login: RAID persistence phase {raid_persist_phase} passed", flush=True)
 

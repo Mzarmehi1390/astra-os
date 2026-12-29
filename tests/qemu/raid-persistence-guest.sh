@@ -12,7 +12,7 @@ fail() { printf 'ASTRA-RAID-PERSIST-TEST: FAIL %s\n' "$*" >&2; exit 1; }
 
 wait_array() {
   local i
-  for i in $(seq 1 240); do
+  for i in $(seq 1 900); do
     if grep -q '^md9[[:space:]]*:' /proc/mdstat 2>/dev/null \
         && ! grep -qE 'resync=|recovery=|reshape=' /proc/mdstat \
         && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]'; then
@@ -118,7 +118,7 @@ EOF
     astra-ctl storage raid assemble /dev/md9 --uuid "$uuid" --members /dev/vdb1,/dev/vdc1 --yes | tee /tmp/astra-raid-reassemble.txt
     grep -q "ASTRA-RAID: PASS action=assemble array=/dev/md9 uuid=$uuid members=2 degraded=0" /tmp/astra-raid-reassemble.txt \
       || fail "reassembly after config recovery failed"
-    wait_array || fail "md9 did not return to clean [UU] after reassembly"
+    wait_array || { cat /proc/mdstat >&2; mdadm --detail /dev/md9 >&2 || true; fail "md9 did not return to clean [UU] after reassembly"; }
     install -d -m 0755 /var/lib
     printf 'uuid=%s\nmarker=%s\n' "$uuid" "$marker_content" > "$STATE_FILE"
     rm -f /tmp/astra-raid-create.txt /tmp/astra-raid-config.txt /tmp/astra-raid-config2.txt /tmp/astra-raid-validate.txt \

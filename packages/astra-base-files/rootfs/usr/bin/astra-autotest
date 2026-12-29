@@ -397,6 +397,11 @@ case "$action" in
     log1="/run/astra-boot-repair-stress-interrupt.log"
     log2="/run/astra-boot-repair-stress-first.log"
     log3="/run/astra-boot-repair-stress-repeat.log"
+    # Ensure the target VG is not pre-activated by live udev so the
+    # interrupted cleanup check proves boot-repair deactivates what it activated.
+    if vgs --config 'devices { use_devicesfile = 0 }' --noheadings -o vg_name 2>/dev/null | grep -qw astra; then
+      vgchange --config 'devices { use_devicesfile = 0 }' -an astra >/dev/null 2>&1 || true
+    fi
     interrupted=0
     /usr/bin/astra-boot-repair --disk "$disk" --yes >"$log1" 2>&1 &
     rpid=$!
@@ -440,6 +445,7 @@ case "$action" in
       echo "ASTRA-BOOT-REPAIR-STRESS-TEST: PASS interrupted=1 cleanup=clean repeated=1 backup=yes"
     else
       echo "ASTRA-BOOT-REPAIR-STRESS-TEST: FAIL interrupted=$interrupted cleanup_ok=$cleanup_ok$cleanup_detail rc2=$rc2 rc3=$rc3 backup_ok=$backup_ok"
+      tail -n 60 "$log1" 2>/dev/null || true
     fi
     poweroff_now
     ;;
