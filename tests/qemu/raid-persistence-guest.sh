@@ -15,8 +15,15 @@ wait_array() {
   for i in $(seq 1 900); do
     if grep -q '^md9[[:space:]]*:' /proc/mdstat 2>/dev/null \
         && ! grep -qE 'resync=|recovery=|reshape=' /proc/mdstat \
-        && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]'; then
-      return 0
+        && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]' \
+        && mdadm --detail /dev/md9 2>/dev/null | grep -qE '^[[:space:]]*State[[:space:]]*:[[:space:]]*clean[[:space:]]*$'; then
+      sleep 0.5
+      if grep -q '^md9[[:space:]]*:' /proc/mdstat 2>/dev/null \
+          && ! grep -qE 'resync=|recovery=|reshape=' /proc/mdstat \
+          && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]' \
+          && mdadm --detail /dev/md9 2>/dev/null | grep -qE '^[[:space:]]*State[[:space:]]*:[[:space:]]*clean[[:space:]]*$'; then
+        return 0
+      fi
     fi
     sleep 0.5
   done
@@ -156,7 +163,8 @@ EOF
         if grep -qE 'recovery =|resync =' /proc/mdstat; then saw_progress=1; fi
         if grep -q '^md9[[:space:]]*:' /proc/mdstat \
             && ! grep -qE 'resync=|recovery=|reshape=' /proc/mdstat \
-            && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]'; then
+            && grep -A1 '^md9[[:space:]]*:' /proc/mdstat | grep -q '\[UU\]' \
+            && mdadm --detail /dev/md9 2>/dev/null | grep -qE '^[[:space:]]*State[[:space:]]*:[[:space:]]*clean[[:space:]]*$'; then
           clean=1
           break
         fi

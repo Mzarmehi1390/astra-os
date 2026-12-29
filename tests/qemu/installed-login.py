@@ -640,6 +640,9 @@ def run_tui_storage_safety_tests(child, spare):
     sh(child, "! grep -q '^md9[[:space:]]*:' /proc/mdstat")
 
     # LVM PV creation and LV deactivation confirmations on the disposable disk.
+    # Stop any md device udev may have re-created for stale member signatures.
+    sh(child, "if [ -b /dev/md127 ]; then sudo -n mdadm --stop /dev/md127 >/dev/null 2>&1 || true; fi")
+    sh(child, f"sudo -n wipefs -a {spare}1 >/dev/null 2>&1 || true; sudo -n wipefs -a {spare}2 >/dev/null 2>&1 || true")
     sh(child, f"sudo -n wipefs -a {spare} >/dev/null 2>&1 || true")
     sh(child, f"sudo -n parted -s {spare} mklabel gpt")
     sh(child, f"sudo -n astra-ctl storage partition create {spare} --size 256 --role linux --yes")
