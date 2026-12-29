@@ -492,7 +492,7 @@ def tui_wait_idle(child, quiet=0.3):
 def tui_move_down(child, count):
     for _ in range(count):
         child.send("\x1b[B")
-        tui_wait_idle(child, 0.3)
+        time.sleep(0.5)
 
 
 def tui_open_storage(child, path):
@@ -501,7 +501,7 @@ def tui_open_storage(child, path):
     child.expect("CONTROL", timeout=step_timeout)
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
-    tui_wait_idle(child, 0.2)
+    time.sleep(0.3)
     tui_move_down(child, row)
 
 
@@ -690,7 +690,7 @@ def run_tui_storage_tests(child):
     child.expect("CONTROL", timeout=step_timeout)
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
-    tui_wait_idle(child, 0.2)
+    time.sleep(0.3)
     tui_move_down(child, disk_row)
     # Open the interactive partition-create prompt on /dev/vda, verify invalid
     # input is rejected without running a command, then cancel with Esc.
