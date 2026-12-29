@@ -320,7 +320,7 @@ grep -q 'incomplete_members_rejected=1' tests/qemu/raid-persistence-guest.sh || 
 grep -q 'tui_wait_job_completed' tests/qemu/installed-login.py || err "TUI safety tests lack confirmed job completion verification"
 grep -q 'Create LVM' tests/qemu/installed-login.py || err "TUI safety tests lack LVM PV confirmation coverage"
 grep -q 'Deactivate LVM' tests/qemu/installed-login.py || err "TUI safety tests lack LVM deactivation confirmation coverage"
-grep -q 'failed' tests/qemu/installed-login.py || err "TUI storage tests lack failed-job display verification"
+grep -q 'exit status' tests/qemu/installed-login.py || err "TUI storage tests lack failed-job display verification"
 
 # Docs that define done-ness.
 for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/HARDWARE-TESTING.md docs/SECURE-BOOT.md docs/RELEASING.md; do
