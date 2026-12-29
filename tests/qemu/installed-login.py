@@ -652,7 +652,7 @@ def run_tui_storage_safety_tests(child, spare):
     child.send("y")
     tui_wait_job_completed(child)
     tui_quit(child)
-    sh(child, f"test \"$(blkid -p -s TYPE -o value {spare}1)\" = LVM2_member")
+    sh(child, f"test \"$(lsblk -dn -o FSTYPE {spare}1)\" = LVM2_member")
     sh(child, f"sudo -n astra-ctl storage lvm create-vg tuitestvg {spare}1 --yes")
     sh(child, "sudo -n astra-ctl storage lvm create-lv tuitestvg --name data --size 64 --yes")
     sh(child, "test -b /dev/mapper/tuitestvg-data")
