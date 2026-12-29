@@ -11,6 +11,7 @@ Usage: installed-login.py <transcript-file> -- <qemu command...>
 """
 import base64
 import os
+import re
 import sys
 import time
 
@@ -479,45 +480,48 @@ def guest_disk_row_index(child, path="/dev/vda"):
     return row
 
 
-def tui_drain_output(child, quiet=0.15, max_wait=0.0):
+def guest_storage_names(child):
+    send_line(
+        child,
+        "names=$(lsblk -b -P -o NAME | sed -n 's/^NAME=\"\\(.*\\)\"$/\\1/p' | tr '\\n' ','); "
+        "printf 'ASTRA-%s=%s\\n' NAMES \"$names\"; echo ASTRA-RC=$?",
+    )
+    child.expect(r"ASTRA-NAMES=([^\r\n]*)", timeout=step_timeout)
+    names = [n for n in child.match.group(1).split(",") if n]
+    child.expect(r"ASTRA-RC=0", timeout=step_timeout)
+    expect_prompt(child, timeout=step_timeout)
+    return names
+
+
+def tui_drain_output(child, quiet=0.1):
     """Read and discard TUI redraw output so the pty never blocks the UI."""
-    deadline = time.time() + max_wait
-    got = False
     while True:
-        wait = quiet
-        if not got and max_wait > 0.0:
-            remaining = deadline - time.time()
-            if remaining <= 0.0:
-                break
-            wait = min(quiet, remaining)
         try:
-            data = child.read_nonblocking(65536, timeout=wait)
+            data = child.read_nonblocking(65536, timeout=quiet)
         except (pexpect.TIMEOUT, pexpect.EOF):
-            if got:
-                break
-            if max_wait <= 0.0 or time.time() >= deadline:
-                break
-            continue
+            return
         if not data:
-            break
-        got = True
+            return
 
 
-def tui_move_down(child, count):
-    for _ in range(count):
-        tui_drain_output(child, 0.1)
+def tui_move_down_to(child, row, names):
+    for idx in range(1, row + 1):
+        if idx >= len(names):
+            fail(f"TUI storage row {row} exceeds lsblk row count {len(names)}")
         child.send("\x1b[B")
-        tui_drain_output(child, 0.15, max_wait=5.0)
+        child.expect(re.escape("› " + names[idx]) + r"(?=\s)", timeout=max(step_timeout, 30))
+        tui_drain_output(child, 0.1)
 
 
 def tui_open_storage(child, path):
     row = guest_disk_row_index(child, path)
+    names = guest_storage_names(child)
     send_line(child, "sudo -n astra-tui")
     child.expect("CONTROL", timeout=step_timeout)
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
-    tui_drain_output(child, 0.15)
-    tui_move_down(child, row)
+    tui_drain_output(child, 0.1)
+    tui_move_down_to(child, row, names)
 
 
 def tui_quit(child):
@@ -701,12 +705,13 @@ def run_tui_storage_tests(child):
     cache_sudo(child)
     sh(child, "lsblk -nrpo NAME /dev/vda | wc -l > /tmp/astra-part-before")
     disk_row = guest_disk_row_index(child, "/dev/vda")
+    names = guest_storage_names(child)
     send_line(child, "sudo -n astra-tui")
     child.expect("CONTROL", timeout=step_timeout)
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
-    tui_drain_output(child, 0.15)
-    tui_move_down(child, disk_row)
+    tui_drain_output(child, 0.1)
+    tui_move_down_to(child, disk_row, names)
     # Open the interactive partition-create prompt on /dev/vda, verify invalid
     # input is rejected without running a command, then cancel with Esc.
     child.send("p")
