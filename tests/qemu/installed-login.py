@@ -473,7 +473,7 @@ def guest_disk_row_index(child, path="/dev/vda"):
         child,
         f"lsblk -b -P -o PATH | awk -F'\"' -v p={path} '$2 == p {{ print \"ASTRA-ROW-OUT=\" NR - 1; found = 1; exit }}'; echo ASTRA-RC=$?",
     )
-    child.expect(r"ASTRA-ROW-OUT=(\d+)", timeout=step_timeout)
+    child.expect(r"ASTRA-ROW-OUT=(\d+)[\r\n]", timeout=step_timeout)
     row = int(child.match.group(1))
     child.expect(r"ASTRA-RC=0", timeout=step_timeout)
     expect_prompt(child, timeout=step_timeout)
@@ -486,7 +486,8 @@ def guest_storage_names(child):
         "names=$(lsblk -b -P -o NAME | sed -n 's/^NAME=\"\\(.*\\)\"$/\\1/p' | tr '\\n' ','); "
         "printf 'ASTRA-%s=%s\\n' NAMES \"$names\"; echo ASTRA-RC=$?",
     )
-    child.expect(r"ASTRA-NAMES=([^\r\n]*)", timeout=step_timeout)
+    # Require the line break so a chunked serial line is never parsed partially.
+    child.expect(r"ASTRA-NAMES=([^\r\n]*)[\r\n]", timeout=step_timeout)
     names = [n for n in child.match.group(1).split(",") if n]
     child.expect(r"ASTRA-RC=0", timeout=step_timeout)
     expect_prompt(child, timeout=step_timeout)
@@ -969,7 +970,7 @@ def main():
             unlock_attempts = 0
             while True:
                 child.expect(
-                    [r"[Pp]lease unlock disk [^:]+:", r"[Pp]lease enter passphrase[^:]*:", r"[Ee]nter passphrase for [^:]+:", rf"{hostname} login:"],
+                    [r"[Pp]lease unlock disk [^:]+:", r"[Pp]lease enter passphrase[^:]*:", r"[Ee]nter passphrase for [^:]+:", r"[A-Za-z0-9][A-Za-z0-9._-]* login: "],
                     timeout=boot_timeout,
                 )
                 if "login:" in child.match.group(0):
