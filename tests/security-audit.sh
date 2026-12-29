@@ -233,6 +233,40 @@ fi
 grep -q 'ss -lntup' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "hwinfo does not report listening sockets"
 grep -q 'listening_tcp_count' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "hwinfo machine output lacks listening socket count"
 
+# Cycle 8: boot repair, RAID boot assembly, installer failure cleanup and TUI
+# storage workflows keep secrets out of argv/state and avoid unsafe automation.
+grep -q 'writable by group/other' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not validate key-file permissions"
+grep -qF '%s UUID=%s none luks,initramfs' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair crypttab repair is not keyless"
+grep -q 'not starting degraded' packages/astra-base-files/rootfs/usr/lib/astra/raid-boot-assemble.sh || err "RAID boot assembler may start degraded arrays automatically"
+if grep -qE 'mdadm[[:space:]]+--assemble[^#]*(--force|--run)' packages/astra-base-files/rootfs/usr/lib/astra/raid-boot-assemble.sh; then
+  err "RAID boot assembler forces or runs incomplete arrays"
+else
+  ok "RAID boot assembler only assembles fully visible configured arrays"
+fi
+if grep -qE 'cryptsetup|key-file|passphrase' packages/astra-base-files/rootfs/usr/lib/astra/raid-boot-assemble.sh; then
+  err "RAID boot assembler unexpectedly handles encrypted volumes"
+else
+  ok "RAID boot assembler handles no secret material"
+fi
+grep -q 'ASTRA-INSTALLER: CLEANUP mounts=' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer cleanup state is not reported"
+grep -q 'temp_key=absent' tests/qemu/install-failure.sh || err "installer failure test does not require temporary key cleanup"
+grep -q 'safe_key_file_path' astra-tui/src/app.rs || err "TUI storage key-file path validation missing"
+grep -q -- '--key-file' astra-tui/src/app.rs || err "TUI LUKS operations do not pass key-file paths"
+if grep -qE 'StorageLuks[A-Za-z]*[^#]*pass(phrase|word)|key_content' astra-tui/src/app.rs; then
+  err "TUI LUKS workflow may hold passphrase contents in UI state"
+else
+  ok "TUI LUKS workflows pass key-file paths only, with no passphrase in UI state"
+fi
+if grep -qE -- '--passphrase|luks-passphrase.*argv' packages/astra-installer/rootfs/usr/bin/astra-installer packages/astra-base-files/rootfs/usr/bin/astra-boot-repair; then
+  err "LUKS passphrase may be passed in installer/boot-repair argv"
+else
+  ok "cycle 8 boot repair and installer pass LUKS key material only via key files"
+fi
+grep -q 'ASTRA-RAID-CONFIG: PASS action=validate' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "RAID config validation missing"
+grep -q 'not an Astra OS root partition' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair root validation missing"
+grep -q 'confirmation required for persistent boot repairs' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks explicit confirmation for persistent changes"
+ok "Cycle 8 boot repair, RAID boot assembly, installer cleanup and TUI storage secret handling verified"
+
 if [ "$fail" -eq 0 ]; then
   echo "security-audit: PASS"
 else

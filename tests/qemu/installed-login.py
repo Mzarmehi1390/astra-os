@@ -29,6 +29,7 @@ expect_secure_boot = os.environ.get("EXPECT_SECURE_BOOT") == "1"
 boot_check_only = os.environ.get("BOOT_CHECK_ONLY") == "1"
 kernel_reinstall = os.environ.get("KERNEL_REINSTALL") == "1"
 storage_only = os.environ.get("STORAGE_ONLY") == "1"
+raid_persist_phase = os.environ.get("RAID_PERSIST_PHASE", "")
 lvm_tests = os.environ.get("LVM_TESTS") == "1"
 grub_recovery_setup = os.environ.get("GRUB_RECOVERY_SETUP") == "1"
 grub_recovery_verify = os.environ.get("GRUB_RECOVERY_VERIFY") == "1"
@@ -460,6 +461,36 @@ def run_interactive_firstboot(child):
     print("installed-login: interactive first-boot wizard validation, configuration and completion passed", flush=True)
 
 
+def run_tui_storage_tests(child):
+    cache_sudo(child)
+    sh(child, "lsblk -nrpo NAME /dev/vda | wc -l > /tmp/astra-part-before")
+    send_line(child, "sudo -n astra-tui")
+    child.expect("CONTROL", timeout=step_timeout)
+    child.send("6")
+    child.expect("Block devices", timeout=step_timeout)
+    # Open the interactive partition-create prompt, verify invalid input is
+    # rejected without running a command, then cancel with Esc.
+    child.send("p")
+    child.expect("Create partition", timeout=step_timeout)
+    send_line(child, "bad")
+    child.expect("SIZE_MIB", timeout=step_timeout)
+    child.send("\x1b")
+    child.expect("Block devices", timeout=step_timeout)
+    # Run the privileged read-only recovery diagnostic job from the UI and
+    # wait for streamed output plus the completion modal.
+    child.send("g")
+    child.expect("ASTRA-RECOVERY: PASS", timeout=max(step_timeout, 120))
+    child.expect("Enter / Esc Close", timeout=step_timeout)
+    child.send("\r")
+    child.expect("Block devices", timeout=step_timeout)
+    child.send("q")
+    expect_prompt(child, timeout=step_timeout)
+    sh(child, "lsblk -nrpo NAME /dev/vda | wc -l > /tmp/astra-part-after")
+    sh(child, "cmp -s /tmp/astra-part-before /tmp/astra-part-after")
+    sh(child, "rm -f /tmp/astra-part-before /tmp/astra-part-after")
+    print("installed-login: TUI interactive storage input validation, streaming job and recovery workflow passed", flush=True)
+
+
 def run_tui_terminal_tests(child):
     send_line(child, "astra-tui")
     child.expect("CONTROL", timeout=step_timeout)
@@ -514,6 +545,20 @@ def run_tui_terminal_tests(child):
         "installed-login: TUI embedded PTY terminal, resize, F10 cleanup, Bash hand-off and job control passed",
         flush=True,
     )
+
+
+def run_raid_persistence_phase(child):
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "raid-persistence-guest.sh")
+    with open(script_path, "r", encoding="utf-8") as script_file:
+        script_content = script_file.read()
+    write_remote_file(child, "/home/astra/astra-raid-persist-tests.sh", script_content)
+    sh(child, "chmod 0755 /home/astra/astra-raid-persist-tests.sh")
+    sh(
+        child,
+        f"sudo -n bash /home/astra/astra-raid-persist-tests.sh {raid_persist_phase}",
+        timeout=max(step_timeout, 600),
+    )
+    print(f"installed-login: RAID persistence phase {raid_persist_phase} passed", flush=True)
 
 
 def run_storage_tests(child):
@@ -679,6 +724,10 @@ def main():
             cache_sudo(child)
 
             if encrypted_root_checks:
+                if expect_secure_boot:
+                    check_secure_boot(child)
+                    sh(child, "sudo -n sh -c 'test -s /boot/efi/EFI/astra/shimx64.efi || test -s /boot/efi/EFI/astra/shimaa64.efi'")
+                    print("installed-login: encrypted root signed Secure Boot chain present under Secure Boot enforcement", flush=True)
                 run_encrypted_root_checks(child)
                 send_line(child, "sudo -n poweroff")
                 try:
@@ -687,6 +736,17 @@ def main():
                     child.close(force=True)
                     fail("guest did not power off after encrypted-root checks")
                 print("installed-login: encrypted-root-only PASS", flush=True)
+                return
+
+            if raid_persist_phase:
+                run_raid_persistence_phase(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("guest did not power off after RAID persistence phase")
+                print(f"installed-login: RAID persistence phase {raid_persist_phase} complete", flush=True)
                 return
 
             if expect_secure_boot:
@@ -850,6 +910,7 @@ def main():
                 fail(f"installed benchmark boot_time_ms is not positive: {boot_ms}")
             expect_prompt(child, timeout=step_timeout)
 
+            run_tui_storage_tests(child)
             run_tui_terminal_tests(child)
 
             if kernel_reinstall:

@@ -26,3 +26,4 @@ disable xfs_scrub_all.timer
 disable system-xfs_scrub.slice
 enable astra-loopback.service
 enable astra-autotest.service
+enable astra-raid-assemble.service

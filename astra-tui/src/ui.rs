@@ -1098,7 +1098,7 @@ fn footer_hints(app: &App) -> String {
                 "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · v Status · p Processes · r Refresh · F1 Help · q Quit".to_string()
             }
         }
-        Module::Storage => "↑↓ Select · m Mount · u Unmount · F Check · R Repair · w Swap · e Toggle swap · l LVM · k LUKS · a RAID · g Recovery · s Health · f fstab · v Details · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Storage => "↑↓ Select · m Mount · u Unmount · F Check · R Repair · v Details · p New part · z Resize · x Del part · P LVM PV · V LVM off · O/K/C LUKS · N/S/M RAID · l/k/a Status · g Recovery · s Health · f fstab · w Swap · e Toggle swap · r Refresh · F1 Help · q Quit".to_string(),
         Module::Settings => {
             if app.settings_view == SettingsView::Users {
                 "↑↓ Select · n New · p Password · g Add group · R Remove group · l Lock · u Unlock · G New group · X Del group · x Delete · v Details · Esc Back".to_string()
@@ -1326,6 +1326,11 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from("             w swap status · e enable/disable selected swap device (confirm)"));
     lines.push(Line::from("             s storage health (devices/swap/LVM/LUKS/RAID/fstab) · f fstab check"));
     lines.push(Line::from("             l LVM status · k LUKS status · a RAID diagnostics · g recovery guidance"));
+    lines.push(Line::from("             p create partition · z resize · x delete (preview + confirm)"));
+    lines.push(Line::from("             P create LVM PV · V deactivate VG/LV (preview + confirm)"));
+    lines.push(Line::from("             O open LUKS (key-file path) · C close mapping · K format LUKS2"));
+    lines.push(Line::from("             N create RAID array · S stop array · M RAID array/member detail"));
+    lines.push(Line::from("             Key files: only the path is passed to astra-ctl; contents are never shown"));
     lines.push(Line::from(" Settings    Enter edit · h host · t zone · n NTP · k keymap · l locale"));
     lines.push(Line::from("             u users: n new · p password · g add group · R remove group"));
     lines.push(Line::from("             l lock · u unlock · G new group · X delete group · x delete · v info"));
@@ -1333,8 +1338,9 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from(" Shell       Enter opens embedded PTY Bash; F10 closes; exit returns"));
     lines.push(Line::from("             h hands the real console to a full-screen Bash shell"));
     section("Safety", &mut lines);
-    lines.push(Line::from(" Destructive actions ask y/n first. Passwords go to chpasswd via stdin;"));
-    lines.push(Line::from(" Wi-Fi passwords go to nmcli --ask via stdin, not argv/logs."));
+    lines.push(Line::from(" Destructive actions ask y/n first and show the exact astra-ctl command."));
+    lines.push(Line::from(" Passwords go to chpasswd via stdin; Wi-Fi passwords via nmcli --ask."));
+    lines.push(Line::from(" LUKS operations take a key-file path only; TUI never reads key contents."));
     lines.push(Line::from(" Jobs stream real command output; press Enter on the result to refresh."));
     lines.push(Line::from(" Every control runs a real tool: apt-get, dpkg, systemctl, nmcli, kill,"));
     lines.push(Line::from(" mount/umount, astra-ctl storage/user/network, journalctl, fstrim,"));

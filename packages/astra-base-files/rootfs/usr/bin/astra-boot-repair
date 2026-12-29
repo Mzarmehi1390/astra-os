@@ -1,24 +1,36 @@
 #!/bin/bash
-# astra-boot-repair — repair Astra OS GRUB configuration and bootloaders from
-# a live Astra OS medium using the installed system's own tools.
+# astra-boot-repair — repair Astra OS boot configuration for standard, separate
+# /boot, LVM, LUKS and LUKS+LVM installed layouts from a live Astra OS medium.
 #
 # Usage:
-#   astra-boot-repair --disk /dev/vda       (whole target disk, auto-detect root)
-#   astra-boot-repair --root /dev/vda2      (explicit Astra root partition)
+#   astra-boot-repair --disk /dev/vda [--key-file FILE] --yes
+#   astra-boot-repair --root /dev/vda2 [--key-file FILE] --yes
+#   astra-boot-repair --help
 #
-# It mounts the installed root partition and (for UEFI) the ESP referenced by
-# the installed fstab, binds virtual filesystems and runs grub-install /
-# update-grub inside the target. Existing Microsoft EFI files and an existing
-# fallback loader are preserved; signed Debian shim+GRUB are restored when the
-# target has the signed packages.
+# Only devices belonging to the selected target disk are activated or opened.
+# Unknown/cross-disk volume groups, incomplete volume groups, unknown ESPs and
+# unrelated operating systems are never modified. Persistent changes require
+# explicit confirmation (interactive prompt or --yes).
 set -euo pipefail
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 MNT="${ASTRA_BOOT_REPAIR_MNT:-/mnt/astra-boot-repair}"
 DISK=""
 ROOT_PART=""
+ROOT_FS_DEV=""
+ROOT_UUID=""
+BOOT_PART=""
+BOOT_UUID=""
 ESP_PART=""
-LOOP=""
+LUKS_PART=""
+LUKS_MAPPING="cryptroot"
+LUKS_UUID=""
+VG_DETECTED=""
+ACTIVATED_VG=""
+OPENED_LUKS=0
+KEY_FILE=""
+YES=0
+LAYOUT="standard"
 UEFI=0
 SIGNED=0
 SIGNED_SHIM=""
@@ -26,7 +38,11 @@ SIGNED_GRUB=""
 SIGNED_SHIM_SRC=""
 SIGNED_GRUB_SRC=""
 EFI_FALLBACK=""
+GRUB_FS_UUID=""
+GRUB_PREFIX="/boot/grub"
+LUKS_CFG_NEEDS_REPAIR=0
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo unknown)"
+STORAGE_LVM_CONFIG='devices { use_devicesfile = 0 }'
 
 log() { printf '%s\n' "$*"; }
 die() { printf 'astra-boot-repair: ERROR: %s\n' "$*" >&2; exit 1; }
@@ -36,7 +52,16 @@ cleanup() {
   trap - ERR
   if mountpoint -q "$MNT" 2>/dev/null; then
     sync
-    umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R -l "$MNT" 2>/dev/null || true; }
+    umount -R "$MNT" 2>/dev/null || { sleep 1; umount -R "$MNT" 2>/dev/null || true; }
+    if mountpoint -q "$MNT" 2>/dev/null; then
+      umount -R -l "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
+    fi
+  fi
+  if [ -n "$ACTIVATED_VG" ]; then
+    vgchange --config "$STORAGE_LVM_CONFIG" -an "$ACTIVATED_VG" >/dev/null 2>&1 || true
+  fi
+  if [ "$OPENED_LUKS" -eq 1 ]; then
+    cryptsetup close "$LUKS_MAPPING" >/dev/null 2>&1 || true
   fi
   rmdir "$MNT" 2>/dev/null || true
 }
@@ -47,12 +72,18 @@ usage() {
 astra-boot-repair — repair Astra OS GRUB boot configuration and bootloader
 
 Usage:
-  astra-boot-repair --disk DEVICE   Target disk containing an Astra OS install
-  astra-boot-repair --root PART     Explicit Astra OS root partition
+  astra-boot-repair --disk DEVICE [--key-file FILE] [--yes]
+  astra-boot-repair --root PARTITION [--key-file FILE] [--yes]
   astra-boot-repair --help
 
+Supports standard ext4 roots, LVM roots, LUKS roots, LUKS with LVM, separate
+/boot and separate EFI System Partition. LVM/LUKS layouts must belong to the
+selected target disk, and a locked LUKS root needs --key-file FILE (or an
+interactive passphrase prompt). --yes confirms the persistent boot repairs
+required in non-interactive use.
+
 Must be run as root from an Astra OS live session or another rescue system
-that has grub-install, update-grub, blkid, lsblk and mount.
+that has grub-install, update-grub, cryptsetup, lvm2, blkid, lsblk and mount.
 EOF
 }
 
@@ -60,18 +91,30 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --disk) DISK="${2:?--disk requires a device}"; shift ;;
     --root) ROOT_PART="${2:?--root requires a partition}"; shift ;;
+    --key-file) KEY_FILE="${2:?--key-file requires a file path}"; shift ;;
+    --yes|-y) YES=1 ;;
     --help|-h) usage; exit 0 ;;
     *) die "unknown argument '$1' (see --help)" ;;
   esac
   shift
 done
 [ "$(id -u)" -eq 0 ] || die "must run as root"
+[ -n "$ROOT_PART" ] || [ -n "$DISK" ] || { usage >&2; exit 2; }
+
+if [ -n "$KEY_FILE" ]; then
+  [ -f "$KEY_FILE" ] && [ -r "$KEY_FILE" ] && [ -s "$KEY_FILE" ] || die "key file is missing, unreadable or empty: $KEY_FILE"
+  key_mode="$(stat -c '%a' "$KEY_FILE" 2>/dev/null || true)"
+  if [ -n "$key_mode" ] && [[ "$key_mode" =~ ^[0-7]{3,4}$ ]] && (( (8#$key_mode & 8#022) != 0 )); then
+    die "key file $KEY_FILE is writable by group/other (mode $key_mode; chmod 600 $KEY_FILE)"
+  fi
+fi
+
+blkid_type() { blkid -p -s TYPE -o value "$1" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true; }
 
 is_astra_root() {
-  local part="$1" tmp
-  tmp="$(mktemp -d)"
-  if mount -o ro "$part" "$tmp" 2>/dev/null; then
-    local ok=1
+  local dev="$1" tmp ok=1
+  tmp="$(mktemp -d)" || return 1
+  if mount -o ro "$dev" "$tmp" 2>/dev/null; then
     grep -q '^ID=astra$' "$tmp/etc/os-release" 2>/dev/null || ok=0
     [ -d "$tmp/usr/bin" ] || ok=0
     umount "$tmp" 2>/dev/null || true
@@ -83,55 +126,228 @@ is_astra_root() {
   fi
 }
 
-if [ -z "$ROOT_PART" ] && [ -z "$DISK" ]; then
-  usage >&2
-  exit 2
-fi
-if [ -n "$ROOT_PART" ]; then
-  [ -b "$ROOT_PART" ] || die "root partition does not exist: $ROOT_PART"
-  [ "$(lsblk -dn -o TYPE "$ROOT_PART" 2>/dev/null | tr -d '[:space:]')" = "part" ] \
-    || die "$ROOT_PART is not a partition; refusing to treat it as an Astra root partition"
-  DISK="/dev/$(lsblk -no PKNAME "$ROOT_PART" 2>/dev/null | head -n 1)"
-  [ -b "$DISK" ] || die "cannot determine parent disk for $ROOT_PART"
-  is_astra_root "$ROOT_PART" || die "$ROOT_PART is not an Astra OS root partition (ID=astra and /usr/bin missing)"
-else
-  [ -b "$DISK" ] || die "target disk does not exist: $DISK"
-  [ "$(lsblk -dn -o TYPE "$DISK" 2>/dev/null | tr -d '[:space:]')" = "disk" ] || die "not a whole disk: $DISK"
-  for p in $(lsblk -nrpo NAME "$DISK" | tail -n +2); do
-    [ -b "$p" ] || continue
-    if is_astra_root "$p"; then ROOT_PART="$p"; break; fi
+disk_for_device() {
+  local dev="$1" parent=""
+  parent="$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+  if [ -n "$parent" ] && [ -b "/dev/$parent" ]; then
+    printf '/dev/%s\n' "$parent"
+    return 0
+  fi
+  lsblk -s -nrpo NAME,TYPE "$dev" 2>/dev/null | awk '$2 == "disk" { print $1; exit }'
+}
+
+device_backed_by_disk() {
+  local dev="$1" disk="$2" chain
+  [ -b "$dev" ] && [ -b "$disk" ] || return 1
+  chain="$(lsblk -s -nrpo NAME "$dev" 2>/dev/null || true)"
+  printf '%s\n' "$chain" | grep -qxF -- "$disk" && return 0
+  printf '%s\n' "$chain" | grep -qxF -- "$(readlink -f -- "$disk" 2>/dev/null || printf '%s' "$disk")" && return 0
+  return 1
+}
+
+wait_block() {
+  local dev="$1" i
+  for i in $(seq 1 60); do
+    [ -b "$dev" ] && return 0
+    command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+    sleep 0.25
   done
-  [ -n "$ROOT_PART" ] || die "no Astra OS root partition found on $DISK"
-fi
+  [ -b "$dev" ]
+}
 
-install -d -m 0755 "$MNT"
-mount "$ROOT_PART" "$MNT" || die "cannot mount $ROOT_PART"
-ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
-[ -n "$ROOT_UUID" ] || die "cannot read UUID of $ROOT_PART"
-log "==> Repairing Astra OS on $ROOT_PART (disk $DISK, root UUID $ROOT_UUID)"
+open_luks_container() {
+  local part="$1" active_dev=""
+  LUKS_PART="$part"
+  LUKS_UUID="$(cryptsetup luksUUID "$part" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  [ -n "$LUKS_UUID" ] || die "cannot read LUKS UUID of $part"
+  if cryptsetup status "$LUKS_MAPPING" >/dev/null 2>&1; then
+    active_dev="$(cryptsetup status "$LUKS_MAPPING" 2>/dev/null | awk '$1 == "device:" { print $2; exit }')"
+    [ -n "$active_dev" ] || active_dev=""
+    if [ -n "$active_dev" ] && [ "$(readlink -f -- "$active_dev" 2>/dev/null || printf '%s' "$active_dev")" = "$(readlink -f -- "$part" 2>/dev/null || printf '%s' "$part")" ]; then
+      log "==> Using already-active LUKS mapping /dev/mapper/$LUKS_MAPPING"
+      wait_block "/dev/mapper/$LUKS_MAPPING" || die "active LUKS mapping /dev/mapper/$LUKS_MAPPING is missing"
+      return 0
+    fi
+    die "mapping $LUKS_MAPPING is already active for another device (${active_dev:-unknown}); refusing to reuse it"
+  fi
+  if [ -n "$KEY_FILE" ]; then
+    log "==> Unlocking LUKS container $part as $LUKS_MAPPING (key file)"
+    cryptsetup open --type luks --key-file "$KEY_FILE" "$part" "$LUKS_MAPPING" || die "cannot unlock LUKS container $part (wrong key or damaged header)"
+  elif [ -t 0 ]; then
+    log "==> LUKS container $part is locked; enter the passphrase for mapping $LUKS_MAPPING"
+    cryptsetup open --type luks "$part" "$LUKS_MAPPING" || die "cannot unlock LUKS container $part"
+  else
+    die "LUKS container $part is locked; provide --key-file FILE (or run interactively)"
+  fi
+  OPENED_LUKS=1
+  wait_block "/dev/mapper/$LUKS_MAPPING" || die "LUKS mapping /dev/mapper/$LUKS_MAPPING did not appear"
+}
 
-# Locate the ESP from the installed fstab, or fall back to the GPT ESP type on
-# the target disk only. Never touch an ESP that belongs to a different disk.
-fstab_has_esp=0
-if [ -f "$MNT/etc/fstab" ]; then
-  esp_spec="$(awk '$2 == "/boot/efi" { print $1; exit }' "$MNT/etc/fstab" 2>/dev/null || true)"
-  if [ -n "$esp_spec" ]; then
-    fstab_has_esp=1
-    case "$esp_spec" in
-      UUID=*)
-        ESP_PART="$(blkid -U "${esp_spec#UUID=}" 2>/dev/null | head -n 1 || true)"
+activate_vg_for_pv() {
+  local pvdev="$1" vg pv missing lv i candidate active_state=0
+  vg="$(pvs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_name "$pvdev" 2>/dev/null | tr -d '[:space:]' || true)"
+  [ -n "$vg" ] && [ "$vg" != "[unknown]" ] || die "no usable LVM volume group found for $pvdev"
+  missing="$(vgs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_missing_pv_count "$vg" 2>/dev/null | tr -d '[:space:]' || true)"
+  case "$missing" in ''|0) ;; *) die "volume group $vg has missing physical volumes (missing_pv=${missing:-unknown}); refusing to activate an incomplete VG" ;; esac
+  while IFS= read -r pv; do
+    [ -n "$pv" ] || continue
+    device_backed_by_disk "$pv" "$DISK" || die "volume group $vg includes physical volume $pv outside target disk $DISK; refusing cross-disk boot repair"
+  done < <(pvs --config "$STORAGE_LVM_CONFIG" --noheadings -o pv_name,vg_name 2>/dev/null | awk -v g="$vg" '$2 == g { print $1 }')
+  VG_DETECTED="$vg"
+  if lvs --config "$STORAGE_LVM_CONFIG" --noheadings -o lv_attr,vg_name 2>/dev/null | awk -v g="$vg" '$2 == g && substr($1,5,1) == "a" { found = 1 } END { exit !found }'; then
+    active_state=1
+  fi
+  if [ "$active_state" -eq 1 ]; then
+    log "==> Volume group $vg is already active"
+  else
+    log "==> Activating volume group $vg"
+    vgchange --config "$STORAGE_LVM_CONFIG" -ay "$vg" >/dev/null || die "cannot activate volume group $vg"
+    ACTIVATED_VG="$vg"
+    for i in $(seq 1 40); do
+      lv="$(lvs --config "$STORAGE_LVM_CONFIG" --noheadings -o lv_path,vg_name 2>/dev/null | awk -v g="$vg" '$2 == g { print $1; exit }')"
+      if [ -n "$lv" ] && [ -b "$lv" ]; then break; fi
+      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      sleep 0.25
+    done
+  fi
+  lv=""
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    [ -b "$candidate" ] || continue
+    if is_astra_root "$candidate"; then
+      lv="$candidate"
+      break
+    fi
+  done < <(lvs --config "$STORAGE_LVM_CONFIG" --noheadings -o lv_path,vg_name 2>/dev/null | awk -v g="$vg" '$2 == g { print $1 }')
+  [ -n "$lv" ] || die "volume group $vg has no active logical volume containing an Astra OS root filesystem"
+  ROOT_FS_DEV="$lv"
+}
+
+resolve_root_layout() {
+  local part ptype active_dev
+  local -a parts=()
+  if [ -n "$ROOT_PART" ]; then
+    [ -b "$ROOT_PART" ] || die "root partition does not exist: $ROOT_PART"
+    DISK="$(disk_for_device "$ROOT_PART")"
+    [ -b "$DISK" ] || die "cannot determine parent disk for $ROOT_PART"
+    ptype="$(blkid_type "$ROOT_PART")"
+    case "$ptype" in
+      crypto_LUKS)
+        open_luks_container "$ROOT_PART"
+        if [ "$(blkid_type "/dev/mapper/$LUKS_MAPPING")" = "LVM2_member" ]; then
+          activate_vg_for_pv "/dev/mapper/$LUKS_MAPPING"
+        elif is_astra_root "/dev/mapper/$LUKS_MAPPING"; then
+          ROOT_FS_DEV="/dev/mapper/$LUKS_MAPPING"
+        else
+          die "LUKS container $ROOT_PART does not contain an Astra OS root filesystem"
+        fi
         ;;
-      /dev/*)
-        ESP_PART="$esp_spec"
+      LVM2_member)
+        activate_vg_for_pv "$ROOT_PART"
+        ;;
+      *)
+        is_astra_root "$ROOT_PART" || die "$ROOT_PART is not an Astra OS root partition (ID=astra and /usr/bin missing)"
+        ROOT_FS_DEV="$ROOT_PART"
         ;;
     esac
+  else
+    [ -b "$DISK" ] || die "target disk does not exist: $DISK"
+    [ "$(lsblk -dn -o TYPE "$DISK" 2>/dev/null | tr -d '[:space:]')" = "disk" ] || die "not a whole disk: $DISK"
+    while IFS= read -r part; do
+      [ -n "$part" ] && [ -b "$part" ] && parts+=("$part")
+    done < <(lsblk -nrpo NAME,TYPE "$DISK" 2>/dev/null | awk '$2 == "part" { print $1 }')
+    # 1. Direct Astra root filesystem on a target-disk partition.
+    for part in "${parts[@]}"; do
+      ptype="$(blkid_type "$part")"
+      case "$ptype" in
+        ext2|ext3|ext4)
+          if is_astra_root "$part"; then ROOT_FS_DEV="$part"; break; fi
+          ;;
+      esac
+    done
+    # 2. LUKS container on a target-disk partition (locked encrypted root).
+    if [ -z "$ROOT_FS_DEV" ]; then
+      for part in "${parts[@]}"; do
+        [ "$(blkid_type "$part")" = "crypto_LUKS" ] || continue
+        open_luks_container "$part"
+        if [ "$(blkid_type "/dev/mapper/$LUKS_MAPPING")" = "LVM2_member" ]; then
+          activate_vg_for_pv "/dev/mapper/$LUKS_MAPPING"
+          break
+        elif is_astra_root "/dev/mapper/$LUKS_MAPPING"; then
+          ROOT_FS_DEV="/dev/mapper/$LUKS_MAPPING"
+          break
+        fi
+        if [ "$OPENED_LUKS" -eq 1 ]; then
+          cryptsetup close "$LUKS_MAPPING" >/dev/null 2>&1 || true
+          OPENED_LUKS=0
+        fi
+        LUKS_PART=""
+        LUKS_UUID=""
+      done
+    fi
+    # 3. Direct LVM PV on a target-disk partition.
+    if [ -z "$ROOT_FS_DEV" ]; then
+      for part in "${parts[@]}"; do
+        [ "$(blkid_type "$part")" = "LVM2_member" ] || continue
+        activate_vg_for_pv "$part"
+        break
+      done
+    fi
+    [ -n "$ROOT_FS_DEV" ] || die "no Astra OS root filesystem found on $DISK"
   fi
+  ROOT_PART="$ROOT_FS_DEV"
+  ROOT_UUID="$(blkid -s UUID -o value "$ROOT_FS_DEV" 2>/dev/null | head -n 1 || true)"
+  [ -n "$ROOT_UUID" ] || die "cannot read UUID of root filesystem $ROOT_FS_DEV"
+  if [ -n "$LUKS_PART" ] && [ -n "$VG_DETECTED" ]; then LAYOUT="luks-lvm"
+  elif [ -n "$LUKS_PART" ]; then LAYOUT="luks"
+  elif [ -n "$VG_DETECTED" ]; then LAYOUT="lvm"
+  else LAYOUT="standard"
+  fi
+  : "$active_dev"
+}
+
+resolve_root_layout
+
+install -d -m 0755 "$MNT"
+mount -o ro "$ROOT_FS_DEV" "$MNT" || die "cannot mount $ROOT_FS_DEV read-only"
+[ -f "$MNT/etc/fstab" ] || die "installed root $ROOT_FS_DEV has no /etc/fstab"
+log "==> Repairing Astra OS root $ROOT_FS_DEV (layout=$LAYOUT, root UUID $ROOT_UUID, disk $DISK)"
+
+# Resolve and validate separate /boot and ESP from the installed fstab.
+boot_spec="$(awk '$1 !~ /^#/ && $2 == "/boot" { print $1; exit }' "$MNT/etc/fstab" 2>/dev/null || true)"
+if [ -n "$boot_spec" ]; then
+  case "$boot_spec" in
+    UUID=*) BOOT_PART="$(blkid -U "${boot_spec#UUID=}" 2>/dev/null | head -n 1 || true)" ;;
+    /dev/*) BOOT_PART="$boot_spec" ;;
+    *) die "unsupported separate /boot entry in fstab: $boot_spec" ;;
+  esac
+  if [ -z "$BOOT_PART" ] || [ ! -b "$BOOT_PART" ]; then
+    die "installed fstab references /boot ($boot_spec) but no matching block device exists"
+  fi
+  device_backed_by_disk "$BOOT_PART" "$DISK" || die "separate /boot device $BOOT_PART is not on target disk $DISK; refusing cross-disk boot repair"
+  BOOT_UUID="$(blkid -s UUID -o value "$BOOT_PART" 2>/dev/null | head -n 1 || true)"
+  [ -n "$BOOT_UUID" ] || die "cannot read UUID of separate /boot filesystem $BOOT_PART"
+  GRUB_FS_UUID="$BOOT_UUID"
+  GRUB_PREFIX="/grub"
+else
+  GRUB_FS_UUID="$ROOT_UUID"
+  GRUB_PREFIX="/boot/grub"
+fi
+
+fstab_has_esp=0
+esp_spec="$(awk '$1 !~ /^#/ && $2 == "/boot/efi" { print $1; exit }' "$MNT/etc/fstab" 2>/dev/null || true)"
+if [ -n "$esp_spec" ]; then
+  fstab_has_esp=1
+  case "$esp_spec" in
+    UUID=*) ESP_PART="$(blkid -U "${esp_spec#UUID=}" 2>/dev/null | head -n 1 || true)" ;;
+    /dev/*) ESP_PART="$esp_spec" ;;
+    *) die "unsupported /boot/efi entry in fstab: $esp_spec" ;;
+  esac
 fi
 if [ "$fstab_has_esp" -eq 1 ]; then
   [ -n "$ESP_PART" ] || die "installed fstab references $esp_spec but no matching ESP exists; refusing to guess"
   [ -b "$ESP_PART" ] || die "ESP from installed fstab is not a block device: $ESP_PART"
-  esp_disk="/dev/$(lsblk -no PKNAME "$ESP_PART" 2>/dev/null | head -n 1)"
-  [ "$esp_disk" = "$DISK" ] || die "ESP $ESP_PART belongs to disk $esp_disk, not target disk $DISK; refusing cross-disk boot repair"
+  device_backed_by_disk "$ESP_PART" "$DISK" || die "ESP $ESP_PART does not belong to target disk $DISK; refusing cross-disk boot repair"
   [ "$(blkid -s TYPE -o value "$ESP_PART" 2>/dev/null || true)" = "vfat" ] || die "ESP $ESP_PART is not a vfat filesystem"
 else
   ESP_PART="$(lsblk -nrpo NAME,PARTTYPE "$DISK" 2>/dev/null | awk 'tolower($2) ~ /^c12a7328-f81f-11d2-ba4b-00a0c93ec93b$/ { print $1; exit }')"
@@ -139,24 +355,24 @@ fi
 if [ -n "$ESP_PART" ]; then
   [ -b "$ESP_PART" ] || die "EFI System Partition is not a block device: $ESP_PART"
   UEFI=1
-  install -d -m 0755 "$MNT/boot/efi"
-  mount "$ESP_PART" "$MNT/boot/efi" || die "cannot mount EFI System Partition $ESP_PART"
-  log "==> Mounted EFI System Partition $ESP_PART"
 fi
 
-in_target() {
-  chroot "$MNT" /usr/bin/env -i \
-    HOME=/root TERM=linux LANG=C \
-    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    DEBIAN_FRONTEND=noninteractive "$@"
+crypttab_valid_for_luks() {
+  [ -r "$MNT/etc/crypttab" ] || return 1
+  awk -v map="$LUKS_MAPPING" -v uuid="$LUKS_UUID" '
+    $0 !~ /^[[:space:]]*#/ && NF >= 4 {
+      if ($1 == map && $2 == "UUID=" uuid && ($3 == "none" || $3 == "-") && $4 ~ /(^|,)luks(,|$)/) { ok = 1 }
+    }
+    END { exit !ok }
+  ' "$MNT/etc/crypttab"
 }
-
-install -d -m 0755 "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT/run"
-mount --bind /dev "$MNT/dev"
-mount --rbind /sys "$MNT/sys"
-mount --make-rslave "$MNT/sys"
-mount --bind /proc "$MNT/proc"
-mount --bind /run "$MNT/run"
+if [ -n "$LUKS_PART" ]; then
+  if crypttab_valid_for_luks; then
+    LUKS_CFG_NEEDS_REPAIR=0
+  else
+    LUKS_CFG_NEEDS_REPAIR=1
+  fi
+fi
 
 case "$ARCH" in
   amd64)
@@ -176,10 +392,158 @@ case "$ARCH" in
   *) die "unsupported architecture: $ARCH" ;;
 esac
 
+crypttab_report="not-required"
+if [ -n "$LUKS_PART" ]; then
+  if [ "$LUKS_CFG_NEEDS_REPAIR" -eq 1 ]; then crypttab_report="repair"; else crypttab_report="ok"; fi
+fi
+log "ASTRA-BOOT-REPAIR: REPORT root=$ROOT_FS_DEV root_uuid=$ROOT_UUID layout=$LAYOUT boot=${BOOT_PART:-none} boot_uuid=${BOOT_UUID:-none} esp=${ESP_PART:-none} luks=${LUKS_PART:-none} vg=${VG_DETECTED:-none} crypttab=$crypttab_report initramfs=regenerate firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) confirmation=$([ "$YES" -eq 1 ] && echo yes || echo interactive)"
+
+if [ "$YES" -ne 1 ]; then
+  if [ -t 0 ]; then
+    printf 'astra-boot-repair: Apply these persistent boot repairs to %s? [y/N]: ' "$DISK"
+    IFS= read -r answer || answer=""
+    case "$answer" in
+      y|Y|yes|YES) ;;
+      *) log "Cancelled by user; no persistent changes were made."; exit 0 ;;
+    esac
+  else
+    die "confirmation required for persistent boot repairs; re-run with --yes"
+  fi
+fi
+
+mount -o remount,rw "$MNT" || die "cannot remount $ROOT_FS_DEV read-write"
+if [ -n "$BOOT_PART" ]; then
+  install -d -m 0755 "$MNT/boot"
+  mount "$BOOT_PART" "$MNT/boot" || die "cannot mount separate /boot filesystem $BOOT_PART"
+  log "==> Mounted separate /boot filesystem $BOOT_PART"
+fi
+if [ "$UEFI" -eq 1 ]; then
+  install -d -m 0755 "$MNT/boot/efi"
+  mount "$ESP_PART" "$MNT/boot/efi" || die "cannot mount EFI System Partition $ESP_PART"
+  log "==> Mounted EFI System Partition $ESP_PART"
+fi
+
+in_target() {
+  chroot "$MNT" /usr/bin/env -i \
+    HOME=/root TERM=linux LANG=C \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    DEBIAN_FRONTEND=noninteractive "$@"
+}
+
+install -d -m 0755 "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT/run"
+mount --bind /dev "$MNT/dev"
+mount --rbind /sys "$MNT/sys"
+mount --make-rslave "$MNT/sys"
+mount --bind /proc "$MNT/proc"
+mount --bind /run "$MNT/run"
+
+# Repair or verify the keyless crypttab entry before regenerating initramfs.
+if [ -n "$LUKS_PART" ]; then
+  if [ "$LUKS_CFG_NEEDS_REPAIR" -eq 1 ]; then
+    log "==> Rebuilding keyless /etc/crypttab entry for $LUKS_MAPPING (backup retained)"
+    if [ -f "$MNT/etc/crypttab" ]; then
+      cp -a "$MNT/etc/crypttab" "$MNT/etc/crypttab.astra-boot-repair.bak" || die "cannot back up /etc/crypttab"
+    fi
+    crypt_tmp="$(mktemp "$MNT/etc/.crypttab.XXXXXX")" || die "cannot create temporary crypttab"
+    if [ -f "$MNT/etc/crypttab" ]; then
+      awk -v map="$LUKS_MAPPING" -v uuid="$LUKS_UUID" '
+        $0 ~ /^[[:space:]]*#/ || NF == 0 { print; next }
+        $1 == map || $2 == "UUID=" uuid { next }
+        { print }
+      ' "$MNT/etc/crypttab" > "$crypt_tmp" || { rm -f "$crypt_tmp"; die "cannot rewrite /etc/crypttab"; }
+    fi
+    if [ -s "$crypt_tmp" ] && [ -n "$(tail -c 1 "$crypt_tmp" 2>/dev/null || true)" ]; then
+      printf '\n' >> "$crypt_tmp"
+    fi
+    printf '# Keyless entry generated by astra-boot-repair on %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$crypt_tmp"
+    printf '%s UUID=%s none luks,initramfs\n' "$LUKS_MAPPING" "$LUKS_UUID" >> "$crypt_tmp"
+    chmod 0644 "$crypt_tmp" || { rm -f "$crypt_tmp"; die "cannot set crypttab mode"; }
+    mv -f "$crypt_tmp" "$MNT/etc/crypttab" || { rm -f "$crypt_tmp"; die "cannot replace /etc/crypttab"; }
+  else
+    log "==> Verified keyless /etc/crypttab entry for $LUKS_MAPPING"
+  fi
+elif [ -s "$MNT/etc/crypttab" ]; then
+  while read -r cname csource _ckey _copts _rest; do
+    case "$cname" in ''|'#'*) continue ;; esac
+    case "$csource" in
+      UUID=*)
+        if ! blkid -U "${csource#UUID=}" >/dev/null 2>&1; then
+          log "Warning: crypttab entry $cname references missing UUID ${csource#UUID=} (left unchanged)"
+        fi
+        ;;
+    esac
+  done < "$MNT/etc/crypttab"
+fi
+
+restore_boot_images() {
+  local kernel_ver="" k live_kernel live_initrd
+  for k in "$MNT"/boot/vmlinuz-*; do
+    [ -e "$k" ] || continue
+    kernel_ver="${k##*/vmlinuz-}"
+    break
+  done
+  if [ -z "$kernel_ver" ]; then
+    live_kernel="/boot/vmlinuz-$(uname -r)"
+    [ -s "$live_kernel" ] || die "no kernel image in target /boot and $live_kernel is not available on the live system"
+    cp -a "$live_kernel" "$MNT/boot/"
+    kernel_ver="$(uname -r)"
+    log "==> Restored missing kernel $(basename "$live_kernel") from the live system"
+  fi
+  if ! compgen -G "$MNT/boot/initrd.img-*" >/dev/null; then
+    live_initrd="/boot/initrd.img-$(uname -r)"
+    [ -s "$live_initrd" ] || die "no initramfs image in target /boot and $live_initrd is not available on the live system"
+    cp -a "$live_initrd" "$MNT/boot/initrd.img-$kernel_ver"
+    log "==> Restored missing initramfs initrd.img-$kernel_ver from the live system"
+  fi
+}
+
+ensure_initramfs() {
+  local cmd="" out
+  if in_target sh -c 'command -v update-initramfs.orig.initramfs-tools >/dev/null 2>&1'; then
+    cmd="update-initramfs.orig.initramfs-tools"
+  elif in_target sh -c 'command -v update-initramfs >/dev/null 2>&1'; then
+    cmd="update-initramfs"
+  fi
+  if [ -n "$cmd" ]; then
+    log "==> Regenerating target initramfs ($cmd -u -k all)"
+    if ! out="$(in_target "$cmd" -u -k all 2>&1)"; then
+      printf '%s\n' "$out" >&2
+      die "initramfs regeneration failed inside the target"
+    fi
+  else
+    log "Warning: update-initramfs is unavailable in target; using existing boot images"
+  fi
+}
+
+verify_initramfs() {
+  local img base list count=0
+  for img in "$MNT"/boot/initrd.img-*; do
+    [ -f "$img" ] || continue
+    base="$(basename "$img")"
+    count=$((count + 1))
+    if ! in_target sh -c 'command -v lsinitramfs >/dev/null 2>&1'; then
+      die "lsinitramfs is unavailable in target; cannot verify $base"
+    fi
+    list="$(in_target lsinitramfs "/boot/$base" 2>&1)" || die "cannot inspect initramfs $base"
+    if [ -n "$LUKS_PART" ] && ! printf '%s\n' "$list" | grep -qE 'cryptroot/crypttab|conf/conf\.d/cryptroot'; then
+      die "initramfs $base does not contain the cryptroot unlock configuration"
+    fi
+    if [ -n "$VG_DETECTED" ] && ! printf '%s\n' "$list" | grep -qE '(^|/)sbin/lvm$'; then
+      die "initramfs $base does not contain LVM activation tooling"
+    fi
+  done
+  [ "$count" -gt 0 ] || die "no initramfs image exists in target /boot"
+  log "==> Verified initramfs contents count=$count layout=$LAYOUT"
+}
+
+restore_boot_images
+ensure_initramfs
+verify_initramfs
+
 WRITTEN_EARLY_CFG=0
 if [ "$UEFI" -eq 1 ]; then
   if [ -s "$MNT$SIGNED_SHIM_SRC" ] && [ -s "$MNT$SIGNED_GRUB_SRC" ] \
-      && { [ ! -e "$MNT/boot/efi/EFI/debian/grub.cfg" ] || grep -q "$ROOT_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg" 2>/dev/null; }; then
+      && { [ ! -e "$MNT/boot/efi/EFI/debian/grub.cfg" ] || grep -q "$GRUB_FS_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg" 2>/dev/null; }; then
     SIGNED=1
     log "==> Restoring Secure Boot signed shim + GRUB chain"
     in_target grub-install --target="$UEFI_TARGET" --efi-directory=/boot/efi --bootloader-id=astra --no-nvram --recheck >/dev/null
@@ -189,8 +553,8 @@ if [ "$UEFI" -eq 1 ]; then
     cp "$MNT$SIGNED_SHIM_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_SHIM"
     cp "$MNT$SIGNED_GRUB_SRC" "$MNT/boot/efi/EFI/debian/$SIGNED_GRUB"
     {
-      echo "search.fs_uuid $ROOT_UUID root"
-      echo "set prefix=(\$root)/boot/grub"
+      echo "search.fs_uuid $GRUB_FS_UUID root"
+      echo "set prefix=(\$root)$GRUB_PREFIX"
       echo "configfile \$prefix/grub.cfg"
     } > "$MNT/boot/efi/EFI/debian/grub.cfg"
     cp "$MNT/boot/efi/EFI/debian/grub.cfg" "$MNT/boot/efi/EFI/astra/grub.cfg"
@@ -220,34 +584,11 @@ else
   in_target grub-install --target=i386-pc --boot-directory=/boot --recheck "$DISK" >/dev/null
 fi
 
-restore_boot_images() {
-  local kernel_ver="" k live_kernel live_initrd
-  for k in "$MNT"/boot/vmlinuz-*; do
-    [ -e "$k" ] || continue
-    kernel_ver="${k##*/vmlinuz-}"
-    break
-  done
-  if [ -z "$kernel_ver" ]; then
-    live_kernel="/boot/vmlinuz-$(uname -r)"
-    [ -s "$live_kernel" ] || die "no kernel image in target /boot and $live_kernel is not available on the live system"
-    cp -a "$live_kernel" "$MNT/boot/"
-    kernel_ver="$(uname -r)"
-    log "==> Restored missing kernel $(basename "$live_kernel") from the live system"
-  fi
-  if ! compgen -G "$MNT/boot/initrd.img-*" >/dev/null; then
-    live_initrd="/boot/initrd.img-$(uname -r)"
-    [ -s "$live_initrd" ] || die "no initramfs image in target /boot and $live_initrd is not available on the live system"
-    cp -a "$live_initrd" "$MNT/boot/initrd.img-$kernel_ver"
-    log "==> Restored missing initramfs initrd.img-$kernel_ver from the live system"
-  fi
-}
-
-restore_boot_images
 log "==> Regenerating GRUB configuration"
 in_target update-grub >/dev/null
 
 [ -s "$MNT/boot/grub/grub.cfg" ] || die "grub.cfg was not generated"
-grep -q "$ROOT_UUID" "$MNT/boot/grub/grub.cfg" || die "grub.cfg does not reference root UUID $ROOT_UUID"
+grep -q "$ROOT_UUID" "$MNT/boot/grub/grub.cfg" || die "grub.cfg does not reference root filesystem UUID $ROOT_UUID"
 grep -q 'vmlinuz' "$MNT/boot/grub/grub.cfg" || die "grub.cfg does not reference a kernel"
 compgen -G "$MNT/boot/vmlinuz-*" >/dev/null || die "no kernel image in /boot"
 compgen -G "$MNT/boot/initrd.img-*" >/dev/null || die "no initramfs image in /boot"
@@ -256,8 +597,8 @@ if [ "$UEFI" -eq 1 ]; then
     || die "GRUB EFI binary missing under EFI/astra"
   [ -s "$MNT/boot/efi/EFI/BOOT/$EFI_FALLBACK" ] || die "UEFI fallback loader missing"
   if [ "$WRITTEN_EARLY_CFG" -eq 1 ]; then
-    grep -q "$ROOT_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg" || die "early signed GRUB config invalid"
+    grep -q "$GRUB_FS_UUID" "$MNT/boot/efi/EFI/debian/grub.cfg" || die "early signed GRUB config does not reference filesystem UUID $GRUB_FS_UUID"
   fi
 fi
 
-log "ASTRA-BOOT-REPAIR: PASS root=$ROOT_PART disk=$DISK firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) chain=$([ "$SIGNED" -eq 1 ] && echo signed || echo standard)"
+log "ASTRA-BOOT-REPAIR: PASS root=$ROOT_PART disk=$DISK firmware=$([ "$UEFI" -eq 1 ] && echo uefi || echo bios) chain=$([ "$SIGNED" -eq 1 ] && echo signed || echo standard) layout=$LAYOUT boot=${BOOT_PART:-none} esp=${ESP_PART:-none} initramfs=verified"

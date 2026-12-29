@@ -1,0 +1,17 @@
+[Unit]
+Description=Astra OS managed MD RAID array assembly
+Documentation=man:mdadm(8)
+DefaultDependencies=no
+After=systemd-udevd.service systemd-udev-trigger.service
+Before=local-fs-pre.target local-fs.target
+Wants=local-fs-pre.target
+ConditionPathExists=/etc/mdadm/mdadm.conf
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/lib/astra/raid-boot-assemble.sh
+RemainAfterExit=yes
+TimeoutStartSec=60
+
+[Install]
+WantedBy=sysinit.target

@@ -29,6 +29,8 @@ for f in \
   packages/astra-base-files/rootfs/usr/bin/astra-boot-repair \
   packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
   packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh \
+  packages/astra-base-files/rootfs/usr/lib/astra/raid-boot-assemble.sh \
+  packages/astra-base-files/rootfs/usr/lib/systemd/system/astra-raid-assemble.service \
   packages/astra-base-files/rootfs/etc/grub.d/41_astra_recovery \
   packages/astra-installer/rootfs/usr/bin/astra-installer \
   packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh \
@@ -42,6 +44,10 @@ for f in \
   tests/qemu/lvm.sh \
   tests/qemu/recovery.sh \
   tests/qemu/recovery-bios.sh \
+  tests/qemu/recovery-storage.sh \
+  tests/qemu/install-failure.sh \
+  tests/qemu/raid-persistence.sh \
+  tests/qemu/raid-persistence-guest.sh \
   tests/qemu/secureboot.sh \
   tests/qemu/portable.sh \
   tests/qemu/network.sh \
@@ -229,6 +235,53 @@ grep -q '^deb https://' packages/astra-base-files/rootfs/usr/share/astra/apt/sou
 grep -q 'AllowInsecureRepositories "false"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT insecure repositories not disabled"
 grep -q 'Acquire::https::Verify-Peer "true"' packages/astra-base-files/rootfs/etc/apt/apt.conf.d/90astra || err "APT HTTPS peer verification not explicit"
 grep -q 'kernel.dmesg_restrict = 1' packages/astra-base-files/rootfs/etc/sysctl.d/90-astra.conf || err "dmesg restriction missing"
+
+# Cycle 8: storage integration, installer failure injection, advanced boot
+# repair, RAID boot persistence, unified recovery and TUI storage workflows.
+grep -q 'enable astra-raid-assemble.service' packages/astra-base-files/rootfs/usr/lib/systemd/system-preset/90-astra.preset || err "RAID boot assembly unit is not enabled in the preset"
+grep -q 'astra-raid-assemble.service' live-build/config/hooks/live/9000-astra-finalize.hook.chroot || err "chroot hook does not enable astra-raid-assemble.service"
+grep -q 'raid-boot-assemble.sh' live-build/config/hooks/live/9000-astra-finalize.hook.chroot || err "chroot hook does not assert the RAID boot assembler"
+grep -q 'not starting degraded' packages/astra-base-files/rootfs/usr/lib/astra/raid-boot-assemble.sh || err "RAID boot assembler lacks missing-member safety"
+grep -q 'save-config' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage-lib lacks RAID config save"
+grep -q 'ASTRA-RAID-CONFIG: PASS action=validate' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage-lib lacks RAID config validation marker"
+grep -q 'ASTRA-RAID-CONFIG: FAIL' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage-lib lacks RAID config failure marker"
+grep -q 'failed_member_slots=' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "RAID diagnostics lack failed member slot reporting"
+grep -q 'Recovery report:' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage recover lacks structured recovery report"
+grep -q 'Root layout: layout=' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage recover lacks root layout classification"
+grep -q 'ASTRA_INSTALLER_FAIL_STAGE' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks failure-injection stage hook"
+grep -q 'ASTRA-INSTALLER: CLEANUP mounts=' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks post-cleanup state reporting"
+grep -q 'ASTRA-INSTALLER: RECOVERY stage=' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks recovery guidance line"
+grep -q 'ASTRA-INSTALLER: STATE disk=' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks target state report"
+grep -q 'maybe_fail_stage luks_format' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks LUKS failure-injection stage"
+grep -q 'maybe_fail_stage luks_open' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer lacks LUKS-open failure-injection stage"
+grep -q 'confirmation required for persistent boot repairs' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks persistent-change confirmation"
+grep -q 'Rebuilding keyless /etc/crypttab entry' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks crypttab repair marker"
+grep -q 'refusing to activate an incomplete VG' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks incomplete-VG guard"
+grep -q 'initramfs=verified' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair does not verify initramfs contents"
+grep -q 'layout=luks-lvm' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair lacks LUKS+LVM layout classification"
+grep -q 'install-fail' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks installer failure action"
+grep -q 'install-preflight-fail' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks preflight failure action"
+grep -q 'ASTRA-INSTALL-FAIL-TEST: PASS' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks install failure PASS marker"
+grep -q 'ASTRA-INSTALL-PREFLIGHT-TEST: PASS' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks preflight failure PASS marker"
+grep -q 'damage-crypttab' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks crypttab damage action"
+grep -q 'ASTRA-DAMAGE-CRYPTTAB-TEST: PASS' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks crypttab damage PASS marker"
+grep -q 'boot-repair-luks' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks LUKS boot repair action"
+grep -q 'run_tui_storage_tests' tests/qemu/installed-login.py || err "QEMU installed test lacks interactive TUI storage workflow checks"
+grep -q 'run_raid_persistence_phase' tests/qemu/installed-login.py || err "QEMU installed test lacks RAID persistence phase support"
+grep -q 'RAID_PERSIST_PHASE' tests/qemu/installed-login.py || err "QEMU installed test lacks RAID persistence environment hook"
+grep -q 'storage_advanced_workflows_specs_and_validation' astra-tui/src/app.rs || err "TUI advanced storage workflow unit test missing"
+grep -q 'StoragePartitionDelete' astra-tui/src/app.rs || err "TUI partition delete action missing"
+grep -q 'StorageLuksOpen' astra-tui/src/app.rs || err "TUI LUKS open workflow missing"
+grep -q 'StorageRaidCreate' astra-tui/src/app.rs || err "TUI RAID create workflow missing"
+grep -q 'safe_key_file_path' astra-tui/src/app.rs || err "TUI key-file path validation missing"
+grep -q 'ASTRA_SECUREBOOT=1' tests/qemu/encrypted-root.sh || err "encrypted-root test lacks Secure Boot combination support"
+grep -q 'ASTRA-BOOT-REPAIR: REPORT .*layout=' tests/qemu/recovery-storage.sh || err "advanced recovery test lacks layout report assertion"
+grep -q 'ASTRA-RAID-PERSIST-TEST: PASS' tests/qemu/raid-persistence.sh || err "RAID persistence test lacks phase PASS assertion"
+for job in encrypted-root-arm64 secureboot-encrypted-amd64 install-failure-amd64 recovery-storage-amd64 raid-persistence-amd64; do
+  grep -q "$job" .github/workflows/ci.yml || err "CI lacks Cycle 8 job: $job"
+done
+grep -q 'Type=oneshot' packages/astra-base-files/rootfs/usr/lib/systemd/system/astra-raid-assemble.service || err "RAID boot assembly unit is not a oneshot service"
+grep -q 'WantedBy=sysinit.target' packages/astra-base-files/rootfs/usr/lib/systemd/system/astra-raid-assemble.service || err "RAID boot assembly unit lacks sysinit target"
 
 # Docs that define done-ness.
 for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/HARDWARE-TESTING.md docs/SECURE-BOOT.md docs/RELEASING.md; do

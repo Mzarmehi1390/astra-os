@@ -72,6 +72,12 @@ SIGNED_GRUB_SRC=""
 REQUIRED_ROOT_MIB=""
 PLANNED_DISK_BYTES=""
 CLEANED=0
+FAILURE_STAGE=""
+INSTALL_FAILED=0
+# Test-only failure injection point: when ASTRA_INSTALLER_FAIL_STAGE matches a
+# stage name, the installer fails cleanly there so failure cleanup paths can be
+# exercised on disposable disks. Never set in normal installs.
+INJECT_FAIL_STAGE="${ASTRA_INSTALLER_FAIL_STAGE:-}"
 
 usage() {
   cat <<EOF
@@ -120,8 +126,20 @@ log() {
 }
 
 die() {
+  INSTALL_FAILED=1
   log "ERROR: $*"
+  if [ -n "$FAILURE_STAGE" ]; then
+    log "ASTRA-INSTALLER: FAILURE stage=$FAILURE_STAGE"
+  fi
   exit 1
+}
+
+maybe_fail_stage() {
+  local stage="$1"
+  if [ -n "$INJECT_FAIL_STAGE" ] && [ "$INJECT_FAIL_STAGE" = "$stage" ]; then
+    FAILURE_STAGE="$stage"
+    die "injected failure after stage $stage (ASTRA_INSTALLER_FAIL_STAGE=$stage)"
+  fi
 }
 
 cleanup() {
@@ -154,6 +172,32 @@ cleanup() {
     rm -f "$TEMP_KEY_FILE" 2>/dev/null || true
   fi
   rmdir "$MNT" 2>/dev/null || true
+  # Report the actual post-cleanup state so failure tests and recovery notes
+  # describe what is really on the target instead of guessing.
+  local mounts_state=0 luks_state="inactive" vg_state="inactive" key_state="absent"
+  local luks_present="absent" vg_present="absent" part_count=0
+  mountpoint -q "$MNT" 2>/dev/null && mounts_state=1
+  if command -v cryptsetup >/dev/null 2>&1 && cryptsetup status "$LUKS_MAPPING" >/dev/null 2>&1; then
+    luks_state="active"
+  fi
+  if command -v lvs >/dev/null 2>&1 && lvs --config 'devices { use_devicesfile = 0 }' --noheadings -o lv_attr,vg_name 2>/dev/null | awk -v g="$VG_NAME" '$2 == g && substr($1,5,1) == "a" { found = 1 } END { exit !found }'; then
+    vg_state="active"
+  fi
+  if [ -n "$TEMP_KEY_FILE" ] && [ -e "$TEMP_KEY_FILE" ]; then key_state="present"; fi
+  if [ -n "$DATA_PART" ] && [ -b "$DATA_PART" ] && command -v cryptsetup >/dev/null 2>&1 && cryptsetup isLuks "$DATA_PART" >/dev/null 2>&1; then
+    luks_present="present"
+  fi
+  if [ -n "$VG_NAME" ] && command -v vgs >/dev/null 2>&1 && vgs --config 'devices { use_devicesfile = 0 }' --noheadings -o vg_name "$VG_NAME" >/dev/null 2>&1; then
+    vg_present="present"
+  fi
+  if [ -n "$DISK" ] && [ -b "$DISK" ] && command -v parted >/dev/null 2>&1; then
+    part_count="$(parted -m -s "$DISK" unit MiB print 2>/dev/null | awk -F: '$1 ~ /^[0-9]+$/ { n++ } END { print n + 0 }')"
+  fi
+  log "ASTRA-INSTALLER: CLEANUP mounts=$mounts_state luks=$luks_state vg=$vg_state temp_key=$key_state stage=${FAILURE_STAGE:-none}"
+  log "ASTRA-INSTALLER: STATE disk=${DISK:-unknown} partitions=$part_count luks=$luks_present vg=$vg_present stage=${FAILURE_STAGE:-none}"
+  if [ "$INSTALL_FAILED" -eq 1 ] || [ -n "$FAILURE_STAGE" ]; then
+    log "ASTRA-INSTALLER: RECOVERY stage=${FAILURE_STAGE:-unknown} disk=${DISK:-unknown} partitions=$part_count luks=$luks_present vg=$vg_present guidance=\"The live system is unchanged; target disk ${DISK:-unknown} may be partially written. Inspect with lsblk, parted and astra-ctl storage recover; re-run astra-installer (wipe erases the target again; free mode requires unallocated space). Existing unrelated partitions and boot entries were not modified by cleanup.\""
+  fi
   return 0
 }
 
@@ -176,7 +220,9 @@ run_step() {
   log "==> $desc"
   if ! "$@" >> "$LOG" 2>&1; then
     local rc=$?
+    INSTALL_FAILED=1
     log "ERROR: $desc failed (exit $rc)"
+    [ -n "$FAILURE_STAGE" ] || FAILURE_STAGE="step_failed"
     tail -n 30 "$LOG" 2>/dev/null | sed 's/^/  | /' >&2 || true
     exit "$rc"
   fi
@@ -1085,6 +1131,7 @@ partition_and_format() {
     fi
   fi
 
+  maybe_fail_stage partition
   if [ -n "$BOOT_PART" ]; then
     run_step "Formatting boot filesystem (ext4) on $BOOT_PART" bash -c '
       set -e
@@ -1121,6 +1168,7 @@ partition_and_format() {
       TARGET_VG_CREATED=1
       ROOT_PART="/dev/mapper/${VG_NAME}-root"
       wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART did not appear"
+      maybe_fail_stage lvm
       run_step "Formatting root filesystem (ext4) on $ROOT_PART" bash -c '
         set -e
         wipefs -a "$1" >/dev/null 2>&1 || true
@@ -1136,10 +1184,12 @@ partition_and_format() {
       ' _ "$DATA_PART" "$ENCRYPTION_KEY_FILE"
       LUKS_UUID="$(cryptsetup luksUUID "$DATA_PART" 2>/dev/null | tr -d '[:space:]')"
       [ -n "$LUKS_UUID" ] || die "cannot read LUKS UUID of $DATA_PART"
+      maybe_fail_stage luks_format
       run_step "Opening LUKS container on $DATA_PART as $LUKS_MAPPING" \
         cryptsetup open --type luks --key-file "$ENCRYPTION_KEY_FILE" "$DATA_PART" "$LUKS_MAPPING"
       TARGET_LUKS_OPEN=1
       wait_for_partition "/dev/mapper/$LUKS_MAPPING" || die "LUKS mapping /dev/mapper/$LUKS_MAPPING did not appear"
+      maybe_fail_stage luks_open
       if [ "$STORAGE_LAYOUT" = "luks-lvm" ]; then
         run_step "Creating LVM physical volume on /dev/mapper/$LUKS_MAPPING" bash -c '
           set -e
@@ -1151,6 +1201,7 @@ partition_and_format() {
         TARGET_VG_CREATED=1
         ROOT_PART="/dev/mapper/${VG_NAME}-root"
         wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART (inside LUKS) did not appear"
+        maybe_fail_stage lvm
       else
         ROOT_PART="/dev/mapper/$LUKS_MAPPING"
       fi
@@ -1176,6 +1227,7 @@ partition_and_format() {
     GRUB_PREFIX="/boot/grub"
   fi
   log "Storage layout prepared: layout=$STORAGE_LAYOUT root=$ROOT_PART root_uuid=$ROOT_UUID boot=${BOOT_PART:-none} esp=${ESP_PART:-none} data=${DATA_PART:-none}"
+  maybe_fail_stage filesystem
 }
 
 mount_target() {
@@ -1338,6 +1390,7 @@ EOF
     update_initramfs_cmd="update-initramfs.orig.initramfs-tools"
   fi
   run_step "Updating initramfs in the target system" in_target "$update_initramfs_cmd" -u -k all
+  maybe_fail_stage initramfs
 
   # Install and configure GRUB for the firmware mode the installer booted in.
   if [ "$UEFI" -eq 1 ]; then
@@ -1410,6 +1463,7 @@ EOF
       in_target grub-install --target=i386-pc --boot-directory=/boot --recheck "$DISK"
   fi
   run_step "Generating GRUB boot menu (with os-prober for existing systems)" in_target update-grub
+  maybe_fail_stage grub
 
   # UEFI fallback loader: firmware can always boot \EFI\BOOT\BOOT{X64,AA64}.EFI
   # even if the NVRAM boot entry is missing or not first in BootOrder. Install
@@ -1635,8 +1689,10 @@ main() {
   partition_and_format
   mount_target
   copy_system
+  maybe_fail_stage packages
   configure_target
   verify_installation
+  maybe_fail_stage final
 
   cleanup
   log "SUCCESS: Astra OS $VERSION installed to $DISK ($MODE mode, layout $STORAGE_LAYOUT)."

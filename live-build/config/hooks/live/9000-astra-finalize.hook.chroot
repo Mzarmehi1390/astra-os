@@ -68,6 +68,8 @@ ln -sf /usr/lib/systemd/system/astra-autotest.service \
 mkdir -p /etc/systemd/system/sysinit.target.wants
 ln -sf /usr/lib/systemd/system/astra-loopback.service \
   /etc/systemd/system/sysinit.target.wants/astra-loopback.service
+ln -sf /usr/lib/systemd/system/astra-raid-assemble.service \
+  /etc/systemd/system/sysinit.target.wants/astra-raid-assemble.service
 
 # Ensure first-boot live-config autologin is enabled for tty1 unless the
 # live-config systemd component creates it itself.
@@ -86,6 +88,7 @@ test -x /usr/sbin/lvm || true
 command -v lvs >/dev/null 2>&1 || { echo "E: lvm2 tools missing from image" >&2; exit 1; }
 command -v cryptsetup >/dev/null 2>&1 || { echo "E: cryptsetup tools missing from image" >&2; exit 1; }
 command -v mdadm >/dev/null 2>&1 || { echo "E: mdadm RAID tool missing from image" >&2; exit 1; }
+test -r /usr/lib/astra/raid-boot-assemble.sh || { echo "E: RAID boot assembler missing" >&2; exit 1; }
 for pkg in cryptsetup-initramfs mdadm; do
   dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -q 'install ok installed' || {
     echo "E: required storage package not installed: $pkg" >&2

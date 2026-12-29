@@ -69,6 +69,8 @@ Commands:
   raid assemble /dev/mdN --uuid UUID --members DEV1,DEV2 [--degraded] --yes
   raid create /dev/mdN --level LEVEL --raid-devices N --members DEV1,DEV2 --yes
   raid stop /dev/mdN --yes
+  raid save-config --yes         Write active array definitions to /etc/mdadm/mdadm.conf
+  raid validate-config [--file FILE]  Validate the Astra managed RAID configuration block
 EOF
 }
 
@@ -3833,6 +3835,11 @@ storage_raid_diagnose() {
     health="${line##*health=}"
     arrays=$((arrays + 1))
     echo "ARRAY name=$name state=$state level=$level members=$members status=$status health=$health"
+    case "$status" in
+      *_*)
+        echo "INFO failed_member_slots=$name status=$status: member slot marked '_' is missing or failed; identify it with 'mdadm --detail /dev/$name' and reattach/replace only the failed member"
+        ;;
+    esac
     case "$health" in
       degraded) degraded=$((degraded + 1)) ;;
       inactive) inactive=$((inactive + 1)) ;;
@@ -4250,6 +4257,127 @@ storage_cli() {
   esac
 }
 
+storage_raid_config_validate() {
+  local conf="${1:-/etc/mdadm/mdadm.conf}" line array uuid token inblock=0 begin=0 end=0 count=0
+  if [ ! -f "$conf" ] || [ ! -r "$conf" ]; then
+    echo "ASTRA-RAID-CONFIG: FAIL mdadm configuration is missing or unreadable: $conf"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '# BEGIN ASTRA MANAGED ARRAYS')
+        if [ "$inblock" -eq 1 ]; then echo "ASTRA-RAID-CONFIG: FAIL nested ASTRA managed RAID block in $conf"; return 1; fi
+        inblock=1
+        begin=$((begin + 1))
+        continue
+        ;;
+      '# END ASTRA MANAGED ARRAYS')
+        if [ "$inblock" -ne 1 ]; then echo "ASTRA-RAID-CONFIG: FAIL unmatched ASTRA managed RAID block end in $conf"; return 1; fi
+        inblock=0
+        end=$((end + 1))
+        continue
+        ;;
+    esac
+    if [ "$inblock" -eq 1 ]; then
+      case "$line" in ''|'#'*) continue ;; esac
+      # shellcheck disable=SC2086
+      set -- $line
+      [ "${1:-}" = "ARRAY" ] || { echo "ASTRA-RAID-CONFIG: FAIL invalid entry inside Astra RAID block: $line"; return 1; }
+      array="${2:-}"
+      if ! [[ "$array" =~ ^/dev/md[0-9]+$ ]]; then
+        echo "ASTRA-RAID-CONFIG: FAIL invalid RAID array path in Astra block: ${array:-missing}"
+        return 1
+      fi
+      shift 2 || true
+      uuid=""
+      for token in "$@"; do
+        case "$token" in
+          UUID=*) uuid="${token#UUID=}" ;;
+        esac
+      done
+      if ! [[ "$uuid" =~ ^[0-9A-Fa-f]{8}(:[0-9A-Fa-f]{8}){3}$ ]]; then
+        echo "ASTRA-RAID-CONFIG: FAIL invalid or missing RAID UUID for $array: ${uuid:-none}"
+        return 1
+      fi
+      count=$((count + 1))
+    fi
+  done < "$conf"
+  if [ "$inblock" -ne 0 ]; then
+    echo "ASTRA-RAID-CONFIG: FAIL unterminated ASTRA managed RAID block in $conf"
+    return 1
+  fi
+  if [ "$begin" -ne "$end" ]; then
+    echo "ASTRA-RAID-CONFIG: FAIL mismatched ASTRA managed RAID block markers in $conf"
+    return 1
+  fi
+  echo "ASTRA-RAID-CONFIG: PASS action=validate file=$conf arrays=$count"
+  return 0
+}
+
+storage_raid_save_config() {
+  local yes=0 conf="/etc/mdadm/mdadm.conf" backup tmp entries="" arrays=0 name array uuid
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --yes) yes=1 ;;
+      -*) echo "astra-ctl storage raid save-config: unknown option '$1'" >&2; return 2 ;;
+      *) echo "astra-ctl storage raid save-config: unexpected argument '$1'" >&2; return 2 ;;
+    esac
+    shift
+  done
+  storage_require_root || return 1
+  command -v mdadm >/dev/null 2>&1 || { echo "ASTRA-RAID-CONFIG: FAIL mdadm is not installed" >&2; return 1; }
+  [ -r /proc/mdstat ] || { echo "ASTRA-RAID-CONFIG: FAIL /proc/mdstat is unavailable"; return 1; }
+  while read -r name; do
+    [ -n "$name" ] || continue
+    array="/dev/$name"
+    uuid="$(mdadm --detail "$array" 2>/dev/null | awk '/^[[:space:]]*UUID[[:space:]]*:/ { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]/, ""); print; exit }')"
+    if ! [[ "$uuid" =~ ^[0-9A-Fa-f]{8}(:[0-9A-Fa-f]{8}){3}$ ]]; then
+      echo "ASTRA-RAID-CONFIG: FAIL cannot read a valid RAID UUID for active array $array (got '${uuid:-none}')"
+      return 1
+    fi
+    entries="${entries}ARRAY $array metadata=1.2 UUID=$uuid"$'\n'
+    arrays=$((arrays + 1))
+  done < <(awk '/^md[0-9]+[[:space:]]*:/ { print $1 }' /proc/mdstat)
+  if [ "$arrays" -eq 0 ]; then
+    echo "ASTRA-RAID-CONFIG: FAIL no active RAID arrays are present to save"
+    return 1
+  fi
+  echo "ASTRA-RAID-CONFIG: preview action=save file=$conf arrays=$arrays"
+  printf '%s' "$entries" | sed 's/^/  /'
+  storage_confirm "$yes" "Write active RAID array definitions into the Astra managed block of $conf and enable boot assembly?" || return 1
+  install -d -m 0755 "$(dirname "$conf")" || return 1
+  [ -e "$conf" ] || : > "$conf"
+  backup="$conf.astra-backup.$(date -u +%Y%m%dT%H%M%SZ)"
+  cp -a "$conf" "$backup" 2>/dev/null || { echo "ASTRA-RAID-CONFIG: FAIL cannot create backup $backup"; return 1; }
+  tmp="$(mktemp "$(dirname "$conf")/.mdadm.conf.XXXXXX")" || return 1
+  awk '
+    /^# BEGIN ASTRA MANAGED ARRAYS$/ { skip = 1; next }
+    /^# END ASTRA MANAGED ARRAYS$/ { skip = 0; next }
+    !skip { print }
+  ' "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
+  if [ -s "$tmp" ] && [ -n "$(tail -c 1 "$tmp" 2>/dev/null || true)" ]; then
+    printf '\n' >> "$tmp"
+  fi
+  {
+    echo "# BEGIN ASTRA MANAGED ARRAYS"
+    printf '%s' "$entries"
+    echo "# END ASTRA MANAGED ARRAYS"
+  } >> "$tmp"
+  chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! mv -f "$tmp" "$conf"; then
+    rm -f "$tmp"
+    echo "ASTRA-RAID-CONFIG: FAIL cannot replace $conf"
+    return 1
+  fi
+  if ! storage_raid_config_validate "$conf" >/dev/null; then
+    cp -a "$backup" "$conf" 2>/dev/null || true
+    echo "ASTRA-RAID-CONFIG: FAIL generated mdadm configuration did not validate; original restored from $backup"
+    return 1
+  fi
+  echo "ASTRA-RAID-CONFIG: PASS action=save file=$conf arrays=$arrays backup=$backup"
+  return 0
+}
+
 storage_cmd_raid() {
   local sub="${1:-status}"
   [ "$#" -gt 0 ] && shift || true
@@ -4524,8 +4652,23 @@ storage_cmd_raid() {
       echo "ASTRA-RAID: PASS action=stop array=$resolved"
       return 0
       ;;
+    save-config)
+      storage_raid_save_config "$@"
+      ;;
+    validate-config|validate)
+      local conf="/etc/mdadm/mdadm.conf"
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --file) [ "$#" -ge 2 ] || { echo "astra-ctl storage raid validate-config: --file requires a path" >&2; return 2; }; conf="$2"; shift ;;
+          -*) echo "astra-ctl storage raid validate-config: unknown option '$1'" >&2; return 2 ;;
+          *) echo "astra-ctl storage raid validate-config: unexpected argument '$1'" >&2; return 2 ;;
+        esac
+        shift
+      done
+      storage_raid_config_validate "$conf"
+      ;;
     -h|--help|help)
-      echo "Usage: astra-ctl storage raid <status|diagnose|detail ARRAY|members DEVICE|assemble /dev/mdN --uuid UUID --members DEV1,DEV2 [--degraded] --yes|create /dev/mdN --level LEVEL --raid-devices N --members DEV1,DEV2 --yes|stop /dev/mdN --yes>"
+      echo "Usage: astra-ctl storage raid <status|diagnose|detail ARRAY|members DEVICE|assemble /dev/mdN --uuid UUID --members DEV1,DEV2 [--degraded] --yes|create /dev/mdN --level LEVEL --raid-devices N --members DEV1,DEV2 --yes|stop /dev/mdN --yes|save-config --yes|validate-config [--file FILE]>"
       return 0
       ;;
     *) echo "astra-ctl storage raid: unknown subcommand '$sub'" >&2; return 2 ;;
@@ -4535,6 +4678,8 @@ storage_cmd_raid() {
 storage_cmd_recover() {
   local fstab="/etc/fstab" failures=0 warnings=0 out rc rootsrc rootfstype fs_state fs_bytes dev_bytes
   local tmpfiles line luks_rc lvm_rc lvm_out raid_out boot_missing=0
+  local root_layout="standard" boot_spec boot_dev efi_spec efi_dev backup_note=""
+  local root_missing=0 boot_missing_device=0 efi_missing_device=0 account_backup_ok=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --fstab) [ "$#" -ge 2 ] || { echo "astra-ctl storage recover: --fstab requires a file" >&2; return 2; }; fstab="$2"; shift ;;
@@ -4558,28 +4703,90 @@ storage_cmd_recover() {
   fi
   rootsrc="$(findmnt -n -o SOURCE / 2>/dev/null | head -n 1 || true)"
   rootfstype="$(findmnt -n -o FSTYPE / 2>/dev/null | head -n 1 || true)"
+  if [ -n "$rootsrc" ]; then
+    local root_uses_lvm=0 root_uses_luks=0 root_uses_raid=0
+    if command -v lvs >/dev/null 2>&1 && lvs --config "$STORAGE_LVM_CONFIG" --noheadings -o vg_name,lv_name "$rootsrc" 2>/dev/null | awk 'NF { found = 1 } END { exit !found }'; then
+      root_uses_lvm=1
+    fi
+    if lsblk -s -nrpo FSTYPE "$rootsrc" 2>/dev/null | grep -qx 'crypto_LUKS'; then
+      root_uses_luks=1
+    fi
+    if command -v cryptsetup >/dev/null 2>&1 && cryptsetup status "${rootsrc##*/}" >/dev/null 2>&1; then
+      root_uses_luks=1
+    fi
+    if lsblk -s -nrpo TYPE "$rootsrc" 2>/dev/null | grep -qE '^raid[0-9]+$'; then
+      root_uses_raid=1
+    fi
+    if [ "$root_uses_luks" -eq 1 ] && [ "$root_uses_lvm" -eq 1 ]; then root_layout="luks-lvm"
+    elif [ "$root_uses_luks" -eq 1 ]; then root_layout="luks"
+    elif [ "$root_uses_lvm" -eq 1 ]; then root_layout="lvm"
+    elif [ "$root_uses_raid" -eq 1 ]; then root_layout="raid"
+    fi
+  fi
   echo "Root mount: source=${rootsrc:-unknown} fstype=${rootfstype:-unknown}"
+  echo "Root layout: layout=$root_layout source=${rootsrc:-unknown} fstype=${rootfstype:-unknown}"
   if [ -z "$rootsrc" ] || [ ! -e "$rootsrc" ]; then
     echo "FAIL running root filesystem source is missing: ${rootsrc:-unknown}"
     failures=$((failures + 1))
+    root_missing=1
   fi
   if [ "$rootfstype" = "ext2" ] || [ "$rootfstype" = "ext3" ] || [ "$rootfstype" = "ext4" ]; then
-    fs_state="$(dumpe2fs -h "$rootsrc" 2>/dev/null | awk -F: '$1 == "Filesystem state" { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit }')"
-    fs_bytes="$(storage_ext_fs_bytes "$rootsrc" || echo 0)"
-    dev_bytes="$(lsblk -bdn -o SIZE "$rootsrc" 2>/dev/null | tr -d '[:space:]')"
-    echo "Root filesystem state: state=${fs_state:-unknown} fs_bytes=$fs_bytes device_bytes=${dev_bytes:-unknown}"
-    case "$fs_state" in
-      clean) ;;
-      '') echo "WARN cannot read root filesystem superblock state" ;;
-      *)
-        echo "WARN root filesystem state is '$fs_state' (an interrupted resize or unclean shutdown can cause this)"
+    if [ -n "$rootsrc" ] && [ -b "$rootsrc" ]; then
+      fs_state="$(dumpe2fs -h "$rootsrc" 2>/dev/null | awk -F: '$1 == "Filesystem state" { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit }')"
+      fs_bytes="$(storage_ext_fs_bytes "$rootsrc" || echo 0)"
+      dev_bytes="$(lsblk -bdn -o SIZE "$rootsrc" 2>/dev/null | tr -d '[:space:]')"
+      echo "Root filesystem state: state=${fs_state:-unknown} fs_bytes=$fs_bytes device_bytes=${dev_bytes:-unknown}"
+      case "$fs_state" in
+        clean) ;;
+        '') echo "WARN cannot read root filesystem superblock state" ;;
+        *)
+          echo "WARN root filesystem state is '$fs_state' (an interrupted resize or unclean shutdown can cause this)"
+          warnings=$((warnings + 1))
+          echo "Recovery guidance: boot the live medium and run 'astra-ctl storage fsck $rootsrc --repair --yes' offline; do not resize until the check is clean."
+          ;;
+      esac
+      if [ -n "$dev_bytes" ] && [ "$fs_bytes" -gt 0 ] && awk -v f="$fs_bytes" -v d="$dev_bytes" 'BEGIN { exit !((d - f) > 64 * 1048576) }'; then
+        echo "WARN root filesystem is smaller than its block device (possible interrupted resize); verify with e2fsck and resize2fs $rootsrc"
         warnings=$((warnings + 1))
-        echo "Recovery guidance: boot the live medium and run 'astra-ctl storage fsck $rootsrc --repair --yes' offline; do not resize until the check is clean."
-        ;;
-    esac
-    if [ -n "$dev_bytes" ] && [ "$fs_bytes" -gt 0 ] && awk -v f="$fs_bytes" -v d="$dev_bytes" 'BEGIN { exit !((d - f) > 64 * 1048576) }'; then
-      echo "WARN root filesystem is smaller than its block device (possible interrupted resize); verify with e2fsck and resize2fs $rootsrc"
-      warnings=$((warnings + 1))
+      fi
+    else
+      echo "Root filesystem state: state=not-checked fstype=${rootfstype}"
+    fi
+  fi
+  if [ -r "$fstab" ]; then
+    boot_spec="$(awk '$1 !~ /^#/ && $2 == "/boot" { print $1; exit }' "$fstab" 2>/dev/null || true)"
+    if [ -n "$boot_spec" ]; then
+      boot_dev=""
+      case "$boot_spec" in
+        UUID=*) boot_dev="$(blkid -U "${boot_spec#UUID=}" 2>/dev/null | head -n 1 || true)" ;;
+        /dev/*) boot_dev="$boot_spec" ;;
+      esac
+      if [ -z "$boot_dev" ] || [ ! -b "$boot_dev" ]; then
+        echo "FAIL separate /boot entry ($boot_spec) from $fstab is missing or not a block device"
+        failures=$((failures + 1))
+        boot_missing_device=1
+      elif ! mountpoint -q /boot 2>/dev/null; then
+        echo "FAIL separate /boot device $boot_dev exists but /boot is not mounted"
+        failures=$((failures + 1))
+      else
+        echo "OK   separate /boot filesystem mounted from $boot_dev"
+      fi
+    fi
+    efi_spec="$(awk '$1 !~ /^#/ && $2 == "/boot/efi" { print $1; exit }' "$fstab" 2>/dev/null || true)"
+    if [ -n "$efi_spec" ]; then
+      efi_dev=""
+      case "$efi_spec" in
+        UUID=*) efi_dev="$(blkid -U "${efi_spec#UUID=}" 2>/dev/null | head -n 1 || true)" ;;
+        /dev/*) efi_dev="$efi_spec" ;;
+      esac
+      if [ -z "$efi_dev" ] || [ ! -b "$efi_dev" ]; then
+        echo "FAIL EFI System Partition entry ($efi_spec) from $fstab is missing or not a block device"
+        failures=$((failures + 1))
+        efi_missing_device=1
+      elif [ -d /sys/firmware/efi ] && ! mountpoint -q /boot/efi 2>/dev/null; then
+        echo "WARN /boot/efi device $efi_dev exists but is not mounted"
+        warnings=$((warnings + 1))
+      fi
     fi
   fi
   boot_missing=0
@@ -4632,6 +4839,30 @@ storage_cmd_recover() {
     echo "WARN interrupted storage-operation temp files found: $tmpfiles"
     echo "Recovery guidance: /etc/fstab is replaced atomically; validate it with 'astra-ctl storage fstab check' and remove stale temp files once confirmed."
     warnings=$((warnings + 1))
+  fi
+  local affected="root=${rootsrc:-missing} layout=$root_layout boot=$([ "$boot_missing" -eq 0 ] && echo present || echo incomplete)"
+  if [ -n "${boot_spec:-}" ]; then affected="$affected boot_device=${boot_dev:-missing}"; fi
+  if [ -n "${efi_spec:-}" ]; then affected="$affected efi_device=${efi_dev:-missing}"; fi
+  if [ -r /etc/crypttab ]; then affected="$affected crypttab=present"; else affected="$affected crypttab=absent"; fi
+  if command -v pvs >/dev/null 2>&1; then
+    if [ -n "${lvm_out:-}" ] && printf '%s\n' "$lvm_out" | grep -q 'LVM-DIAGNOSE: FAIL'; then
+      affected="$affected lvm=attention_required"
+    fi
+  fi
+  echo "Recovery report:"
+  if [ "$failures" -gt 0 ]; then
+    echo "  1. what_failed: $failures failure(s) and $warnings warning(s) detected by the checks above"
+  elif [ "$warnings" -gt 0 ]; then
+    echo "  1. what_failed: no failures, $warnings warning(s) detected by the checks above"
+  else
+    echo "  1. what_failed: no storage failures or warnings detected"
+  fi
+  echo "  2. affected: $affected"
+  echo "  3. safe_operations: read-only inspection with lsblk, blkid, findmnt, 'astra-ctl storage status', 'astra-ctl storage fsck DEVICE' (without --repair) and 'astra-ctl storage raid status/diagnose'; reconnect missing disks before retrying; validate fstab/crypttab syntax without editing devices"
+  echo "  4. manual_intervention_required: offline filesystem repair, LVM metadata restore, LUKS header restore, RAID assemble/stop and partition changes require explicit confirmed commands; never force-assemble unknown arrays or restore a LUKS header while a mapping is active"
+  echo "  5. backup_before_repair: copy /etc/fstab, /etc/crypttab, LVM metadata backups (/var/backups/astra/lvm or vgcfgbackup), LUKS header backups and current UUIDs (blkid) to separate media before changing metadata"
+  if [ "$root_missing" -eq 1 ] || [ "$boot_missing_device" -eq 1 ] || [ "$efi_missing_device" -eq 1 ]; then
+    echo "Recovery guidance: one or more required storage devices are missing or not mounted; reconnect the device or boot the live medium with all disks attached before repairing."
   fi
   echo "Summary: $failures failure(s), $warnings warning(s)"
   if [ "$failures" -gt 0 ]; then

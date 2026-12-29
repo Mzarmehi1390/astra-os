@@ -120,6 +120,13 @@ pub enum InputPurpose {
     UserRemoveGroup { username: String },
     GroupCreateName,
     GroupDeleteName,
+    StoragePartitionCreate { disk: String },
+    StoragePartitionResize { partition: String },
+    StorageLvmDeactivate,
+    StorageLuksOpenName { device: String },
+    StorageLuksOpenKey { device: String, name: String },
+    StorageLuksFormatKey { device: String },
+    StorageRaidCreate { disk: String },
 }
 
 #[derive(Clone, Debug)]
@@ -209,6 +216,16 @@ pub enum ConfirmAction {
     StorageFsckRepair { device: String, fstype: String },
     StorageSwapEnable { path: String },
     StorageSwapDisable { path: String },
+    StoragePartitionCreate { disk: String, size: String, role: String },
+    StoragePartitionDelete { partition: String },
+    StoragePartitionResize { partition: String, size: String },
+    StorageLvmPvCreate { device: String },
+    StorageLvmDeactivate { target: String },
+    StorageLuksFormat { device: String, key_file: String },
+    StorageLuksOpen { device: String, name: String, key_file: String },
+    StorageLuksClose { name: String },
+    StorageRaidCreate { array: String, level: String, devices: String, members: String },
+    StorageRaidStop { array: String },
     UserCreate { username: String, fullname: String, password: String },
     UserDelete { username: String },
     UserPassword { username: String, password: String },
@@ -514,6 +531,181 @@ fn storage_swap_job_spec(path: &str, enable: bool) -> JobSpec {
         &args,
         true,
     )
+}
+
+fn storage_partition_create_job_spec(disk: &str, size: &str, role: &str) -> JobSpec {
+    let args = ["storage", "partition", "create", disk, "--size", size, "--role", role, "--yes"];
+    JobSpec::new(
+        format!("Create {size} MiB {role} partition on {disk}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_partition_delete_job_spec(partition: &str) -> JobSpec {
+    let args = ["storage", "partition", "delete", partition, "--yes"];
+    JobSpec::new(
+        format!("Delete partition {partition}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_partition_resize_job_spec(partition: &str, size: &str) -> JobSpec {
+    let args = ["storage", "partition", "resize", partition, "--size", size, "--yes"];
+    JobSpec::new(
+        format!("Resize partition {partition} to {size} MiB"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_lvm_pvcreate_job_spec(device: &str) -> JobSpec {
+    let args = ["storage", "lvm", "create-pv", device, "--yes"];
+    JobSpec::new(
+        format!("Create LVM physical volume on {device}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_lvm_deactivate_job_spec(target: &str) -> JobSpec {
+    let args = ["storage", "lvm", "deactivate", target];
+    JobSpec::new(
+        format!("Deactivate LVM {target}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_luks_format_job_spec(device: &str, key_file: &str) -> JobSpec {
+    let args = ["storage", "luks", "format", device, "--key-file", key_file, "--yes"];
+    JobSpec::new(
+        format!("Format LUKS2 container on {device}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_luks_open_job_spec(device: &str, name: &str, key_file: &str) -> JobSpec {
+    let args = ["storage", "luks", "open", device, name, "--key-file", key_file];
+    JobSpec::new(
+        format!("Open LUKS container {device} as {name}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_luks_close_job_spec(name: &str) -> JobSpec {
+    let args = ["storage", "luks", "close", name];
+    JobSpec::new(
+        format!("Close LUKS mapping {name}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_raid_create_job_spec(array: &str, level: &str, devices: &str, members: &str) -> JobSpec {
+    let args = [
+        "storage", "raid", "create", array, "--level", level, "--raid-devices", devices, "--members", members, "--yes",
+    ];
+    JobSpec::new(
+        format!("Create {level} array {array}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_raid_stop_job_spec(array: &str) -> JobSpec {
+    let args = ["storage", "raid", "stop", array, "--yes"];
+    JobSpec::new(
+        format!("Stop RAID array {array}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn storage_raid_detail_job_spec(array: &str) -> JobSpec {
+    let args = ["storage", "raid", "detail", array];
+    JobSpec::new(
+        format!("RAID detail {array}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        false,
+    )
+}
+
+fn storage_raid_members_job_spec(device: &str) -> JobSpec {
+    let args = ["storage", "raid", "members", device];
+    JobSpec::new(
+        format!("RAID member details {device}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        false,
+    )
+}
+
+fn valid_mapping_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.chars().next().map(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).unwrap_or(false)
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+fn valid_lvm_target(target: &str) -> bool {
+    if target.is_empty() || target.len() > 128 {
+        return false;
+    }
+    let mut parts = target.split('/');
+    let vg = parts.next().unwrap_or("");
+    if vg.is_empty() || !vg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(lv) => {
+            !lv.is_empty()
+                && parts.next().is_none()
+                && lv.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+        }
+    }
+}
+
+fn safe_key_file_path(path: &str) -> bool {
+    path.starts_with('/') && path.len() <= 1024 && !path.chars().any(|c| c.is_control())
+}
+
+fn valid_raid_level(level: &str) -> bool {
+    matches!(level, "raid0" | "raid1" | "raid4" | "raid5" | "raid6" | "raid10")
+}
+
+fn safe_raid_member_list(members: &str) -> bool {
+    if members.is_empty() {
+        return false;
+    }
+    members.split(',').all(safe_storage_path)
 }
 
 fn dhcp_restore_job_spec(connection: &str) -> JobSpec {
@@ -1164,6 +1356,160 @@ impl App {
                 });
                 Ok(())
             }
+            InputPurpose::StoragePartitionCreate { disk } => {
+                let mut parts = value.split_whitespace();
+                let size = parts.next().unwrap_or("");
+                let role = parts.next().unwrap_or("");
+                if size.is_empty() || role.is_empty() || parts.next().is_some() {
+                    return Err("Enter 'SIZE_MIB ROLE' (for example 1024 linux).".to_string());
+                }
+                if !size.chars().all(|c| c.is_ascii_digit()) || size.len() > 7 {
+                    return Err("Enter a positive SIZE_MIB integer (at most 1048576).".to_string());
+                }
+                let size_mib: u64 = size.parse().map_err(|_| "Enter a valid SIZE_MIB integer.".to_string())?;
+                if size_mib == 0 || size_mib > 1_048_576 {
+                    return Err("Enter a partition size between 1 and 1048576 MiB.".to_string());
+                }
+                if !matches!(role, "linux" | "swap" | "efi") {
+                    return Err("Role must be linux, swap or efi.".to_string());
+                }
+                let cmd = format!("astra-ctl storage partition create {disk} --size {size_mib} --role {role} --yes");
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: format!("Create partition on {disk}"),
+                    body: format!(
+                        "Preview command:\n  {cmd}\n\nThe installer-equivalent CLI writes a new partition-table entry on {disk}; astra-ctl refuses system disks, mounted disks and size/alignment violations. Continue?"
+                    ),
+                    action: ConfirmAction::StoragePartitionCreate { disk, size: size_mib.to_string(), role: role.to_string() },
+                });
+                Ok(())
+            }
+            InputPurpose::StoragePartitionResize { partition } => {
+                let size = value.trim().to_string();
+                if size.is_empty() || !size.chars().all(|c| c.is_ascii_digit()) || size.len() > 7 {
+                    return Err("Enter a positive SIZE_MIB integer (at most 1048576).".to_string());
+                }
+                let size_mib: u64 = size.parse().map_err(|_| "Enter a valid SIZE_MIB integer.".to_string())?;
+                if size_mib == 0 || size_mib > 1_048_576 {
+                    return Err("Enter a partition size between 1 and 1048576 MiB.".to_string());
+                }
+                let cmd = format!("astra-ctl storage partition resize {partition} --size {size_mib} --yes");
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: format!("Resize partition {partition}"),
+                    body: format!(
+                        "Preview command:\n  {cmd}\n\nFilesystem-aware offline resize supports empty and ext2/3/4 partitions; mounted or LUKS/LVM/RAID containers are refused by astra-ctl. Continue?"
+                    ),
+                    action: ConfirmAction::StoragePartitionResize { partition, size: size_mib.to_string() },
+                });
+                Ok(())
+            }
+            InputPurpose::StorageLvmDeactivate => {
+                let target = value.trim().to_string();
+                if !valid_lvm_target(&target) {
+                    return Err("Enter a VG or VG/LV name (letters, digits, '.', '_', '+', '-').".to_string());
+                }
+                let cmd = format!("astra-ctl storage lvm deactivate {target}");
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: format!("Deactivate LVM {target}"),
+                    body: format!(
+                        "Preview command:\n  {cmd}\n\nastra-ctl refuses mounted volumes, swap, dependent holders and system root/boot volumes. Continue?"
+                    ),
+                    action: ConfirmAction::StorageLvmDeactivate { target },
+                });
+                Ok(())
+            }
+            InputPurpose::StorageLuksOpenName { device } => {
+                let name = value.trim().to_string();
+                if !valid_mapping_name(&name) {
+                    return Err("Enter a mapping name (lowercase letters, digits, '_' or '-', max 64).".to_string());
+                }
+                self.open_input(
+                    "LUKS key file",
+                    &format!(
+                        "Path to a mode-0600 key file for {device} (mapping {name}).\nOnly the path is passed to astra-ctl; the file contents are never read or displayed by the TUI."
+                    ),
+                    "",
+                    false,
+                    InputPurpose::StorageLuksOpenKey { device, name },
+                );
+                Ok(())
+            }
+            InputPurpose::StorageLuksOpenKey { device, name } => {
+                let key_file = value.trim().to_string();
+                if !safe_key_file_path(&key_file) {
+                    return Err("Enter an absolute key-file path without control characters.".to_string());
+                }
+                let cmd = format!("astra-ctl storage luks open {device} {name} --key-file {key_file}");
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: format!("Open LUKS container {device}"),
+                    body: format!(
+                        "Preview command:\n  {cmd}\n\nastra-ctl validates the key-file permissions, opens the container as {name} with key-file path only (never key material in argv), and verifies the mapping. Continue?"
+                    ),
+                    action: ConfirmAction::StorageLuksOpen { device, name, key_file },
+                });
+                Ok(())
+            }
+            InputPurpose::StorageLuksFormatKey { device } => {
+                let key_file = value.trim().to_string();
+                if !safe_key_file_path(&key_file) {
+                    return Err("Enter an absolute key-file path without control characters.".to_string());
+                }
+                let cmd = format!("astra-ctl storage luks format {device} --key-file {key_file} --yes");
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: format!("Format LUKS2 on {device}"),
+                    body: format!(
+                        "Preview command:\n  {cmd}\n\nDESTRUCTIVE: this replaces any existing LUKS header and filesystem on {device}. astra-ctl refuses system, mounted, swap and held devices. The key-file contents are not read or displayed by the TUI. Continue?"
+                    ),
+                    action: ConfirmAction::StorageLuksFormat { device, key_file },
+                });
+                Ok(())
+            }
+            InputPurpose::StorageRaidCreate { disk } => {
+                let _ = disk;
+                let mut parts = value.split_whitespace();
+                let array = parts.next().unwrap_or("");
+                let level = parts.next().unwrap_or("");
+                let devices = parts.next().unwrap_or("");
+                let members = parts.next().unwrap_or("");
+                if array.is_empty() || level.is_empty() || devices.is_empty() || members.is_empty() || parts.next().is_some() {
+                    return Err("Enter 'ARRAY LEVEL RAID_DEVICES MEMBERS' (for example /dev/md9 raid1 2 /dev/vdb1,/dev/vdc1).".to_string());
+                }
+                if !array.starts_with("/dev/md") || array.len() <= 7 || array.len() > 12 || !array[7..].chars().all(|c| c.is_ascii_digit()) {
+                    return Err("RAID array must be /dev/mdN (for example /dev/md9).".to_string());
+                }
+                if !valid_raid_level(level) {
+                    return Err("RAID level must be raid0, raid1, raid4, raid5, raid6 or raid10.".to_string());
+                }
+                if !devices.chars().all(|c| c.is_ascii_digit()) || devices.is_empty() || devices.len() > 2 {
+                    return Err("RAID_DEVICES must be a number between 2 and 64.".to_string());
+                }
+                let ndev: usize = devices.parse().map_err(|_| "Invalid RAID_DEVICES count.".to_string())?;
+                if !(2..=64).contains(&ndev) {
+                    return Err("RAID_DEVICES must be between 2 and 64.".to_string());
+                }
+                if !safe_raid_member_list(members) {
+                    return Err("MEMBERS must be a comma-separated list of /dev/... block devices.".to_string());
+                }
+                let count = members.split(',').filter(|s| !s.is_empty()).count();
+                if count != ndev {
+                    return Err(format!("MEMBERS lists {count} device(s) but RAID_DEVICES is {ndev}."));
+                }
+                let cmd = format!(
+                    "astra-ctl storage raid create {array} --level {level} --raid-devices {ndev} --members {members} --yes"
+                );
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: format!("Create RAID array {array}"),
+                    body: format!(
+                        "Preview command:\n  {cmd}\n\nCreating an array overwrites RAID metadata and filesystem signatures on the listed members. astra-ctl refuses system/mounted/swap/held members and unknown arrays. Continue?"
+                    ),
+                    action: ConfirmAction::StorageRaidCreate {
+                        array: array.to_string(),
+                        level: level.to_string(),
+                        devices: ndev.to_string(),
+                        members: members.to_string(),
+                    },
+                });
+                Ok(())
+            }
         }
     }
 
@@ -1214,6 +1560,36 @@ impl App {
             }
             ConfirmAction::StorageSwapDisable { path } => {
                 self.start_job(storage_swap_job_spec(&path, false));
+            }
+            ConfirmAction::StoragePartitionCreate { disk, size, role } => {
+                self.start_job(storage_partition_create_job_spec(&disk, &size, &role));
+            }
+            ConfirmAction::StoragePartitionDelete { partition } => {
+                self.start_job(storage_partition_delete_job_spec(&partition));
+            }
+            ConfirmAction::StoragePartitionResize { partition, size } => {
+                self.start_job(storage_partition_resize_job_spec(&partition, &size));
+            }
+            ConfirmAction::StorageLvmPvCreate { device } => {
+                self.start_job(storage_lvm_pvcreate_job_spec(&device));
+            }
+            ConfirmAction::StorageLvmDeactivate { target } => {
+                self.start_job(storage_lvm_deactivate_job_spec(&target));
+            }
+            ConfirmAction::StorageLuksFormat { device, key_file } => {
+                self.start_job(storage_luks_format_job_spec(&device, &key_file));
+            }
+            ConfirmAction::StorageLuksOpen { device, name, key_file } => {
+                self.start_job(storage_luks_open_job_spec(&device, &name, &key_file));
+            }
+            ConfirmAction::StorageLuksClose { name } => {
+                self.start_job(storage_luks_close_job_spec(&name));
+            }
+            ConfirmAction::StorageRaidCreate { array, level, devices, members } => {
+                self.start_job(storage_raid_create_job_spec(&array, &level, &devices, &members));
+            }
+            ConfirmAction::StorageRaidStop { array } => {
+                self.start_job(storage_raid_stop_job_spec(&array));
             }
             ConfirmAction::UserCreate { username, fullname, password } => {
                 self.start_create_user_job(&username, &fullname, &password);
@@ -1857,6 +2233,164 @@ impl App {
                         });
                     }
                 }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('p') => match self.selected_storage() {
+                Some(row) => {
+                    if !matches!(row.kind.as_str(), "disk" | "loop") || !safe_storage_path(&row.path) {
+                        self.set_status(format!("{} is not a whole disk (select a disk or loop device).", row.path), StatusKind::Info);
+                        return;
+                    }
+                    self.open_input(
+                        &format!("Create partition on {}", row.path),
+                        "Enter partition size in MiB and role: SIZE_MIB ROLE\nRoles: linux, swap or efi (example: 1024 linux).\nThe exact astra-ctl command is shown for preview before confirmation.",
+                        "",
+                        false,
+                        InputPurpose::StoragePartitionCreate { disk: row.path },
+                    );
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('x') => match self.selected_storage() {
+                Some(row) => {
+                    if row.kind != "part" || !safe_storage_path(&row.path) {
+                        self.set_status(format!("{} is not a partition (select a partition row).", row.path), StatusKind::Info);
+                        return;
+                    }
+                    let cmd = format!("astra-ctl storage partition delete {} --yes", row.path);
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: format!("Delete partition {}", row.path),
+                        body: format!(
+                            "Preview command:\n  {cmd}\n\nDeleting removes the partition table entry; data on it becomes inaccessible. astra-ctl refuses system disks, mounted partitions and active container holders. Continue?"
+                        ),
+                        action: ConfirmAction::StoragePartitionDelete { partition: row.path },
+                    });
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('z') => match self.selected_storage() {
+                Some(row) => {
+                    if row.kind != "part" || !safe_storage_path(&row.path) {
+                        self.set_status(format!("{} is not a partition (select a partition row).", row.path), StatusKind::Info);
+                        return;
+                    }
+                    self.open_input(
+                        &format!("Resize partition {}", row.path),
+                        "Enter the new partition size in MiB:\nOffline partition resize supports empty and clean ext2/3/4 partitions; LUKS/LVM/RAID containers and mounted partitions are refused by astra-ctl.",
+                        "",
+                        false,
+                        InputPurpose::StoragePartitionResize { partition: row.path },
+                    );
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('P') => match self.selected_storage() {
+                Some(row) => {
+                    if !matches!(row.kind.as_str(), "part" | "disk" | "loop") || !safe_storage_path(&row.path) {
+                        self.set_status(format!("{} is not a partition, loop device or disk for pvcreate.", row.path), StatusKind::Info);
+                        return;
+                    }
+                    let cmd = format!("astra-ctl storage lvm create-pv {} --yes", row.path);
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: format!("Create LVM PV on {}", row.path),
+                        body: format!(
+                            "Preview command:\n  {cmd}\n\npvcreate wipes existing filesystem signatures on the device. astra-ctl refuses system, mounted, swap and held devices. Continue?"
+                        ),
+                        action: ConfirmAction::StorageLvmPvCreate { device: row.path },
+                    });
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('V') => self.open_input(
+                "Deactivate LVM volume or group",
+                "Enter the VG or VG/LV to deactivate (for example astra or astra/data):\nThe exact astra-ctl command is shown for preview before confirmation. Mounted, swap, held and system volumes are refused.",
+                "",
+                false,
+                InputPurpose::StorageLvmDeactivate,
+            ),
+            KeyCode::Char('O') => match self.selected_storage() {
+                Some(row) => {
+                    if row.fstype != "crypto_LUKS" || !safe_storage_path(&row.path) {
+                        self.set_status(format!("{} is not a crypto_LUKS container (select a LUKS partition).", row.path), StatusKind::Info);
+                        return;
+                    }
+                    self.open_input(
+                        &format!("Open LUKS container {}", row.path),
+                        "Enter the device-mapper mapping name (lowercase letters, digits, '_' or '-', for example cryptdata):\nA second prompt asks for a mode-0600 key-file path; the TUI never reads the key contents.",
+                        "",
+                        false,
+                        InputPurpose::StorageLuksOpenName { device: row.path },
+                    );
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('C') => match self.selected_storage() {
+                Some(row) if row.kind == "crypt" && row.path.starts_with("/dev/mapper/") => {
+                    let name = row.path.trim_start_matches("/dev/mapper/").to_string();
+                    if !valid_mapping_name(&name) {
+                        self.set_status(format!("Unsupported LUKS mapping name '{}'.", name), StatusKind::Error);
+                        return;
+                    }
+                    let cmd = format!("astra-ctl storage luks close {name}");
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: format!("Close LUKS mapping {name}"),
+                        body: format!(
+                            "Preview command:\n  {cmd}\n\nastra-ctl refuses mappings that are mounted, active swap or have dependent holders. Continue?"
+                        ),
+                        action: ConfirmAction::StorageLuksClose { name },
+                    });
+                }
+                Some(row) => self.set_status(format!("{} is not a device-mapper crypt mapping.", row.path), StatusKind::Info),
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('K') => match self.selected_storage() {
+                Some(row) => {
+                    if !matches!(row.kind.as_str(), "part" | "disk" | "loop" | "lvm") || !safe_storage_path(&row.path) {
+                        self.set_status(format!("{} is not a partition, LV or disk for LUKS formatting.", row.path), StatusKind::Info);
+                        return;
+                    }
+                    self.open_input(
+                        &format!("Format LUKS2 container on {}", row.path),
+                        "Enter the absolute path to a mode-0600 key file:\nOnly the path is passed to astra-ctl; the contents are never read or displayed by the TUI. Formatting destroys existing data after confirmation.",
+                        "",
+                        false,
+                        InputPurpose::StorageLuksFormatKey { device: row.path },
+                    );
+                }
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('N') => {
+                let disk = self.selected_storage().map(|r| r.path).unwrap_or_default();
+                self.open_input(
+                    "Create MD RAID array",
+                    "Enter: ARRAY LEVEL RAID_DEVICES MEMBERS\nExample: /dev/md9 raid1 2 /dev/vdb1,/dev/vdc1\nLevels: raid0, raid1, raid4, raid5, raid6, raid10. The exact astra-ctl command is shown for preview before confirmation.",
+                    "",
+                    false,
+                    InputPurpose::StorageRaidCreate { disk },
+                );
+            }
+            KeyCode::Char('S') => match self.selected_storage() {
+                Some(row) if row.path.starts_with("/dev/md") && row.path.len() > 7 && row.path[7..].chars().all(|c| c.is_ascii_digit()) => {
+                    let cmd = format!("astra-ctl storage raid stop {} --yes", row.path);
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: format!("Stop RAID array {}", row.path),
+                        body: format!(
+                            "Preview command:\n  {cmd}\n\nStopping releases members; data remains on member metadata for explicit reassembly. astra-ctl refuses mounted, swap, held and system arrays. Continue?"
+                        ),
+                        action: ConfirmAction::StorageRaidStop { array: row.path },
+                    });
+                }
+                Some(row) => self.set_status(format!("{} is not an MD RAID array (expected /dev/mdN).", row.path), StatusKind::Info),
+                None => self.set_status("No block device selected.", StatusKind::Info),
+            },
+            KeyCode::Char('M') => match self.selected_storage() {
+                Some(row) if row.path.starts_with("/dev/md") && row.path.len() > 7 && row.path[7..].chars().all(|c| c.is_ascii_digit()) => {
+                    self.start_job(storage_raid_detail_job_spec(&row.path));
+                }
+                Some(row) if row.fstype == "linux_raid_member" => {
+                    self.start_job(storage_raid_members_job_spec(&row.path));
+                }
+                Some(row) => self.set_status(format!("{} is not an MD array or RAID member.", row.path), StatusKind::Info),
                 None => self.set_status("No block device selected.", StatusKind::Info),
             },
             _ => {}
@@ -3011,6 +3545,115 @@ mod tests {
                 assert!(text.contains("--repair --yes"));
             }
             _ => panic!("expected mounted-root repair guidance"),
+        }
+    }
+
+    #[test]
+    fn storage_advanced_workflows_specs_and_validation() {
+        let part_create = storage_partition_create_job_spec("/dev/vdb", "1024", "linux");
+        assert_eq!(part_create.program, "astra-ctl");
+        assert_eq!(part_create.args.join(" "), "storage partition create /dev/vdb --size 1024 --role linux --yes");
+        assert!(part_create.privileged);
+        let part_delete = storage_partition_delete_job_spec("/dev/vdb1");
+        assert_eq!(part_delete.args.join(" "), "storage partition delete /dev/vdb1 --yes");
+        let part_resize = storage_partition_resize_job_spec("/dev/vdb1", "2048");
+        assert_eq!(part_resize.args.join(" "), "storage partition resize /dev/vdb1 --size 2048 --yes");
+        let pv = storage_lvm_pvcreate_job_spec("/dev/vdb1");
+        assert_eq!(pv.args.join(" "), "storage lvm create-pv /dev/vdb1 --yes");
+        let deact = storage_lvm_deactivate_job_spec("astra/data");
+        assert_eq!(deact.args.join(" "), "storage lvm deactivate astra/data");
+        let luks_fmt = storage_luks_format_job_spec("/dev/vdb4", "/root/luks.key");
+        assert_eq!(luks_fmt.args.join(" "), "storage luks format /dev/vdb4 --key-file /root/luks.key --yes");
+        let luks_open = storage_luks_open_job_spec("/dev/vdb4", "cryptdata", "/root/luks.key");
+        assert_eq!(luks_open.args.join(" "), "storage luks open /dev/vdb4 cryptdata --key-file /root/luks.key");
+        let luks_close = storage_luks_close_job_spec("cryptdata");
+        assert_eq!(luks_close.args.join(" "), "storage luks close cryptdata");
+        let raid_create = storage_raid_create_job_spec("/dev/md9", "raid1", "2", "/dev/vdb1,/dev/vdc1");
+        assert_eq!(raid_create.args.join(" "), "storage raid create /dev/md9 --level raid1 --raid-devices 2 --members /dev/vdb1,/dev/vdc1 --yes");
+        let raid_stop = storage_raid_stop_job_spec("/dev/md9");
+        assert_eq!(raid_stop.args.join(" "), "storage raid stop /dev/md9 --yes");
+        let raid_detail = storage_raid_detail_job_spec("/dev/md9");
+        assert_eq!(raid_detail.args.join(" "), "storage raid detail /dev/md9");
+        let raid_members = storage_raid_members_job_spec("/dev/vdb1");
+        assert_eq!(raid_members.args.join(" "), "storage raid members /dev/vdb1");
+
+        let mut app = App::new();
+        app.module = Module::Storage;
+        app.storage.rows = vec![StorageRow {
+            name: "vdb".into(),
+            path: "/dev/vdb".into(),
+            size: 4096,
+            kind: "disk".into(),
+            fstype: "".into(),
+            label: "".into(),
+            mountpoints: "".into(),
+            model: "Test".into(),
+        }];
+        app.handle_storage_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Input(_)));
+        assert!(app.apply_input(InputPurpose::StoragePartitionCreate { disk: "/dev/vdb".into() }, "bad".into()).is_err());
+        app.apply_input(InputPurpose::StoragePartitionCreate { disk: "/dev/vdb".into() }, "1024 linux".into()).unwrap();
+        match &app.mode {
+            Mode::Confirm(confirm) => {
+                assert!(confirm.body.contains("astra-ctl storage partition create /dev/vdb --size 1024 --role linux --yes"));
+                match &confirm.action {
+                    ConfirmAction::StoragePartitionCreate { disk, size, role } => {
+                        assert_eq!(disk, "/dev/vdb");
+                        assert_eq!(size, "1024");
+                        assert_eq!(role, "linux");
+                    }
+                    _ => panic!("expected partition create confirmation"),
+                }
+            }
+            _ => panic!("expected confirm mode"),
+        }
+        app.mode = Mode::Normal;
+        assert!(app.apply_input(InputPurpose::StoragePartitionResize { partition: "/dev/vdb1".into() }, "0".into()).is_err());
+        assert!(app.apply_input(InputPurpose::StorageLuksOpenName { device: "/dev/vdb4".into() }, "Bad/Name".into()).is_err());
+        app.apply_input(InputPurpose::StorageLuksOpenName { device: "/dev/vdb4".into() }, "cryptdata".into()).unwrap();
+        match &app.mode {
+            Mode::Input(input) => assert!(matches!(input.purpose, InputPurpose::StorageLuksOpenKey { .. })),
+            _ => panic!("expected LUKS key-file prompt"),
+        }
+        assert!(app.apply_input(
+            InputPurpose::StorageLuksOpenKey { device: "/dev/vdb4".into(), name: "cryptdata".into() },
+            "relative.key".into()
+        )
+        .is_err());
+        app.apply_input(
+            InputPurpose::StorageLuksOpenKey { device: "/dev/vdb4".into(), name: "cryptdata".into() },
+            "/root/luks.key".into(),
+        )
+        .unwrap();
+        match &app.mode {
+            Mode::Confirm(confirm) => {
+                assert!(confirm.body.contains("--key-file /root/luks.key"));
+                assert!(matches!(&confirm.action, ConfirmAction::StorageLuksOpen { name, .. } if name == "cryptdata"));
+            }
+            _ => panic!("expected LUKS open confirmation"),
+        }
+        app.mode = Mode::Normal;
+        assert!(app.apply_input(
+            InputPurpose::StorageRaidCreate { disk: "/dev/vdb".into() },
+            "/dev/md9 raid1 2 /dev/vdb1".into()
+        )
+        .is_err());
+        assert!(app.apply_input(
+            InputPurpose::StorageRaidCreate { disk: "/dev/vdb".into() },
+            "/dev/md9 badlevel 2 /dev/vdb1,/dev/vdc1".into()
+        )
+        .is_err());
+        app.apply_input(
+            InputPurpose::StorageRaidCreate { disk: "/dev/vdb".into() },
+            "/dev/md9 raid1 2 /dev/vdb1,/dev/vdc1".into(),
+        )
+        .unwrap();
+        match &app.mode {
+            Mode::Confirm(confirm) => {
+                assert!(confirm.body.contains("storage raid create /dev/md9 --level raid1 --raid-devices 2"));
+                assert!(matches!(&confirm.action, ConfirmAction::StorageRaidCreate { array, .. } if array == "/dev/md9"));
+            }
+            _ => panic!("expected RAID create confirmation"),
         }
     }
 

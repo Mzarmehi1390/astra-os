@@ -23,7 +23,8 @@ done
 
 action=""
 arg=""
-read -r action arg _ < "$trigger" || true
+arg2=""
+read -r action arg arg2 _ < "$trigger" || true
 [ -n "$action" ] || exit 0
 
 poweroff_now() {
@@ -110,6 +111,145 @@ case "$action" in
     fi
     poweroff_now
     ;;
+  install-fail)
+    stage="${arg:-partition}"
+    disk="${arg2:-/dev/vda}"
+    umask 077
+    pwfile="$(mktemp /run/astra-install-password.XXXXXX)"
+    printf '%s\n' "astra-test" > "$pwfile"
+    keyfile="$(mktemp /run/astra-install-encryption.XXXXXX)"
+    printf '%s\n' "astra-test-luks-passphrase" > "$keyfile"
+    chmod 0600 "$keyfile"
+    umask 022
+    rc=0
+    ASTRA_INSTALLER_FAIL_STAGE="$stage" /usr/bin/astra-installer --unattended --yes --mode free --disk "$disk" \
+      --storage-layout luks-lvm --encryption-key-file "$keyfile" \
+      --hostname astra-test --fullname "Astra Test" --username astra --password-file "$pwfile" || rc=$?
+    rm -f "$pwfile" "$keyfile"
+    cleanup_ok=1
+    detail=""
+    if mountpoint -q /mnt/astra-install 2>/dev/null; then cleanup_ok=0; detail="$detail mount_present=1"; else detail="$detail mount_present=0"; fi
+    if [ -e /mnt/astra-install ]; then cleanup_ok=0; detail="$detail mnt_dir_present=1"; else detail="$detail mnt_dir_present=0"; fi
+    if cryptsetup status cryptroot >/dev/null 2>&1; then cleanup_ok=0; detail="$detail luks_active=1"; else detail="$detail luks_active=0"; fi
+    if [ -b /dev/mapper/astra-root ]; then cleanup_ok=0; detail="$detail vg_active=1"; else detail="$detail vg_active=0"; fi
+    if compgen -G '/run/astra-install-password.*' >/dev/null || compgen -G '/run/astra-install-encryption.*' >/dev/null \
+        || compgen -G '/run/astra-encryption-key.*' >/dev/null || compgen -G '/run/astra-damage-key.*' >/dev/null; then
+      cleanup_ok=0
+      detail="$detail temp_key_present=1"
+    else
+      detail="$detail temp_key_present=0"
+    fi
+    existing_ok=1
+    install -d -m 0755 /mnt/astra-fail-check-esp /mnt/astra-fail-check-data
+    if mount -o ro /dev/vda1 /mnt/astra-fail-check-esp 2>/dev/null; then
+      if ! grep -q 'ASTRA-EXISTING-ESP' /mnt/astra-fail-check-esp/EFI/EXISTING/BOOT.TXT 2>/dev/null; then existing_ok=0; fi
+      umount /mnt/astra-fail-check-esp 2>/dev/null || true
+    else
+      existing_ok=0
+    fi
+    if mount -o ro /dev/vda2 /mnt/astra-fail-check-data 2>/dev/null; then
+      if ! grep -q 'ASTRA-EXISTING-DATA' /mnt/astra-fail-check-data/keep.txt 2>/dev/null; then existing_ok=0; fi
+      umount /mnt/astra-fail-check-data 2>/dev/null || true
+    else
+      existing_ok=0
+    fi
+    rmdir /mnt/astra-fail-check-esp /mnt/astra-fail-check-data 2>/dev/null || true
+    if [ "$rc" -ne 0 ] && [ "$cleanup_ok" -eq 1 ] && [ "$existing_ok" -eq 1 ]; then
+      echo "ASTRA-INSTALL-FAIL-TEST: PASS stage=$stage rc=$rc$detail existing=preserved"
+    else
+      echo "ASTRA-INSTALL-FAIL-TEST: FAIL stage=$stage rc=$rc$detail existing_ok=$existing_ok"
+    fi
+    poweroff_now
+    ;;
+  install-preflight-fail)
+    case_name="${arg:-too-small}"
+    disk="${arg2:-/dev/vda}"
+    umask 077
+    pwfile="$(mktemp /run/astra-install-password.XXXXXX)"
+    printf '%s\n' "astra-test" > "$pwfile"
+    umask 022
+    rc=0
+    if [ "$case_name" = "too-small" ]; then
+      /usr/bin/astra-installer --unattended --yes --mode wipe --disk "$disk" \
+        --storage-layout standard --hostname astra-test --fullname "Astra Test" --username astra --password-file "$pwfile" || rc=$?
+    else
+      /usr/bin/astra-installer --unattended --yes --mode free --disk "$disk" \
+        --storage-layout standard --hostname astra-test --fullname "Astra Test" --username astra --password-file "$pwfile" || rc=$?
+    fi
+    rm -f "$pwfile"
+    state_ok=1
+    detail=""
+    if [ "$case_name" = "too-small" ]; then
+      ptt="$(lsblk -dn -o PTTYPE "$disk" 2>/dev/null | tr -d '[:space:]' || true)"
+      parts="$(lsblk -nrpo TYPE "$disk" 2>/dev/null | awk '$1 == "part" { n++ } END { print n + 0 }')"
+      [ -z "$ptt" ] || state_ok=0
+      [ "$parts" -eq 0 ] || state_ok=0
+      detail="$detail table=${ptt:-none} partitions=$parts"
+    else
+      parts="$(lsblk -nrpo TYPE "$disk" 2>/dev/null | awk '$1 == "part" { n++ } END { print n + 0 }')"
+      [ "$parts" -eq 1 ] || state_ok=0
+      install -d -m 0755 /mnt/astra-preflight-check
+      if mount -o ro "${disk}1" /mnt/astra-preflight-check 2>/dev/null; then
+        if ! grep -q 'ASTRA-EXISTING-DATA' /mnt/astra-preflight-check/keep.txt 2>/dev/null; then state_ok=0; fi
+        umount /mnt/astra-preflight-check 2>/dev/null || true
+      else
+        state_ok=0
+      fi
+      rmdir /mnt/astra-preflight-check 2>/dev/null || true
+      detail="$detail partitions=$parts"
+    fi
+    if [ "$rc" -ne 0 ] && [ "$state_ok" -eq 1 ]; then
+      echo "ASTRA-INSTALL-PREFLIGHT-TEST: PASS case=$case_name rc=$rc$detail"
+    else
+      echo "ASTRA-INSTALL-PREFLIGHT-TEST: FAIL case=$case_name rc=$rc state_ok=$state_ok$detail"
+    fi
+    poweroff_now
+    ;;
+  damage-crypttab)
+    disk="${arg:-/dev/vda}"
+    umask 077
+    keyfile="$(mktemp /run/astra-damage-key.XXXXXX)"
+    printf '%s\n' "astra-test-luks-passphrase" > "$keyfile"
+    chmod 0600 "$keyfile"
+    umask 022
+    luks_part="$(lsblk -nrpo NAME,FSTYPE "$disk" 2>/dev/null | awk '$2 == "crypto_LUKS" { print $1; exit }')"
+    if [ -z "$luks_part" ]; then
+      echo "ASTRA-DAMAGE-CRYPTTAB-TEST: FAIL no LUKS container on $disk"
+      rm -f "$keyfile"
+      poweroff_now
+      exit 0
+    fi
+    rc=0
+    cryptsetup open --type luks --key-file "$keyfile" "$luks_part" cryptroot || rc=$?
+    rootdev="/dev/mapper/cryptroot"
+    vg_active=0
+    if [ "$rc" -eq 0 ] && [ "$(blkid -p -s TYPE -o value "$rootdev" 2>/dev/null || true)" = "LVM2_member" ]; then
+      vgchange --config 'devices { use_devicesfile = 0 }' -ay astra >/dev/null 2>&1 || rc=1
+      vg_active=1
+      rootdev="/dev/mapper/astra-root"
+    fi
+    if [ "$rc" -eq 0 ]; then
+      install -d -m 0755 /mnt/astra-damage
+      mount "$rootdev" /mnt/astra-damage || rc=1
+      if [ "$rc" -eq 0 ]; then
+        rm -f /mnt/astra-damage/etc/crypttab || rc=1
+        sync
+        umount /mnt/astra-damage 2>/dev/null || true
+      fi
+      rmdir /mnt/astra-damage 2>/dev/null || true
+    fi
+    if [ "$vg_active" -eq 1 ]; then
+      vgchange --config 'devices { use_devicesfile = 0 }' -an astra >/dev/null 2>&1 || true
+    fi
+    cryptsetup close cryptroot >/dev/null 2>&1 || true
+    rm -f "$keyfile"
+    if [ "$rc" -eq 0 ]; then
+      echo "ASTRA-DAMAGE-CRYPTTAB-TEST: PASS device=$disk"
+    else
+      echo "ASTRA-DAMAGE-CRYPTTAB-TEST: FAIL device=$disk rc=$rc"
+    fi
+    poweroff_now
+    ;;
   usb-install)
     disk="$(lsblk -dn -o NAME,TRAN 2>/dev/null | awk '$2 == "usb" { print "/dev/" $1; exit }')"
     if [ -z "$disk" ]; then
@@ -181,7 +321,7 @@ case "$action" in
   boot-repair)
     disk="${arg:-/dev/vda}"
     rc=0
-    /usr/bin/astra-boot-repair --disk "$disk" || rc=$?
+    /usr/bin/astra-boot-repair --disk "$disk" --yes || rc=$?
     if [ "$rc" -eq 0 ]; then
       echo "ASTRA-BOOT-REPAIR-TEST: PASS disk=$disk"
     else
@@ -192,11 +332,28 @@ case "$action" in
   boot-repair-root)
     root_part="${arg:-/dev/vda2}"
     rc=0
-    /usr/bin/astra-boot-repair --root "$root_part" || rc=$?
+    /usr/bin/astra-boot-repair --root "$root_part" --yes || rc=$?
     if [ "$rc" -eq 0 ]; then
       echo "ASTRA-BOOT-REPAIR-TEST: PASS root=$root_part"
     else
       echo "ASTRA-BOOT-REPAIR-TEST: FAIL root=$root_part rc=$rc"
+    fi
+    poweroff_now
+    ;;
+  boot-repair-luks)
+    disk="${arg:-/dev/vda}"
+    umask 077
+    keyfile="$(mktemp /run/astra-boot-repair-key.XXXXXX)"
+    printf '%s\n' "astra-test-luks-passphrase" > "$keyfile"
+    chmod 0600 "$keyfile"
+    umask 022
+    rc=0
+    /usr/bin/astra-boot-repair --disk "$disk" --key-file "$keyfile" --yes || rc=$?
+    rm -f "$keyfile"
+    if [ "$rc" -eq 0 ]; then
+      echo "ASTRA-BOOT-REPAIR-TEST: PASS disk=$disk"
+    else
+      echo "ASTRA-BOOT-REPAIR-TEST: FAIL disk=$disk rc=$rc"
     fi
     poweroff_now
     ;;
