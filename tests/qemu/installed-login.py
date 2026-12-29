@@ -479,20 +479,35 @@ def guest_disk_row_index(child, path="/dev/vda"):
     return row
 
 
-def tui_wait_idle(child, quiet=0.3):
+def tui_drain_output(child, quiet=0.15, max_wait=0.0):
+    """Read and discard TUI redraw output so the pty never blocks the UI."""
+    deadline = time.time() + max_wait
+    got = False
     while True:
+        wait = quiet
+        if not got and max_wait > 0.0:
+            remaining = deadline - time.time()
+            if remaining <= 0.0:
+                break
+            wait = min(quiet, remaining)
         try:
-            data = child.read_nonblocking(65536, timeout=quiet)
+            data = child.read_nonblocking(65536, timeout=wait)
         except (pexpect.TIMEOUT, pexpect.EOF):
-            return
+            if got:
+                break
+            if max_wait <= 0.0 or time.time() >= deadline:
+                break
+            continue
         if not data:
-            return
+            break
+        got = True
 
 
 def tui_move_down(child, count):
     for _ in range(count):
+        tui_drain_output(child, 0.1)
         child.send("\x1b[B")
-        time.sleep(0.5)
+        tui_drain_output(child, 0.15, max_wait=5.0)
 
 
 def tui_open_storage(child, path):
@@ -501,7 +516,7 @@ def tui_open_storage(child, path):
     child.expect("CONTROL", timeout=step_timeout)
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
-    time.sleep(0.3)
+    tui_drain_output(child, 0.15)
     tui_move_down(child, row)
 
 
@@ -690,7 +705,7 @@ def run_tui_storage_tests(child):
     child.expect("CONTROL", timeout=step_timeout)
     child.send("6")
     child.expect("Block devices", timeout=step_timeout)
-    time.sleep(0.3)
+    tui_drain_output(child, 0.15)
     tui_move_down(child, disk_row)
     # Open the interactive partition-create prompt on /dev/vda, verify invalid
     # input is rejected without running a command, then cancel with Esc.
