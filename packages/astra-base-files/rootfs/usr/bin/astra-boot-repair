@@ -58,10 +58,22 @@ cleanup() {
     fi
   fi
   if [ -n "$ACTIVATED_VG" ]; then
-    vgchange --config "$STORAGE_LVM_CONFIG" -an "$ACTIVATED_VG" >/dev/null 2>&1 || true
+    local deact_attempt
+    for deact_attempt in $(seq 1 10); do
+      if vgchange --config "$STORAGE_LVM_CONFIG" -an "$ACTIVATED_VG" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
   fi
   if [ "$OPENED_LUKS" -eq 1 ]; then
-    cryptsetup close "$LUKS_MAPPING" >/dev/null 2>&1 || true
+    local close_attempt
+    for close_attempt in $(seq 1 10); do
+      if cryptsetup close "$LUKS_MAPPING" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
   fi
   rmdir "$MNT" 2>/dev/null || true
 }
@@ -431,8 +443,10 @@ in_target() {
 
 install -d -m 0755 "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT/run"
 mount --bind /dev "$MNT/dev"
-mount --rbind /sys "$MNT/sys"
-mount --make-rslave "$MNT/sys"
+mount --bind /sys "$MNT/sys"
+if [ -d /sys/firmware/efi/efivars ] && [ -d "$MNT/sys/firmware/efi/efivars" ]; then
+  mount --bind /sys/firmware/efi/efivars "$MNT/sys/firmware/efi/efivars"
+fi
 mount --bind /proc "$MNT/proc"
 mount --bind /run "$MNT/run"
 
@@ -524,10 +538,10 @@ verify_initramfs() {
       die "lsinitramfs is unavailable in target; cannot verify $base"
     fi
     list="$(in_target lsinitramfs "/boot/$base" 2>&1)" || die "cannot inspect initramfs $base"
-    if [ -n "$LUKS_PART" ] && ! printf '%s\n' "$list" | grep -qE 'cryptroot/crypttab|conf/conf\.d/cryptroot'; then
+    if [ -n "$LUKS_PART" ] && ! grep -qE 'cryptroot/crypttab|conf/conf\.d/cryptroot' <<< "$list"; then
       die "initramfs $base does not contain the cryptroot unlock configuration"
     fi
-    if [ -n "$VG_DETECTED" ] && ! printf '%s\n' "$list" | grep -qE '(^|/)sbin/lvm$'; then
+    if [ -n "$VG_DETECTED" ] && ! grep -qE '(^|/)sbin/lvm$' <<< "$list"; then
       die "initramfs $base does not contain LVM activation tooling"
     fi
   done

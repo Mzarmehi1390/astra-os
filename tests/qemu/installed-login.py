@@ -464,9 +464,9 @@ def run_interactive_firstboot(child):
 def guest_disk_row_index(child, path="/dev/vda"):
     send_line(
         child,
-        f"lsblk -b -P -o PATH | awk -F'\"' -v p={path} '$2 == p {{ print \"ASTRA-ROW=\" NR - 1; found = 1; exit }} END {{ if (!found) print \"ASTRA-ROW=0\" }}'; echo ASTRA-RC=$?",
+        f"lsblk -b -P -o PATH | awk -F'\"' -v p={path} '$2 == p {{ print \"ASTRA-ROW-OUT=\" NR - 1; found = 1; exit }}'; echo ASTRA-RC=$?",
     )
-    child.expect(r"ASTRA-ROW=(\d+)", timeout=step_timeout)
+    child.expect(r"ASTRA-ROW-OUT=(\d+)", timeout=step_timeout)
     row = int(child.match.group(1))
     child.expect(r"ASTRA-RC=0", timeout=step_timeout)
     expect_prompt(child, timeout=step_timeout)
@@ -494,10 +494,10 @@ def run_tui_storage_tests(child):
     child.send("\x1b")
     child.expect("Input cancelled", timeout=step_timeout)
     # Run the privileged read-only recovery diagnostic job from the UI and
-    # wait for streamed output plus the completion modal.
+    # wait for the completion modal and its report output.
     child.send("g")
-    child.expect("ASTRA-RECOVERY: PASS", timeout=max(step_timeout, 120))
-    child.expect("Enter / Esc Close", timeout=step_timeout)
+    child.expect("completed", timeout=max(step_timeout, 120))
+    child.expect("layout=standard", timeout=step_timeout)
     child.send("\r")
     child.expect("Select", timeout=step_timeout)
     child.send("q")

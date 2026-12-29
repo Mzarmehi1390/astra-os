@@ -3852,6 +3852,14 @@ storage_raid_diagnose() {
     members_avail=$((members_avail + 1))
     echo "  MEMBER device=$path fstype=$fstype"
   done < <(lsblk -nrpo PATH,FSTYPE 2>/dev/null | awk 'NF >= 2 && $2 == "linux_raid_member" { print $1, $2 }')
+  if [ -r /etc/mdadm/mdadm.conf ] && grep -q '^# BEGIN ASTRA MANAGED ARRAYS$' /etc/mdadm/mdadm.conf; then
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      if ! storage_raid_is_active "$path"; then
+        echo "WARN configured array $path is listed in the Astra managed RAID block but is not active; check /run/astra-raid-assemble.log for missing members before assembling"
+      fi
+    done < <(awk '/^# BEGIN ASTRA MANAGED ARRAYS$/{inb=1;next} /^# END ASTRA MANAGED ARRAYS$/{inb=0} inb && $1 == "ARRAY" {print $2}' /etc/mdadm/mdadm.conf 2>/dev/null)
+  fi
   if [ -r /proc/mdstat ] && grep -qE 'resync=|recovery=|reshape=' /proc/mdstat; then
     echo "INFO rebuild/resync is in progress; progress is shown above in /proc/mdstat"
     sed -n '/resync=\|recovery=\|reshape=/p' /proc/mdstat | sed 's/^/  /'
@@ -4829,8 +4837,8 @@ storage_cmd_recover() {
       echo "WARN one or more RAID arrays are degraded (see guidance above)"
       warnings=$((warnings + 1))
     fi
-    if printf '%s\n' "$raid_out" | grep -q 'health=inactive'; then
-      echo "WARN one or more RAID arrays are inactive; remain explicit when assembling"
+    if printf '%s\n' "$raid_out" | grep -qE 'health=inactive|is listed in the Astra managed RAID block but is not active'; then
+      echo "WARN one or more RAID arrays are inactive; inspect configured members and /run/astra-raid-assemble.log before assembling explicitly"
       warnings=$((warnings + 1))
     fi
   fi

@@ -80,6 +80,11 @@ EOF
     astra-ctl storage raid detail /dev/md9 | tee /tmp/astra-raid-detail.txt
     grep -q 'ASTRA-RAID: PASS action=detail array=/dev/md9' /tmp/astra-raid-detail.txt || fail "raid detail failed"
     astra-ctl storage raid validate-config | grep -q 'ASTRA-RAID-CONFIG: PASS' || fail "persisted mdadm.conf became invalid"
+    astra-ctl storage recover | tee /tmp/astra-raid-recover.txt
+    grep -q 'ASTRA-RECOVERY: PASS' /tmp/astra-raid-recover.txt || fail "recovery diagnostics failed on healthy installed system"
+    grep -q 'RAID-DIAGNOSE: PASS' /tmp/astra-raid-recover.txt || fail "recovery diagnostics lack RAID report"
+    grep -q 'ARRAY name=md9' /tmp/astra-raid-recover.txt || fail "recovery diagnostics do not report active md9"
+    grep -q 'Recovery report:' /tmp/astra-raid-recover.txt || fail "recovery diagnostics lack structured report"
     install -d -m 0755 /mnt/astra-raid
     mount /dev/md9 /mnt/astra-raid || fail "cannot mount persisted md9"
     expected_marker="$(sed -n 's/^marker=//p' "$STATE_FILE" | head -n 1)"
@@ -96,7 +101,7 @@ EOF
       grep -q 'ASTRA-RAID: PASS action=stop array=/dev/md9' /tmp/astra-raid-stop.txt || fail "raid stop failed"
       ! grep -q '^md9[[:space:]]*:' /proc/mdstat || fail "md9 still active after stop"
     fi
-    rm -f /tmp/astra-raid-status.txt /tmp/astra-raid-detail.txt /tmp/astra-raid-stop.txt
+    rm -f /tmp/astra-raid-status.txt /tmp/astra-raid-detail.txt /tmp/astra-raid-stop.txt /tmp/astra-raid-recover.txt
     say "PASS phase=$PHASE array=active data=verified${log_note}"
     ;;
   missing)
@@ -118,7 +123,15 @@ EOF
         || { cat /run/astra-raid-assemble.log >&2 2>/dev/null || true; fail "missing member was not reported by the boot assembler"; }
       behavior="inactive-manual-recovery"
     fi
-    rm -f /tmp/astra-raid-members.txt /tmp/astra-raid-diag.txt /tmp/astra-raid-stop.txt
+    astra-ctl storage recover | tee /tmp/astra-raid-recover.txt
+    grep -q 'ASTRA-RECOVERY: PASS' /tmp/astra-raid-recover.txt || fail "recovery diagnostics failed with a missing RAID member"
+    grep -q 'RAID-DIAGNOSE: PASS' /tmp/astra-raid-recover.txt || fail "recovery diagnostics lack RAID report in missing-member phase"
+    grep -q 'Recovery report:' /tmp/astra-raid-recover.txt || fail "recovery diagnostics lack structured report in missing-member phase"
+    if [ "$behavior" = "inactive-manual-recovery" ]; then
+      grep -q 'configured array /dev/md9 is listed in the Astra managed RAID block but is not active' /tmp/astra-raid-recover.txt \
+        || fail "recovery diagnostics did not report the configured inactive array"
+    fi
+    rm -f /tmp/astra-raid-members.txt /tmp/astra-raid-diag.txt /tmp/astra-raid-stop.txt /tmp/astra-raid-recover.txt
     say "PASS phase=missing behavior=$behavior member_metadata=preserved"
     ;;
   *)

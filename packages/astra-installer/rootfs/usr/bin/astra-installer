@@ -162,16 +162,32 @@ cleanup() {
     fi
   fi
   # Leave encrypted/LVM targets closed on both success and failure paths.
+  # Bind-mounted virtual filesystems can make recursive unmount fall back to a
+  # lazy detach; wait briefly and retry so device-mapper devices are not still
+  # busy when the VG is deactivated and the LUKS mapping closed.
+  command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
   if [ "$TARGET_VG_CREATED" -eq 1 ]; then
-    vgchange --config 'devices { use_devicesfile = 0 }' -an "$VG_NAME" >/dev/null 2>&1 || true
+    local deact_attempt
+    for deact_attempt in $(seq 1 20); do
+      if vgchange --config 'devices { use_devicesfile = 0 }' -an "$VG_NAME" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
   fi
   if [ "$TARGET_LUKS_OPEN" -eq 1 ]; then
-    cryptsetup close "$LUKS_MAPPING" >/dev/null 2>&1 || true
+    local close_attempt
+    for close_attempt in $(seq 1 20); do
+      if cryptsetup close "$LUKS_MAPPING" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
   fi
   if [ -n "$TEMP_KEY_FILE" ]; then
     rm -f "$TEMP_KEY_FILE" 2>/dev/null || true
   fi
-  rmdir "$MNT" 2>/dev/null || true
+  command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
   # Report the actual post-cleanup state so failure tests and recovery notes
   # describe what is really on the target instead of guessing.
   local mounts_state=0 luks_state="inactive" vg_state="inactive" key_state="absent"
@@ -193,6 +209,7 @@ cleanup() {
   if [ -n "$DISK" ] && [ -b "$DISK" ] && command -v parted >/dev/null 2>&1; then
     part_count="$(parted -m -s "$DISK" unit MiB print 2>/dev/null | awk -F: '$1 ~ /^[0-9]+$/ { n++ } END { print n + 0 }')"
   fi
+  rmdir "$MNT" 2>/dev/null || true
   log "ASTRA-INSTALLER: CLEANUP mounts=$mounts_state luks=$luks_state vg=$vg_state temp_key=$key_state stage=${FAILURE_STAGE:-none}"
   log "ASTRA-INSTALLER: STATE disk=${DISK:-unknown} partitions=$part_count luks=$luks_present vg=$vg_present stage=${FAILURE_STAGE:-none}"
   if [ "$INSTALL_FAILED" -eq 1 ] || [ -n "$FAILURE_STAGE" ]; then
@@ -1349,16 +1366,18 @@ EOF
   # root password from the installed system.
   run_step "Locking root password login" chroot "$MNT" passwd -l root
 
-  # Bind virtual filesystems for maintainer scripts and GRUB tooling.
+  # Bind virtual filesystems for maintainer scripts and GRUB tooling. Bind
+  # sysfs top-level and efivarfs explicitly instead of recursively binding all
+  # /sys submounts: efibootmgr/grub-install still see the firmware variables,
+  # while cleanup can unmount the target cleanly without lazy-mount stalls.
   install -d -m 0755 "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT/run"
   run_step "Mounting virtual filesystems inside the target" bash -c '
     set -e
     mount --bind /dev "$1/dev"
-    # --rbind is required so /sys/firmware/efi/efivars (efivarfs) is visible
-    # inside the chroot; otherwise grub-install cannot add an NVRAM entry.
-    # Make the copy a slave mount so recursive unmounting works cleanly.
-    mount --rbind /sys "$1/sys"
-    mount --make-rslave "$1/sys"
+    mount --bind /sys "$1/sys"
+    if [ -d /sys/firmware/efi/efivars ] && [ -d "$1/sys/firmware/efi/efivars" ]; then
+      mount --bind /sys/firmware/efi/efivars "$1/sys/firmware/efi/efivars"
+    fi
     mount --bind /proc "$1/proc"
     mount --bind /run "$1/run"
   ' _ "$MNT"
