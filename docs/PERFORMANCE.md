@@ -5,9 +5,87 @@ systems in the Cycle 4 CI validation run for product-code commit `1aaac4f`
 (follow-up documentation commits changed no benchmark-affecting code); Cycle 7
 measurements were recorded in the CI validation run for product-code commit
 `4e844b6` (a follow-up documentation commit changed no benchmark-affecting
-code). Nothing is estimated or hard-coded in the product; `astra-bench` reads
-`/proc`, `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui`
-binary.
+code). Cycle 8 measurements were recorded in the green Cycle 8 CI validation
+run for product-code commit `c4d220c` (see the Cycle 8 section and
+[TESTING.md](TESTING.md)). Nothing is
+estimated or hard-coded in the product; `astra-bench` reads `/proc`, `df`,
+`dpkg-query`, `ps`, `systemctl` and times the real `astra-tui` binary.
+
+## Cycle 8 changes
+
+Cycle 8 adds **no package and no daemon or timer**. The only new enabled unit
+is `astra-raid-assemble.service`, a `Type=oneshot` `RemainAfterExit=yes`
+service wanted by `sysinit.target` that runs
+`/usr/lib/astra/raid-boot-assemble.sh` before local filesystems; the script
+exits immediately unless the Astra managed block exists in
+`/etc/mdadm/mdadm.conf` and otherwise only inspects visible members and calls
+`mdadm --assemble` for configured complete arrays. It runs once per boot and
+uses minimal shell/awk/lsblk resources; there is no resident process. The
+changes are:
+
+- Package lists are unchanged from Cycle 7: 363 packages amd64 / 361 packages
+  arm64, same installed footprint measurement methodology.
+- One new enabled oneshot unit (`astra-raid-assemble.service`) is enabled by
+  presets, the chroot hook and the `sysinit.target.wants` symlink carried into
+  installed systems. The previously disabled LVM/RAID/XFS maintenance units
+  remain disabled/inactive, as asserted by the storage QEMU test.
+- `storage-lib.sh` adds `raid save-config`/`validate-config`, failed-slot
+  reporting and the structured `storage recover` report; `astra-boot-repair`
+  adds layout detection, validation, crypttab/initramfs checks and `--yes`
+  confirmation; `astra-installer` adds failure-stage hooks and post-cleanup
+  state reporting; `astra-tui` adds preview/confirm storage workflows and
+  validation inside the existing binary. No new Rust crates, Python packages or
+  system packages were added.
+- TUI storage operations run as existing background jobs (no UI thread
+  blocking); TUI LUKS handling uses key-file paths only and stores no
+  passphrase in UI state. The executable size increase is code-only Rust data
+  from the new workflow specs/validation.
+- QEMU test additions run only in CI on disposable disks (no effect on the
+  shipped image).
+
+### Cycle 8 measured results
+
+Measured by `astra-bench` inside booted Cycle 8 CI QEMU systems (amd64/arm64,
+2 vCPUs, 2048 MiB, TCG) in the green Cycle 8 validation run for product-code
+commit `c4d220c` (the earlier `3373817` run measured the same performance-
+affecting code; no package or Rust change occurred after it). Comparison is
+against Cycle 7 commit `4e844b6`/`48a1cb5` measured with the same harness.
+
+| Metric | Cycle 7 baseline | Cycle 8 | Change |
+|---|---:|---:|---:|
+| amd64 installed packages | 363 | 363 | 0 |
+| amd64 installed `dpkg` size | 1,452,691 KiB | 1,452,691 KiB | 0 |
+| amd64 installed root used | 1,676,548 KiB | 1,676,016–1,677,380 KiB | within <1 MiB / variance |
+| arm64 installed packages | 361 | 361 | 0 |
+| arm64 installed `dpkg` size | 1,831,026 KiB | 1,831,026 KiB | 0 |
+| arm64 installed root used | 2,186,808 KiB | 2,186,240–2,186,872 KiB | within <1 MiB / variance |
+| amd64 live memory used | 241,352 KiB (12.0 %) | 234,128–237,052 KiB (11.6–11.7 %) | ~4–7 MiB lower, TCG variance |
+| arm64 live memory used | 159,292 KiB (7.9 %) | 148,076 KiB (7.4 %) | ~11 MiB lower, TCG variance |
+| amd64 installed memory used | 238,648–261,356 KiB (11.9–13.0 %) | 241,520–258,604 KiB (12.0–12.8 %) | unchanged range |
+| arm64 installed memory used | 160,432–163,072 KiB (8.0–8.1 %) | 154,252–154,772 KiB (7.7 %) | ~6–8 MiB lower, TCG variance |
+| amd64 live idle CPU median | 2.48 % (0.99–6.93 %) | 2.46 % (0.99–9.45 %) | unchanged |
+| arm64 live idle CPU median | 1.98 % (0.99–6.40 %) | 1.47 % (1.46–9.36 %) | within variance |
+| amd64 installed idle CPU median | 1.46–1.47 % (0.98–5.29 %) | 0.98–1.47 % (0.49–1.95 %) | unchanged range |
+| arm64 installed idle CPU median | 0.99–1.47 % (0.98–1.96 %) | 1.46–1.93 % (1.46–3.92 %) | within TCG variance |
+| Running services (installed/live) | 13–14 / 12 | 13–14 / 12 | unchanged |
+| Enabled units (installed/live) | 35 / 36 | 36 / 37 | +1 oneshot unit each |
+| Processes (installed amd64 / arm64) | 99–105 / — | 104–108 / 90–91 | run variance |
+| Failed systemd units | 0 | 0 everywhere | unchanged |
+| `astra-tui` binary (amd64 / arm64) | 1,238,728 B / 1,184,792 B | 1,262,688 B / 1,184,792 B | +23,960 B (~23.4 KiB) / unchanged measured |
+| `astra-tui --check` (installed / live) | 18–27 / 43 ms (amd64), 15–19 / 34 ms (arm64) | 12–22 / 61 ms (amd64), 21–25 / 50 ms (arm64) | within <150 ms target |
+| Headless render selftest (installed / live) | 4.2–6.9 s / 4.2 s (amd64), 3.2–3.3 s / 4.1 s (arm64) | 3.2–3.5 s / 6.2 s (amd64), 6.6–6.7 s / 8.7 s (arm64) | QEMU TCG variance, within <10 s target |
+| Terminal spawn / round-trip | 25–51 / 10 ms | 20–24 / 10 ms (installed amd64), 59 / 10 ms (live amd64), 28 / 10 ms (installed arm64), 69 / 10 ms (live arm64) | within <500/<200 ms targets |
+| Installed boot time (QEMU TCG) | 26.5–37.9 s amd64 / 16.0–16.2 s arm64 | 21.0–22.9 s amd64 / 28.3–28.5 s arm64 | host TCG variance; +1 oneshot unit only |
+
+Package footprint, running services and failed-unit state are unchanged. The
+only footprint/config change is one enabled oneshot service
+(`astra-raid-assemble.service`, installed 36 / live 37 vs 35 / 36), which exits
+immediately when no Astra RAID managed block exists. Memory differences are
+below run-to-run TCG variance (some are lower because fewer page-cache pages
+were resident at sample time); idle CPU stays near the 0.98–1.47 % settled
+band; TUI/terminal timings remain far inside targets. The amd64 binary grew by
+23,960 bytes of Rust code; arm64 measured the same size in this run. Physical
+hardware measurements remain pending.
 
 ## Cycle 7 changes
 

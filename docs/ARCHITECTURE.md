@@ -14,8 +14,8 @@ branding/defaults, installer orchestration and test tooling).
 | Boot and firmware | `lb config --bootloaders`, packages, installer `grub-install` | BIOS/UEFI ISO boot; installed GRUB for `i386-pc`, `x86_64-efi` or `arm64-efi` |
 | Package configuration | `live-build/config/package-lists`, `live-build/packages/<arch>.list`, preseed | Explicit, minimal package set; no X11/Wayland; noninteractive build; stock Debian kernel/firmware packages (including `firmware-mediatek` for MediaTek Wi-Fi) and signed shim/GRUB packages on both architectures |
 | Astra packages | `packages/astra-*` | Real `.deb` packages built by `scripts/build-packages.sh` |
-| System utilities | `astra-base-files/rootfs/usr/bin` and `usr/lib/astra` | `astra-ctl` (info/health/boot-status/logs/report/hwinfo/storage/network/user/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test`, `astra-boot-repair`; shared pure audit helpers in `usr/lib/astra/core-lib.sh` and operational storage/account-recovery commands in `usr/lib/astra/storage-lib.sh` |
-| System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, HTTPS APT sources, systemd presets, journald/sysctl/GRUB defaults, GRUB single-user recovery entry, sudoers policy |
+| System utilities | `astra-base-files/rootfs/usr/bin` and `usr/lib/astra` | `astra-ctl` (info/health/boot-status/logs/report/hwinfo/storage/network/user/repair/bench), `astra-selftest`, `astra-autotest`, `astra-persistence`, `astra-bench`, `astra-firstboot`, `astra-network-test`, `astra-boot-repair`; shared pure audit helpers in `usr/lib/astra/core-lib.sh`, operational storage/account-recovery commands in `usr/lib/astra/storage-lib.sh`, and the boot RAID assembler `usr/lib/astra/raid-boot-assemble.sh` |
+| System defaults | `astra-base-files/rootfs` | `os-release`, issue/motd, HTTPS APT sources, systemd presets (including the `astra-raid-assemble.service` oneshot), journald/sysctl/GRUB defaults, GRUB single-user recovery entry, sudoers policy |
 | Control Center | `astra-tui/` (Rust) | Text UI, system data collection, background jobs with stdin support, embedded PTY terminal, full-screen shell hand-off |
 | Installer | `packages/astra-installer` | Text UI and orchestration of parted/mkfs/rsync/chroot/grub with space validation, recovery logging and verification |
 | Build infrastructure | `scripts/`, `.github/workflows/` | Reproducible ISO/package builds, CI, QEMU verification, dual-boot fixture builder and benchmarks |
@@ -55,8 +55,10 @@ branding/defaults, installer orchestration and test tooling).
    (disables periodic APT/man-db timers, NetworkManager-wait-online,
    ModemManager, e2scrub, `systemd-networkd` service/socket/wait-online units
    and removes their wants symlinks since NetworkManager owns networking;
-   enables `astra-loopback.service` and the autotest unit), cleans package
-   lists/caches and asserts that Astra binaries and packages are present.
+   enables `astra-loopback.service`, the autotest unit and the
+   `astra-raid-assemble.service` oneshot), cleans package
+   lists/caches and asserts that Astra binaries, storage tools and
+   `/usr/lib/astra/raid-boot-assemble.sh` are present.
 5. **Binary hook (`9500-astra-branding.hook.binary`)** — secondary branding
    of the binary tree and provenance; it is safe to run from the binary tree
    root. Boot-menu branding and timeouts that must reach the ISO are applied
@@ -161,7 +163,13 @@ SIGTERM/SIGKILL), storage (block-device table with active swap status;
 mount/unmount/details with system-mount protection; read-only fsck `F`,
 guarded unmounted repair `R` with confirmation and offline-root guidance,
 swap status `w`, confirmed swap enable/disable `e`, full storage health `s`
-and fstab validation `f` as non-blocking jobs), settings (hostname, timezone,
+and fstab validation `f` as non-blocking jobs; plus preview-and-confirm
+operations for partition create/resize/delete `p`/`z`/`x`, LVM PV create `P`,
+LVM deactivate `V`, LUKS open/close/format `O`/`C`/`K` using key-file paths
+only, and RAID create/stop/detail `N`/`S`/`M` — each shows the exact
+`astra-ctl` command and runs it as a job, with validation and dependency
+checks delegated to `astra-ctl` and no secret material in TUI state or argv),
+settings (hostname, timezone,
 NTP, keyboard, locale), users and
 permissions (list, create, password, lock/unlock, add/remove group,
 create/delete group, delete with last-admin guard, id/stat/passwd details),
@@ -263,21 +271,33 @@ filesystems, partitioning, bootloading or copying itself:
   installs preserve them byte-for-byte and never activate/format existing
   volumes. Non-standard layouts create new LVM/LUKS containers only on the new
   data partition; the disk picker still lists whole disks only.
-- Boot repair: `astra-boot-repair --disk DEV` (live ISO) mounts the installed
-  Astra root and ESP, binds virtual filesystems, runs the target's
-  `grub-install`/`update-grub`, restores the signed chain when appropriate,
-  preserves existing Microsoft/other-OS fallback files, restores missing
-  kernel/initramfs images from the matching live system, and verifies
-  grub.cfg/kernel/initramfs/EFI loaders. `--root PART` validates that the
-  partition is an Astra root; an fstab ESP must be vfat on the same parent
-  disk or repair fails safely. Separate `/boot` and encrypted/LVM roots are
-  outside the `astra-boot-repair` validation scope in Cycle 7 and are
-  documented as a limit.
-- Recovery: `EXIT`/`ERR`/`INT`/`TERM` traps unmount recursively (with lazy
-  fallback), deactivate a VG created by this install, close an opened LUKS
-  mapping, remove the temporary passphrase file, retain the installer log on
-  the target when possible and print recovery guidance; failure never claims
-  success.
+- Boot repair: `astra-boot-repair --disk DEV` or `--root PART` (live ISO)
+  supports standard ext4, separate `/boot`, LVM, LUKS and LUKS+LVM layouts. It
+  detects the installed Astra root (direct filesystem, LUKS container opened
+  with `--key-file`/interactive prompt, LVM PV, or LUKS→LVM), validates that
+  VGs are complete and all PVs/`/boot`/ESP belong to the selected disk, mounts
+  the root read-only and prints a machine-readable `ASTRA-BOOT-REPAIR: REPORT`
+  line, then requires `--yes` or an interactive `y` confirmation before any
+  persistent write. It mounts separate `/boot` and ESP, binds virtual
+  filesystems, repairs or verifies a keyless `/etc/crypttab` entry (with
+  backup), restores missing kernel/initramfs from the matching live system,
+  regenerates initramfs through the target's original command and verifies
+  with `lsinitramfs` that cryptroot/LVM tooling is present, restores the signed
+  Debian shim/GRUB chain (or unsigned/BIOS chain) and early config for the
+  boot filesystem UUID/prefix, runs the target's `update-grub`, and verifies
+  grub.cfg/kernel/initramfs/EFI files. Cleanup closes only mappings/VGs it
+  opened, unmounts recursively and leaves unrelated OSes untouched.
+- Recovery and failure reporting: `EXIT`/`ERR`/`INT`/`TERM` traps unmount
+  recursively (with lazy fallback), deactivate a VG created by this install,
+  close an opened LUKS mapping, remove the temporary passphrase file, retain
+  the installer log on the target when possible and print recovery guidance;
+  failure never claims success. Cleanup then inspects the real system and emits
+  machine-readable `ASTRA-INSTALLER: CLEANUP mounts=... luks=... vg=...
+  temp_key=... stage=...`, `STATE disk=... partitions=... luks=... vg=...
+  stage=...` and on failure `RECOVERY stage=...` lines. Test-only
+  `ASTRA_INSTALLER_FAIL_STAGE` stages (`partition`, `filesystem`, `lvm`,
+  `luks_format`, `luks_open`, `packages`, `initramfs`, `grub`, `final`) inject
+  failures after controlled operations for QEMU rollback validation.
 - Verification: root UUID, fstab, optional `/boot` UUID/entry, LUKS container
   type/UUID/mapping/keyless crypttab, LVM LV, initramfs cryptroot support
   (`lsinitramfs` when available), account/shadow, locked root state, sudo and
@@ -294,30 +314,39 @@ the live medium contains `/astra-autotest`. Production ISOs have no trigger
 file, so the script exits immediately. Test ISOs are created from production
 ISOs with `scripts/make-test-iso.sh` (xorriso adds the trigger and replays the
 boot image). Trigger actions: `selftest` (also validates the machine-readable
-hwinfo report and MAC redaction), `install`, `install-free`, `usb-install`
+hwinfo report and MAC redaction), `install`, `install-free`, `install-lvm`,
+`install-luks`, `install-luks-lvm`, `usb-install`
 (passwords via mode-0600 file), `network-test`, `persistence-create`,
 `persistence-write`, `persistence-check`, `benchmark`, `boot-repair`,
-`boot-repair-root`, `secureboot-check`; each powers off after printing
-machine-readable markers. QEMU harnesses parse the markers.
+`boot-repair-root`, `boot-repair-luks`, `install-fail`,
+`install-preflight-fail`, `damage-crypttab`, `secureboot-check`; each powers
+off after printing machine-readable markers. QEMU harnesses parse the markers.
 
 Dedicated harnesses under `tests/qemu/` cover: live boot/selftest
 (`live-boot.sh`), persistence (`persistence.sh`), whole-disk/free-space
-installation with full installed-system validation (`install.sh` +
-`installed-login.py`), portable USB installation/boot with host-disk SHA-256
-guards and fresh UEFI NVRAM (`portable.sh`, optional `SECUREBOOT=1` on both
-architectures), NetworkManager DHCP/DNS/static/restart/networkd checks
-(`network.sh` and installed checks), real existing-OS dual-boot validation
-(`dualboot.sh` + `scripts/build-dualboot-os.sh`), Windows-like/BitLocker-style
-partition and ESP preservation (`windows-dualboot.sh` +
-`scripts/build-windows-fixture.sh`), LVM PV/VG/LV detection, preservation and
-activation (`lvm.sh` + `scripts/build-lvm-fixture.sh`), disposable-disk storage
-safety/recovery workflows (`storage.sh` + `storage-guest.sh`), GRUB recovery
-entry boot selection (`grub-recovery.sh` + `grub-recovery-boot.py`), Secure
-Boot live ISO/installed
-enforcement/fallback/kernel reinstall/negative boot for amd64 and arm64
-(`secureboot.sh`), UEFI boot-failure simulation and repair (`recovery.sh`),
-BIOS boot-failure simulation and repair (`recovery-bios.sh`), and benchmarks
-(`benchmark.sh`). Installed-system validation exercises
+installation with full installed-system validation and interactive TUI storage
+workflow checks (`install.sh` + `installed-login.py`), portable USB
+installation/boot with host-disk SHA-256 guards and fresh UEFI NVRAM
+(`portable.sh`, optional `SECUREBOOT=1` on both architectures), NetworkManager
+DHCP/DNS/static/restart/networkd checks (`network.sh` and installed checks),
+real existing-OS dual-boot validation (`dualboot.sh` +
+`scripts/build-dualboot-os.sh`), Windows-like/BitLocker-style partition and ESP
+preservation (`windows-dualboot.sh` + `scripts/build-windows-fixture.sh`), LVM
+PV/VG/LV detection, preservation and activation (`lvm.sh` +
+`scripts/build-lvm-fixture.sh`), disposable-disk storage safety/recovery
+workflows (`storage.sh` + `storage-guest.sh`), installer failure injection and
+rollback across controlled stages and preflight failures (`install-failure.sh`),
+advanced storage boot repair per layout (`recovery-storage.sh`), RAID
+configuration persistence and normal/missing-member/restored-member boot
+behavior (`raid-persistence.sh` + `raid-persistence-guest.sh`), GRUB recovery
+entry boot selection (`grub-recovery.sh` + `grub-recovery-boot.py`), encrypted
+and LVM root installation/boot on amd64 and arm64 (`encrypted-root.sh`), Secure
+Boot live ISO/installed enforcement/fallback/kernel reinstall/negative boot for
+amd64 and arm64 plus encrypted `luks-lvm` on amd64 (`secureboot.sh`,
+`encrypted-root.sh` with `ASTRA_SECUREBOOT=1`), UEFI boot-failure simulation and
+repair (`recovery.sh`), BIOS boot-failure simulation and repair
+(`recovery-bios.sh`), and benchmarks (`benchmark.sh`). Installed-system
+validation exercises
 `astra-ctl health/logs/report/repair/hwinfo` (human and machine output,
 redaction, listening-socket check), `astra-bench` (requiring
 `boot_time_status=complete` and numeric positive `boot_time_ms`),
@@ -414,14 +443,24 @@ Storage functionality is layered rather than reimplementing Linux storage:
   `lvm2`/`cryptsetup-bin`/`cryptsetup-initramfs`/`mdadm`/`xfsprogs`/
   `btrfs-progs` are in the common package list but LVM and RAID monitoring
   services are disabled by preset and chroot hook (no permanently running
-  storage daemon). LUKS uses LUKS2 and a key-file path only; key file
+  storage daemon). The lightweight oneshot `astra-raid-assemble.service` runs
+  `/usr/lib/astra/raid-boot-assemble.sh` at boot; it is a no-op unless the
+  Astra managed block exists in `/etc/mdadm/mdadm.conf` and only assembles
+  configured UUIDs whose configured members are all visible (never degraded,
+  never unknown arrays). `raid save-config` writes/validates that marked block
+  atomically with a backup; `raid validate-config` validates markers/array
+  paths/UUIDs. LUKS uses LUKS2 and a key-file path only; key file
   permissions are validated (world-writable refused, readable warns); mapping
   names are validated; close refuses mounted/active-swap/holder-bearing
   mappings; keyslot management verifies old/new keys and refuses removing the
   last keyslot; header backups are atomic/mode 0600/UUID-verified and restore
   requires a closed container. RAID management is explicit (create/assemble/
-  stop with UUID/member checks and holder/system guards); no automatic
-  assembly or destructive repair.
+  stop with UUID/member checks and holder/system guards); no destructive
+  repair is automated. `storage recover` emits a structured read-only report
+  classifying the root layout and listing what failed, affected devices,
+  safe operations, manual interventions and backup requirements; RAID
+  diagnostics also flag arrays configured in the Astra managed block that are
+  not active at boot (for example due to a missing member).
 - **Data-loss and failure behavior:** destructive commands are explicit and
   confirmed; `fsck --repair`, `mkfs`, partition/LVM/LUKS/RAID changes carry
   native tool risks (uncorrectable corruption or wrong device selection may
@@ -526,37 +565,54 @@ a separately configured GRUB/firmware password (see SECURITY.md).
   missing-utility paths, device disappearance, and account database
   backup/validation/tampered-backup/force-guard/corrupt-current/rollback
   recovery. `encrypted-root.sh` installs `lvm`, `luks` and `luks-lvm` layouts on
-  disposable UEFI disks, boots the LVM-root system directly and boots encrypted
-  systems through the initramfs LUKS prompt to verify mapper/crypttab/LVM/health.
+  disposable UEFI disks on amd64 and arm64, boots the LVM-root system directly
+  and boots encrypted systems through the initramfs LUKS prompt to verify
+  mapper/crypttab/LVM/health; with `ASTRA_SECUREBOOT=1` on amd64 it boots an
+  installed `luks-lvm` system under Secure Boot enforcement with fresh
+  Microsoft-keyed NVRAM and verifies the signed chain and unlock path.
+  `install-failure.sh` injects failures after each installer stage on a
+  free-space LUKS+LVM target with existing ESP/data partitions and verifies
+  cleanup (no mounts, inactive LUKS/VG, no temp keys), structured recovery
+  output, preserved existing partitions and preflight failures.
+  `recovery-storage.sh` damages separate `/boot` (and crypttab for `luks-lvm`)
+  on `lvm`/`luks`/`luks-lvm` installs, checks the no-key locked-LUKS failure,
+  repairs with `astra-boot-repair`, asserts layout/crypttab/initramfs/signed
+  chain output and boots each repaired system. `raid-persistence.sh` installs
+  once, then reboots with two disposable disks to create/persist a RAID1 array,
+  verify boot assembly and data, boot with one member missing (documented
+  inactive/manual or degraded reporting), and boot after restoring the member.
   `lvm.sh` with `LVM_TESTS=1`
   verifies LVM status, VG/LV activation/deactivation and mapper devices on the
   preserved fixture. The GRUB recovery harness (`grub-recovery.sh` +
   `grub-recovery-boot.py`) verifies recovery entry boot selection via
   `grub-reboot` and normal boot recovery. The interactive TUI's storage/user/
-  group/network actions use the same tested `astra-ctl` operations and are
-  covered by Rust unit tests and rendering tests; their interactive keystroke
-  flows are not separately serial-automated beyond the existing TUI
-  terminal/hand-off test.
+  group/network actions use the same tested `astra-ctl` operations; an installed
+  QEMU test drives the TUI storage view interactively over serial to validate
+  partition-create input rejection, Esc cancellation, a streamed read-only
+  recovery job and unchanged disk state, in addition to Rust unit/render tests.
 
 ## Architecture support policy
 
 - **amd64**: native Debian architecture; BIOS and UEFI ISO boot; installments
   support BIOS (`i386-pc`) and UEFI (`x86_64-efi`). Storage operations, the
-  LVM/encrypted-root install/boot tests (`lvm`, `luks`, `luks-lvm`) and the GRUB
+  LVM/encrypted-root install/boot tests (`lvm`, `luks`, `luks-lvm`), installer
+  failure injection/rollback, advanced boot repair per layout, RAID boot
+  persistence, Secure Boot with an encrypted `luks-lvm` root, and the GRUB
   recovery-entry boot-selection QEMU tests are amd64-UEFI-verified.
 - **arm64**: separate target built by foreign bootstrap; UEFI-only boot with
   GRUB `arm64-efi`, generic arm64 kernel and Debian firmware packages. Not
   every ARM64 device is supported: device-tree/board-specific firmware and
   boot flows are outside the generic UEFI image. Verification is performed in
-  QEMU with AAVMF/UEFI firmware; storage commands, `lvm2`, `cryptsetup-bin`,
-  `cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs`, `parted`,
-  `e2fsprogs` and `dosfstools` are packaged/present in the arm64 image and
-  compile/unit-verified. Destructive storage fixtures, LVM/encrypted-root boot and
-  recovery-entry boot selection are not separately run on arm64 (the kernel
-  and generic UEFI path are exercised by the arm64 install/live tests). The
-  signed Secure Boot chain design is unchanged for separate `/boot` (early
-  config searches the boot filesystem UUID), but arm64 encrypted-root Secure
-  Boot boot is not QEMU-verified in Cycle 7.
+  QEMU with AAVMF/UEFI firmware; standard ext4 and `lvm`/`luks`/`luks-lvm`
+  install+boot (separate `/boot`, ESP, initramfs unlock) are QEMU-verified on
+  arm64 with normal AAVMF firmware, and the same storage tooling is packaged
+  and unit-verified. Destructive CLI storage fixtures (partition/LVM/LUKS/RAID
+  lifecycle tests), installer failure injection, advanced boot repair, RAID
+  boot persistence, Secure Boot + encrypted root, and recovery-entry boot
+  selection are not separately run on arm64. The signed Secure Boot chain
+  design is unchanged for separate `/boot` (early config searches the boot
+  filesystem UUID), but arm64 Secure Boot with an encrypted root is not
+  QEMU-verified; physical hardware remains unverified.
 
 Compilation, ISO build, boot test, functional test and physical-hardware test
 are distinct levels of evidence and are tracked separately in

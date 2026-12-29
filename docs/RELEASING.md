@@ -14,16 +14,17 @@ A release candidate must state evidence honestly. The status matrix uses:
 | Secure Boot — arm64 installed + portable | Implemented + QEMU-verified | AAVMF Secure Boot enforcement, signed arm64 chain/kernel update, portable fallback, negative test |
 | Secure Boot — arm64 live ISO | Implemented + QEMU-verified | Signed arm64 live-build shim/GRUB chain booted under AAVMF Secure Boot with live selftest |
 | BIOS + UEFI installer, free/wipe modes, whole-disk safeguards | Implemented + QEMU-verified | Pre-write validation assertions, partition/data preservation, EFI preservation fixtures |
-| Bootloader recovery — UEFI and BIOS | Implemented + QEMU-verified | UEFI: 6 injected failures + explicit `--root` + wrong-root negative test; BIOS: 3 injected failures; each repaired disk boots to login |
+| Bootloader recovery — UEFI and BIOS | Implemented + QEMU-verified | UEFI: 6 injected failures + explicit `--root` + wrong-root negative test; advanced `lvm`/`luks`/`luks-lvm` separate-`/boot` damage, crypttab repair and locked-root no-key failure; BIOS: 3 injected failures; each repaired disk boots to login |
 | Hardware diagnostics (`hwinfo`, `--machine`, redaction) | Implemented + QEMU-verified | Live and installed tests check machine keys, mode 0600, MAC redaction, required sections |
 | Existing Debian dual-boot preservation | Implemented + QEMU-verified | Real Debian fixture; not physical Windows |
 | Windows/BitLocker coexistence | Preservation only (fixture) | Windows-like GPT fixture; **not** real Windows/BitLocker functional verification |
-| LVM/LUKS/RAID | LVM lifecycle/metadata, partition free/verify/resize/flags/type, LUKS keyslots/header and LVM-root/encrypted-root (`lvm`/`luks`/`luks-lvm`) install+boot QEMU-verified on amd64; RAID create/assemble/stop/degraded QEMU-verified on loop devices | LVM PV/VG/LV fixture preservation and `storage lvm` activation/deactivation tested; LVM-root and encrypted-root install+boot with separate `/boot` and initramfs unlock tested for `lvm`, `luks` and `luks-lvm`; LUKS format/open/close/add-key/change-key/kill-slot/header backup/verify/restore tested; RAID lifecycle/degraded tested on disposable loops |
-| Storage safety/recovery | Implemented + QEMU-verified (amd64 disposable disks) | fstab validation/atomic rollout/rollback, ext2/3/xfs/btrfs/vfat fsck/mkfs, partitions/GPT/MS-DOS, LUKS key privacy, LVM/LUKS/RAID lifecycle, recovery diagnostics, swap, account DB backup/restore, missing-utility/interrupted/device-disappearance paths; arm64 destructive fixture not run |
+| LVM/LUKS/RAID | LVM lifecycle/metadata, partition free/verify/resize/flags/type, LUKS keyslots/header, LVM-root/encrypted-root (`lvm`/`luks`/`luks-lvm`) install+boot, installer failure injection/rollback, advanced boot repair per layout, RAID create/assemble/stop/save-config/validate-config and boot persistence QEMU-verified; encrypted-root install+boot on amd64 and arm64 UEFI | LVM PV/VG/LV fixture preservation and `storage lvm` activation/deactivation tested; LVM-root and encrypted-root install+boot with separate `/boot` and initramfs unlock tested for `lvm`, `luks` and `luks-lvm` on amd64 and arm64 (arm64 normal AAVMF, Secure Boot off); LUKS format/open/close/add-key/change-key/kill-slot/header backup/verify/restore tested; RAID lifecycle/degraded tested on disposable loops and persistence across missing/restored-member reboots tested on disposable disks; arm64 destructive CLI storage fixtures not run |
+| Storage safety/recovery | Implemented + QEMU-verified (amd64 disposable disks) | fstab validation/atomic rollout/rollback, ext2/3/xfs/btrfs/vfat fsck/mkfs, partitions/GPT/MS-DOS, LUKS key privacy, LVM/LUKS/RAID lifecycle, structured read-only recovery diagnostics, swap, account DB backup/restore, missing-utility/interrupted/device-disappearance paths, installer failure-injection cleanup across nine stages and preflight failures, advanced boot repair for `lvm`/`luks`/`luks-lvm`; arm64 destructive CLI fixture not run |
+| Interactive TUI storage workflows | Implemented + unit-tested + QEMU-verified (amd64 UEFI) | Preview/confirm command specs for partition/LVM/LUKS/RAID operations, key-file-path-only LUKS handling, no passphrase in UI state; serial installed test validates storage view input rejection/cancel, streamed recovery job and unchanged disk table; not every destructive TUI confirmation is serial-automated |
 | GRUB recovery entry | Implemented + QEMU-verified (amd64 UEFI) | `grub-reboot` next-entry selection, `init=/bin/bash`, rw ext4, installed kernel/initramfs, persisted marker and normal boot recovery; passwordless physical console documented |
 | Physical hardware compatibility | **Expected-unverified** | No physical machine tested; checklists/template in [HARDWARE-TESTING.md](HARDWARE-TESTING.md) |
-| Disk encryption, firewall, custom Secure Boot signing | Partial | `luks`/`luks-lvm` installer layouts provide LUKS2 encrypted root with initramfs passphrase unlock (QEMU-verified amd64), and the `lvm` layout provides separate-`/boot` LVM root (QEMU-verified amd64); no TPM/remote unlock, firewall still not enabled, custom Secure Boot signing not implemented. Documented in [SECURITY.md](SECURITY.md) / [SECURE-BOOT.md](SECURE-BOOT.md) |
-| Release publishing job | Implemented; not exercised automatically | Tag-triggered workflow waits for all validation jobs; no tag/release created by Cycle 4 |
+| Disk encryption, firewall, custom Secure Boot signing | Partial | `luks`/`luks-lvm` installer layouts provide LUKS2 encrypted root with initramfs passphrase unlock (QEMU-verified on amd64 and arm64); Secure Boot + encrypted `luks-lvm` QEMU-verified on amd64 only; no TPM/automatic trusted unlock, firewall still not enabled, custom Secure Boot signing not implemented. Documented in [SECURITY.md](SECURITY.md) / [SECURE-BOOT.md](SECURE-BOOT.md) |
+| Release publishing job | Implemented; not exercised automatically | Tag-triggered workflow waits for all validation jobs; no tag/release created by Cycles 4–8 |
 
 The latest CI run and per-job evidence are recorded in
 [TESTING.md](TESTING.md); benchmark methodology/results are in
@@ -64,7 +65,12 @@ harness files and are never uploaded or published.
   (fixture preservation + `storage lvm` activation), disposable-disk storage
   safety/recovery fixtures, GRUB recovery-entry boot selection, Secure Boot on
   amd64 **and arm64** (live ISO, installed, kernel update, portable fallback,
-  negative fallback), UEFI and BIOS bootloader recovery;
+  negative fallback), UEFI and BIOS bootloader recovery, encrypted/LVM-root
+  install+boot on amd64 and arm64 (`lvm`, `luks`, `luks-lvm`), Secure Boot +
+  encrypted `luks-lvm` on amd64, installer failure injection/rollback across
+  nine stages and preflight failures, advanced storage boot repair per layout,
+  and RAID configuration persistence/normal/missing-member/restored-member boot
+  behavior;
 - `release-integrity` — downloads both ISO artifacts and runs
   `scripts/verify-release-artifacts.sh`, checking checksums, file sizes,
   buildinfo consistency with `VERSION`, source commit and
@@ -80,10 +86,11 @@ including `release-integrity`. No tag is created automatically.
    document accurately describe what is implemented, QEMU-verified, physically
    verified, expected-unverified and not implemented. Never claim physical
    hardware validation without recorded physical results; never claim real
-   Windows/BitLocker compatibility from fixtures; never claim LVM/LUKS/RAID
-   management beyond implemented/tested operations (LVM status/activate/
-   deactivate, LUKS format/open/close, RAID diagnostics); never claim Secure
-   Boot for unsigned paths.
+   Windows/BitLocker compatibility from fixtures; never claim LVM/LUKS/RAID or
+   boot-repair/encrypted-root management beyond the implemented and tested
+   operations recorded in `TESTING.md` (including the amd64-only Secure
+   Boot + encrypted `luks-lvm` scope and unverified physical/arm64 limits);
+   never claim Secure Boot for unsigned paths or TPM/automatic unlock.
 2. **Install requirements**: minimum RAM/free space, GPT/msdos requirements,
    UEFI/BIOS modes, ESP reuse, live-source/mounted-disk restrictions and arm64
    generic-UEFI scope are stated.
@@ -101,9 +108,10 @@ including `release-integrity`. No tag is created automatically.
    `HARDWARE-TESTING.md`; list known incompatible hardware only with evidence.
 6. **CI evidence**: ensure `main` is green at the candidate commit (unit,
    both ISO builds, all QEMU/portable/dual-boot/Windows-like/LVM/storage/
-   GRUB-recovery-entry/Secure Boot amd64+arm64/recovery/release-integrity
-   jobs) and record the CI run URL and final commit SHA in
-   `TESTING.md`/release notes.
+   GRUB-recovery-entry/Secure Boot amd64+arm64/recovery/encrypted-root amd64
+   and arm64/Secure Boot encrypted/installer failure/advanced boot repair/RAID
+   persistence/release-integrity jobs) and record the CI run URL and final
+   commit SHA in `TESTING.md`/release notes.
 7. **Build metadata and checksums**: confirm `VERSION` matches
    `astra-tui/Cargo.toml` and docs; download both architecture artifacts from
    the CI run into `dist/` and run:
@@ -114,10 +122,13 @@ including `release-integrity`. No tag is created automatically.
    verifies artifacts built from a specific commit.) Check `.buildinfo`
    includes `uefi_secure_boot=enabled` and the expected source commit.
 8. **Recovery evidence**: confirm UEFI + BIOS recovery jobs passed, signed
-   chain assertions passed, GRUB single-user recovery-entry boot selection
+   chain assertions passed, advanced boot repair for separate-`/boot`/LVM/LUKS/
+   LUKS+LVM layouts passed, GRUB single-user recovery-entry boot selection
    passed in QEMU, and document manual recovery instructions
-   (`astra-boot-repair --disk`/`--root`, storage/fstab/account recovery,
-   Secure Boot disable fallback) in the release notes/user guide.
+   (`astra-boot-repair --disk`/`--root --yes` with `--key-file` for LUKS,
+   storage/fstab/account recovery, `storage raid save-config`/`validate-config`
+   and boot-assembly behavior, Secure Boot disable fallback) in the release
+   notes/user guide.
 9. **Security review**: review `SECURITY.md` residual risks (coarse TUI root
    boundary, optional `--password` argv compatibility, no default encryption/
    firewall, upstream Debian Secure Boot keys, no formal pentest) and include
@@ -144,4 +155,4 @@ including `release-integrity`. No tag is created automatically.
 - Temporary test artifacts (`*test*`, `*.img`, fixture reports) are outside
   the published globs; `release-integrity` also rejects unexpected `astra-os-*`
   files in `dist/`.
-- No Git tag or GitHub release was created during Cycles 1–4.
+- No Git tag or GitHub release was created during Cycles 1–8.

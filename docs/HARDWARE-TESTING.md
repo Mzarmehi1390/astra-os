@@ -3,9 +3,9 @@
 Physical hardware validation cannot be completed inside QEMU. This kit is for
 a human tester with real hardware. **No physical-hardware result is claimed
 until it is recorded in the results template below or in a linked report.**
-Cycle 4 added the required diagnostic fields and machine-readable output, but
-no physical machine was available in the build environment; all automatic
-results in this repository come from QEMU.
+Cycle 4 added the required diagnostic fields and machine-readable output; no
+physical machine was available in the build environment; all automatic results
+in this repository (Cycles 1–8) come from QEMU.
 
 ## Evidence levels
 
@@ -211,14 +211,22 @@ input. Record driver binding, firmware messages and an actual functional test.
       boot asks for the LUKS2 passphrase (for encrypted layouts), root mounts
       on the expected mapper, `astra-ctl health`/`boot-status`/`storage luks
       diagnose` pass, and that no key file was copied to the target. Record
-      firmware-specific GRUB/unlock behavior; arm64 LVM/encrypted boot and
-      Secure Boot-enforced separate-`/boot`/encrypted layouts are currently
-      QEMU-unverified.
+      firmware-specific GRUB/unlock behavior. QEMU coverage: amd64 and arm64
+      UEFI for `lvm`/`luks`/`luks-lvm` (arm64 normal AAVMF, Secure Boot off);
+      Secure Boot + encrypted `luks-lvm` on amd64 only; TPM/automatic unlock is
+      not implemented.
+- [ ] On a disposable disk with two spare members, create a RAID1 array,
+      write data, run `sudo astra-ctl storage raid save-config --yes`, validate
+      with `validate-config`, reboot and verify boot assembly/data; repeat with
+      one member absent (record whether the array is inactive with an explicit
+      `/run/astra-raid-assemble.log` message or already degraded by udev) and
+      after restoring the member. Confirm unknown arrays are not assembled and
+      no degraded array is forced by the Astra assembler.
 - [ ] Verify `/etc/fstab` uses UUIDs and `/boot/efi` mounts on UEFI (and a
       separate `/boot` entry for non-standard layouts); run
       `astra-ctl storage fstab check`, read-only `sudo astra-ctl storage recover`
-      and, on a disposable/unmounted partition, read-only
-      `sudo astra-ctl storage fsck DEVICE` before considering
+      (inspect the structured report) and, on a disposable/unmounted partition,
+      read-only `sudo astra-ctl storage fsck DEVICE` before considering
       `--repair --yes`. Check `sudo astra-ctl user backup` and
       `sudo astra-ctl user backups` create a root-only validated account backup.
 - [ ] Boot the GRUB recovery shell entry (`init=/bin/bash`) once and confirm
@@ -245,18 +253,24 @@ input. Record driver binding, firmware messages and an actual functional test.
 
 - [ ] Boot a live ISO and run `sudo astra-ctl report /tmp/report.txt`;
       inspect errors and failed units.
-- [ ] Confirm `sudo astra-boot-repair --disk /dev/sdX` repairs a missing
-      `/boot/grub/grub.cfg`, invalid root UUID, broken initramfs reference,
-      missing kernel/initramfs (restored from the matching live system), missing
-      EFI loaders, interrupted bootloader installs, and BIOS GRUB boot code;
-      `--root /dev/sdX2` must reject a partition that is not an Astra root and
-      must refuse an ESP that belongs to a different disk.
+- [ ] Confirm `sudo astra-boot-repair --disk /dev/sdX --yes` (and `--root
+      /dev/sdX2 --yes`, `--key-file FILE --yes` for locked LUKS/LUKS+LVM roots)
+      repairs a missing `/boot/grub/grub.cfg`, invalid root UUID, broken
+      initramfs reference, missing kernel/initramfs (restored from the matching
+      live system), missing EFI loaders, interrupted bootloader installs, BIOS
+      GRUB boot code, and separate `/boot`/LVM/LUKS/LUKS+LVM layouts including
+      missing crypttab and initramfs verification; an interactive `y`/`N`
+      confirmation must leave the target unchanged on cancel; `--root /dev/sdX2`
+      must reject a partition that is not an Astra root and must refuse an ESP
+      that belongs to a different disk.
 - [ ] Verify firmware boot menu entries after installation (Astra entry and
       other OS entries preserved).
 - [ ] If booting fails: record the exact firmware message, whether GRUB
       appeared, `ls /boot` and `/boot/efi` contents via a live session, and
       whether `astra-boot-repair` restored boot (including `chain=signed` for
-      UEFI Secure Boot installs).
+      UEFI Secure Boot installs). Record whether Secure Boot was enabled and,
+      on encrypted layouts, whether the LUKS passphrase and physical console
+      recovery path worked; note any firmware key-database/driver limitation.
 
 ## Data collection commands
 
@@ -331,6 +345,9 @@ Installed (internal disk): PASS / FAIL / PARTIAL — notes:
 Portable USB (second machine if tested): PASS / FAIL / N/A — notes:
 Networking: wired DHCP/DNS/route/static PASS/FAIL; Wi-Fi PASS/FAIL/N/A — notes:
 Storage compatibility: PASS / FAIL / PARTIAL — notes:
+RAID persistence/recovery (config save/validate, boot assembly, missing/restored member): PASS / FAIL / N/A — notes:
+Secure Boot encrypted root (amd64 luks-lvm QEMU-verified; arm64 not combined): PASS / FAIL / N/A — notes:
+Installer failure/rollback observation (stage, cleanup state, recovery guidance): PASS / FAIL / N/A — notes:
 Disk health command (if run):
 Recovery test (BIOS/UEFI, scenario, chain=signed): PASS / FAIL / N/A — notes:
 Listening sockets / services observed:
@@ -342,4 +359,4 @@ Report files attached (human + machine hwinfo, report):
 ## Known incompatible / problematic hardware
 
 _None recorded yet; add entries only with concrete evidence. No physical
-hardware tests have been performed in Cycles 1–4._
+hardware tests have been performed in Cycles 1–8._
