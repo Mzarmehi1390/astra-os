@@ -574,7 +574,6 @@ wait_for_partition() {
     if [ -n "$disk" ]; then
       partprobe "$disk" >/dev/null 2>&1 || true
       if command -v partx >/dev/null 2>&1; then
-        partx -u "$disk" >/dev/null 2>&1 || true
         partx -a "$disk" >/dev/null 2>&1 || true
       fi
     else
@@ -582,7 +581,6 @@ wait_for_partition() {
       if [ -n "$parent" ]; then
         partprobe "/dev/$parent" >/dev/null 2>&1 || true
         if command -v partx >/dev/null 2>&1; then
-          partx -u "/dev/$parent" >/dev/null 2>&1 || true
           partx -a "/dev/$parent" >/dev/null 2>&1 || true
         fi
       fi
@@ -1092,7 +1090,7 @@ partition_and_format() {
         DATA_PART="$ROOT_PART"
       fi
     fi
-    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
     wait_for_partition "$ROOT_PART" "$DISK" || die "root/data partition $ROOT_PART did not appear"
     if [ -n "$BOOT_PART" ]; then
       wait_for_partition "$BOOT_PART" "$DISK" || die "boot partition $BOOT_PART did not appear"
@@ -1118,7 +1116,7 @@ partition_and_format() {
         run_step "Creating /boot partition in free space (${free_start_int}-${boot_end_mib} MiB)" \
           parted -s "$DISK" mkpart primary ext4 "${free_start_int}MiB" "${boot_end_mib}MiB"
       fi
-      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
       new_part_num=""
       for n in $(disk_partition_numbers "$DISK"); do
         case " $before_parts " in
@@ -1141,7 +1139,7 @@ partition_and_format() {
         run_step "Creating $STORAGE_LAYOUT partition in free space (${boot_end_mib}-${FREE_END} MiB)" \
           parted -s "$DISK" mkpart primary ext4 "${boot_end_mib}MiB" "$end_arg"
       fi
-      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
       new_part_num=""
       for n in $(disk_partition_numbers "$DISK"); do
         case " $after_boot_parts " in
@@ -1169,7 +1167,7 @@ partition_and_format() {
         run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
           parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "$end_arg"
       fi
-      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
       new_part_num=""
       for n in $(disk_partition_numbers "$DISK"); do
         case " $before_parts " in

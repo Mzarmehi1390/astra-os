@@ -47,7 +47,7 @@ brn_cleanup_ok() {
 
 brn_wait_cleanup_ok() {
   local mnt="${1:-/mnt/astra-boot-repair}" i
-  for i in $(seq 1 20); do
+  for i in $(seq 1 40); do
     if brn_cleanup_ok "$mnt" >/dev/null 2>&1; then return 0; fi
     sleep 0.25
   done

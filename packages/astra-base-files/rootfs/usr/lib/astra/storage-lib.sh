@@ -241,7 +241,6 @@ storage_wait_block() {
         partprobe "$parent" >/dev/null 2>&1 || true
       fi
       if command -v partx >/dev/null 2>&1; then
-        partx -u "$parent" >/dev/null 2>&1 || true
         partx -a "$parent" >/dev/null 2>&1 || true
       fi
     fi
@@ -260,55 +259,102 @@ storage_kernel_partition_numbers() {
   lsblk -nrpo PARTN "$1" 2>/dev/null | awk 'NF { print $1 }' | sort -n | tr '\n' ' '
 }
 
+# True when the on-disk table, kernel partitions, device nodes and partition
+# sizes all agree within the 2 MiB alignment tolerance.
+storage_partition_state_converged() {
+  local disk="$1" table_nums kernel_nums num start end size_mib rest node actual_bytes
+  table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
+  kernel_nums="$(storage_kernel_partition_numbers "$disk")"
+  [ "$table_nums" = "$kernel_nums" ] || return 1
+  while IFS=: read -r num start end size_mib rest; do
+    case "$num" in ''|*[!0-9]*) continue ;; esac
+    node="$(core_partition_path "$disk" "$num")"
+    [ -b "$node" ] || return 1
+    size_mib="${size_mib//[^0-9.]/}"
+    [ -n "$size_mib" ] || continue
+    actual_bytes="$(lsblk -bdn -o SIZE "$node" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "$actual_bytes" ] || return 1
+    awk -v a="$actual_bytes" -v m="$size_mib" 'BEGIN { e = m * 1048576; d = a - e; if (d < 0) d = -d; exit !(d <= 2 * 1048576) }' || return 1
+  done < <(parted -m -s "$disk" unit MiB print 2>/dev/null | awk -F: '$1 ~ /^[0-9]+$/')
+  return 0
+}
+
 # Bounded convergence between the on-disk partition table and the kernel view
-# (sysfs partition devices plus their /dev nodes). Stale or partly failed
-# partition rescans after parted operations are repaired with partprobe/partx
-# and udevadm settle rather than failing on a transient discovery race.
+# (sysfs partition devices plus their /dev nodes). A stale or partly failed
+# partition rescan after parted operations is repaired with an atomic
+# partprobe (BLKRRPART) plus targeted partx add/delete of missing or extra
+# partition numbers and udevadm settle. Avoid `partx -u` here: it deletes and
+# re-adds every partition, which can race with udev probing and drop one.
 storage_refresh_partition_table() {
-  local disk="$1" attempts="${2:-40}" i settle_timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" num node ok
-  local table_nums kernel_nums
+  local disk="$1" attempts="${2:-40}" i settle_timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" num node
+  local table_nums kernel_nums missing extra
   for i in $(seq 1 "$attempts"); do
-    if command -v partprobe >/dev/null 2>&1; then
-      partprobe "$disk" >/dev/null 2>&1 || true
-    fi
-    if command -v partx >/dev/null 2>&1; then
-      partx -u "$disk" >/dev/null 2>&1 || true
-      partx -a "$disk" >/dev/null 2>&1 || true
+    if storage_partition_state_converged "$disk"; then
+      return 0
     fi
     if command -v udevadm >/dev/null 2>&1; then
       udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
     fi
     table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
     kernel_nums="$(storage_kernel_partition_numbers "$disk")"
-    if [ "$table_nums" = "$kernel_nums" ]; then
-      ok=1
+    if [ "$table_nums" != "$kernel_nums" ]; then
+      if command -v partprobe >/dev/null 2>&1; then
+        partprobe "$disk" >/dev/null 2>&1 || true
+      fi
+      if command -v udevadm >/dev/null 2>&1; then
+        udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+      fi
+      table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
+      kernel_nums="$(storage_kernel_partition_numbers "$disk")"
+      if [ "$table_nums" != "$kernel_nums" ] && command -v partx >/dev/null 2>&1; then
+        for num in $table_nums; do
+          case " $kernel_nums " in
+            *" $num "*) ;;
+            *) partx -a --nr "$num:$num" "$disk" >/dev/null 2>&1 || true ;;
+          esac
+        done
+        for num in $kernel_nums; do
+          case " $table_nums " in
+            *" $num "*) ;;
+            *) partx -d --nr "$num:$num" "$disk" >/dev/null 2>&1 || true ;;
+          esac
+        done
+        if command -v udevadm >/dev/null 2>&1; then
+          udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+        fi
+      fi
+    else
+      # Partition numbers agree, but a node or size is stale. Re-emit change
+      # events for missing nodes first (cheap), otherwise force a full
+      # atomic partition-table re-read for size changes.
+      missing=""
       for num in $table_nums; do
         node="$(core_partition_path "$disk" "$num")"
-        if [ ! -b "$node" ]; then
-          ok=0
-          break
-        fi
+        if [ ! -b "$node" ]; then missing="$missing $num"; fi
       done
-      if [ "$ok" -eq 1 ]; then
-        return 0
-      fi
-      # The kernel knows the partition but the /dev node is missing: ask udev
-      # to re-emit change events for the disk and settle them.
-      if command -v udevadm >/dev/null 2>&1; then
-        udevadm trigger --action=change --sysname-match="$(basename "$disk")*" >/dev/null 2>&1 || true
-        udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+      if [ -n "$missing" ]; then
+        if command -v udevadm >/dev/null 2>&1 && [ "$i" -lt 4 ]; then
+          for num in $missing; do
+            node="$(core_partition_path "$disk" "$num")"
+            udevadm trigger --action=change --sysname-match="$(basename "$node")" >/dev/null 2>&1 || true
+          done
+          udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+        elif command -v partprobe >/dev/null 2>&1; then
+          partprobe "$disk" >/dev/null 2>&1 || true
+          if command -v udevadm >/dev/null 2>&1; then
+            udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+          fi
+        fi
+      elif command -v partprobe >/dev/null 2>&1; then
+        partprobe "$disk" >/dev/null 2>&1 || true
+        if command -v udevadm >/dev/null 2>&1; then
+          udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+        fi
       fi
     fi
     sleep 0.25
   done
-  table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
-  kernel_nums="$(storage_kernel_partition_numbers "$disk")"
-  [ "$table_nums" = "$kernel_nums" ] || return 1
-  for num in $table_nums; do
-    node="$(core_partition_path "$disk" "$num")"
-    [ -b "$node" ] || return 1
-  done
-  return 0
+  storage_partition_state_converged "$disk"
 }
 
 storage_is_whole_disk_type() {

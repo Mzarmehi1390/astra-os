@@ -74,10 +74,15 @@ cleanup() {
       umount -R -l "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
     fi
   fi
-  if [ -n "$ACTIVATED_VG" ]; then
-    local deact_attempt
+  local deact_vg="$ACTIVATED_VG" deact_attempt
+  if [ -z "$deact_vg" ] && [ "$OPENED_LUKS" -eq 1 ] && [ -n "$VG_DETECTED" ]; then
+    # udev may have auto-activated the VG when the LUKS mapping appeared;
+    # deactivate it before closing the mapping we opened.
+    deact_vg="$VG_DETECTED"
+  fi
+  if [ -n "$deact_vg" ]; then
     for deact_attempt in $(seq 1 10); do
-      if vgchange --config "$STORAGE_LVM_CONFIG" -an "$ACTIVATED_VG" >/dev/null 2>&1; then
+      if vgchange --config "$STORAGE_LVM_CONFIG" -an "$deact_vg" >/dev/null 2>&1; then
         break
       fi
       sleep 0.5
