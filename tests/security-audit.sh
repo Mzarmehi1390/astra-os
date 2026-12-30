@@ -306,7 +306,7 @@ grep -qF 'system_process_mutations_guard' "$SLIB_SYS" || err "process management
 grep -qF 'refusing to act on PID 1' "$SLIB_SYS" || err "process management can act on PID 1 unexpectedly"
 grep -qF 'system_require_root' "$SLIB_SYS" || err "system-lib lacks root privilege checks"
 grep -qF 'system_confirm' "$SLIB_SYS" || err "system-lib lacks confirmation guard for disruptive actions"
-if grep -qE 'nmcli[^#]*(-s|--show-secrets)' "$SLIB_SYS"; then
+if grep -qE 'nmcli[^#|]*[[:space:]](-s|--show-secrets)([[:space:]]|$)' "$SLIB_SYS"; then
   err "network commands may request secret fields from nmcli"
 else
   ok "network commands never request nmcli secret fields"
@@ -317,7 +317,7 @@ else
   ok "Wi-Fi passwords are supplied to nmcli via stdin (--ask), never argv"
 fi
 grep -qF 'printf '\''%s\n'\'' "$password" | nmcli' "$SLIB_SYS" || err "Wi-Fi connect does not feed password via stdin"
-grep -qF '--password-stdin' "$SLIB_SYS" || err "Wi-Fi connect lacks stdin password mode"
+grep -qF -- '--password-stdin' "$SLIB_SYS" || err "Wi-Fi connect lacks stdin password mode"
 grep -qF 'unset password' "$SLIB_SYS" || err "Wi-Fi password variable is not cleared after use"
 if grep -qE '(cat|printf)[^#]*system-connections.*(conf|psk)' "$SLIB_SYS"; then
   err "network commands may print profile credential files"
@@ -344,7 +344,7 @@ grep -qF 'chmod 0600' "$SLIB_SYS" || err "system-lib temporary files lack privat
 grep -qF 'mktemp -d /run/astra-network-restore' "$SLIB_SYS" || err "network restore staging directory is not private"
 grep -qF 'mktemp -d /run/astra-config-restore' "$SLIB_SYS" || err "config restore staging directory is not private"
 grep -qF 'password via stdin' astra-tui/src/app.rs || err "TUI Wi-Fi helper does not document stdin password handling"
-grep -qF '--password-stdin' astra-tui/src/app.rs || err "TUI Wi-Fi helper does not use stdin password mode"
+grep -qF -- '--password-stdin' astra-tui/src/app.rs || err "TUI Wi-Fi helper does not use stdin password mode"
 if grep -qE 'display[^\n]*\{password\}' astra-tui/src/app.rs; then
   err "TUI Wi-Fi job display may include the password"
 else
