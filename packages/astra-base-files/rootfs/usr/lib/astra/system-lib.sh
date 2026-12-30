@@ -1517,7 +1517,7 @@ system_package_cli() {
       done
       system_valid_pkg "$pkg" || { echo "astra-ctl package $sub: valid package name required" >&2; return 2; }
       system_require_root package || return 1
-      dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || {
+      dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'ok installed$' || {
         echo "astra-ctl package $sub: package '$pkg' is not installed" >&2; return 1;
       }
       system_confirm "$yes" "Run 'apt-mark $sub $pkg'?" || return 1
