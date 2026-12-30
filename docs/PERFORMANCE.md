@@ -7,8 +7,10 @@ measurements were recorded in the CI validation run for product-code commit
 `4e844b6` (a follow-up documentation commit changed no benchmark-affecting
 code). Cycle 8 measurements were recorded in the green Cycle 8 CI validation
 run for product-code commit `c4d220c`; Cycle 9 re-measured the same unchanged
-package set and binaries in the Cycle 9 validation run for commit `6815dcb`
-(see "Cycle 9 measured results" below). Nothing is estimated or hard-coded in
+package set and binaries in the Cycle 9 validation run for commit `6815dcb`;
+Cycle 10 re-measured the same package set, enabled units and changed `astra-tui`
+binary in the Cycle 10 validation run for commit `2a12872` (see "Cycle 10
+measured results" below). Nothing is estimated or hard-coded in
 the product; `astra-bench` reads `/proc`,
 `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui` binary.
 
@@ -42,14 +44,41 @@ Control Center TUI views/workflows in the existing Rust binary:
 
 ### Cycle 10 measured results
 
-Cycle 10 package, unit, memory, idle-CPU, boot and TUI metrics are collected in
-the Cycle 10 validation run (amd64/arm64 installed systems, QEMU TCG, same
-harness); the measured values are appended here after the validation run
-completes. The Cycle 9 table below remains the last recorded full baseline
-(363/361 packages, 36 installed / 37 live enabled units, 13–14 running
-services, 0 failed units). Cycle 10 introduces no daemon, package or enabled
-service and therefore does not change the boot/service/memory envelope; the
-only expected size change is the larger `astra-tui` binary (new TUI code).
+Measured by `astra-bench` inside the installed Cycle 10 CI QEMU systems
+(amd64 BIOS/UEFI and arm64 UEFI, 2 vCPUs, 2048 MiB, TCG) in the validation run
+for commit `2a12872` (run
+https://github.com/Mzarmehi1390/astra-os/actions/runs/52788243410); the live
+benchmark jobs passed separately. Package, unit and service-envelope values are
+unchanged from Cycle 9; the `astra-tui` binary grew because of the new process,
+service, network, package and recovery workflows:
+
+| Metric | Cycle 9 baseline | Cycle 10 measured |
+|---|---:|---:|
+| amd64 installed packages / `dpkg` size | 363 / 1,452,691 KiB | 363 / 1,452,691 KiB |
+| arm64 installed packages / `dpkg` size | 361 / 1,831,026 KiB | 361 / 1,831,026 KiB |
+| amd64 installed root used | 1,676,504 KiB | 1,676,168–1,677,540 KiB |
+| arm64 installed root used | 2,186,852 KiB | 2,186,380–2,187,016 KiB |
+| amd64 installed memory used | 238,196 KiB (11.8 %) | 243,988–254,020 KiB (12.1–12.6 %) |
+| arm64 installed memory used | 169,212 KiB (8.4 %) | 160,492–162,184 KiB (8.0–8.1 %) |
+| amd64 installed idle CPU median | 1.47 % (0.98–6.73 %) | 0.99–1.47 % (0.98–2.43 %, 5 samples) |
+| arm64 installed idle CPU median | 1.46 % (0.98–1.47 %) | 1.94 % (0.98–5.37 %, 5 samples) |
+| Running services (installed) | 13 amd64 / 14 arm64 | 13 both |
+| Enabled units (installed) / failed units | 36 / 0 | 36 / 0 both |
+| `astra-tui` binary (amd64 / arm64) | 1,262,688 B / 1,184,792 B | 1,338,816 B / 1,250,328 B |
+| `astra-tui --check` (amd64 / arm64) | 26 ms / 13 ms | 17–19 ms / 23 ms |
+| Headless render selftest (amd64 / arm64) | 6.6 s / 3.2 s | 4.1–4.3 s / 5.9–6.0 s |
+| Terminal spawn / round-trip (amd64 / arm64) | 42 / 10 ms, 22 / 10 ms | 24–34 / 10 ms, 30–39 / 10 ms |
+| Installed boot time (QEMU TCG, amd64 / arm64) | 32.7 s / 17.1 s | 23.4–25.5 s / 26.5–26.7 s (host TCG variance) |
+
+Package counts, `dpkg` footprint, enabled units, running services and failed
+state are unchanged: Cycle 10 adds no package, daemon, timer or enabled unit.
+The `astra-tui` binary increase (+76,128 B amd64, +65,536 B arm64) is code-only
+Rust data for the new views and job cancellation; startup, render and terminal
+timings remain within their targets and host TCG variance, idle CPU stays in
+the settled band and no performance constraint was weakened. The arm64 live
+benchmark also passed (`boot_time_status=incomplete`/`unavailable` as expected
+for the live medium; 361 packages, 37 live enabled units, 12 running services,
+0 failed).
 
 ## Cycle 9 changes
 

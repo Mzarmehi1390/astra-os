@@ -134,10 +134,17 @@ skipped.
 
 ## Current status
 
-_Cycle 10 validation evidence: the Cycle 10 code/test commit is validated by the
-full CI pipeline (31 validation checks expected, `Publish GitHub release`
-skipped on branch pushes; the exact final commit/run and job results are
-recorded in the Cycle 10 completion report; no tag, release or RC was created).
+_Cycle 10 validation evidence: the Cycle 10 code/test commit `2a12872` passed
+unit/static validation, both ISO builds, the amd64 installed-system suite
+(`QEMU installation tests (amd64)`, 41m32s, BIOS/UEFI wipe and free-space
+installs with the Cycle 10 CLI/TUI tests and installed benchmarks) and the
+arm64 installed-system suite (`QEMU validation (arm64)`, 29m54s, UEFI wipe and
+free-space installs with the same suite and benchmarks), together with all
+other amd64/arm64 QEMU validation jobs in run
+https://github.com/Mzarmehi1390/astra-os/actions/runs/52788243410 (30 passed,
+`Publish GitHub release` skipped on branch pushes; the unrelated pre-existing
+`Installer failure matrix (lvm, amd64 UEFI)` stage-timing flake was re-run on
+the documentation commit; no tag, release or RC was created).
 Cycle 10 closes operational management gaps across process, service,
 NetworkManager, package and configuration-recovery areas. Evidence levels:
 **implemented + unit-tested** (`system-lib.sh` validation/parser helpers in
