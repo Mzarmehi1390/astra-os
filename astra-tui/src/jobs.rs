@@ -2,14 +2,67 @@
 //! operations (APT, NetworkManager, systemd, maintenance tasks).
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 #[derive(Debug)]
 pub enum JobEvent {
     Line(String),
     Finished(Result<i32, String>),
+}
+
+/// Cancellation handle for a running background job. Jobs run in their own
+/// process group so cancellation terminates the command and all children.
+#[derive(Clone, Debug)]
+pub struct JobHandle {
+    cancelled: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    pid: Arc<AtomicI32>,
+}
+
+impl JobHandle {
+    pub fn cancel(&self) {
+        if self.cancelled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let pid = self.pid.load(Ordering::SeqCst);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGTERM);
+            }
+        }
+        let finished = Arc::clone(&self.finished);
+        let pid_arc = Arc::clone(&self.pid);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(2000));
+            if !finished.load(Ordering::SeqCst) {
+                let pid = pid_arc.load(Ordering::SeqCst);
+                if pid > 0 {
+                    unsafe {
+                        libc::kill(-(pid as i32), libc::SIGKILL);
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub fn test_handle() -> Self {
+        JobHandle {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            finished: Arc::new(AtomicBool::new(true)),
+            pid: Arc::new(AtomicI32::new(-1)),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -86,9 +139,10 @@ fn forward_lines<R: Read + Send + 'static>(reader: R, tx: Sender<JobEvent>) {
     }
 }
 
-/// Start a job in a worker thread. Returns a receiver for its events, or an
-/// error if administrative privileges are required but unavailable.
-pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
+/// Start a job in a worker thread. Returns a receiver for its events and a
+/// cancellation handle, or an error if administrative privileges are required
+/// but unavailable.
+pub fn spawn_job(spec: JobSpec) -> Result<(Receiver<JobEvent>, JobHandle), String> {
     let is_root = unsafe { libc::geteuid() } == 0;
     if spec.privileged && !is_root && !sudo_without_password() {
         return Err(
@@ -97,6 +151,14 @@ pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
         );
     }
 
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let pid_arc = Arc::new(AtomicI32::new(-1));
+    let handle = JobHandle {
+        cancelled: Arc::clone(&cancelled),
+        finished: Arc::clone(&finished),
+        pid: Arc::clone(&pid_arc),
+    };
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut command = if spec.privileged && !is_root {
@@ -113,14 +175,28 @@ pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
             .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        unsafe {
+            command.pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
 
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
+                finished.store(true, Ordering::SeqCst);
                 let _ = tx.send(JobEvent::Finished(Err(format!("cannot start {}: {e}", spec.program))));
                 return;
             }
         };
+        let child_pid = child.id() as i32;
+        pid_arc.store(child_pid, Ordering::SeqCst);
+        if cancelled.load(Ordering::SeqCst) {
+            unsafe {
+                libc::kill(-child_pid, libc::SIGTERM);
+            }
+        }
 
         if let Some(input) = spec.stdin.as_ref() {
             if let Some(mut stdin) = child.stdin.take() {
@@ -143,18 +219,23 @@ pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
 
         let result = match child.wait() {
             Ok(status) => {
-                let code = status.code();
-                if status.success() {
-                    Ok(code.unwrap_or(0))
-                } else if let Some(c) = code {
-                    let _ = tx.send(JobEvent::Line(format!("Command exited with status {c}.")));
-                    Ok(c)
+                if cancelled.load(Ordering::SeqCst) {
+                    Err("Cancelled by user.".to_string())
                 } else {
-                    Err("Command was terminated by a signal.".to_string())
+                    let code = status.code();
+                    if status.success() {
+                        Ok(code.unwrap_or(0))
+                    } else if let Some(c) = code {
+                        let _ = tx.send(JobEvent::Line(format!("Command exited with status {c}.")));
+                        Ok(c)
+                    } else {
+                        Err("Command was terminated by a signal.".to_string())
+                    }
                 }
             }
             Err(e) => Err(format!("failed waiting for {}: {e}", spec.program)),
         };
+        finished.store(true, Ordering::SeqCst);
 
         for reader in readers {
             let _ = reader.join();
@@ -162,13 +243,18 @@ pub fn spawn_job(spec: JobSpec) -> Result<Receiver<JobEvent>, String> {
         let _ = tx.send(JobEvent::Finished(result));
     });
 
-    Ok(rx)
+    Ok((rx, handle))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    #[test]
+    fn sanitizer_strips_control_characters() {
+        assert_eq!(sanitize_line("  hello\u{1b}[0m  \n"), "  hello[0m");
+        assert_eq!(sanitize_line("plain\r"), "plain");
+    }
 
     #[test]
     fn job_streams_output_and_exit_code() {
@@ -179,7 +265,7 @@ mod tests {
             &["-c", "echo ASTRA_JOB_LINE; echo err-line >&2; exit 3"],
             false,
         );
-        let rx = spawn_job(spec).unwrap();
+        let (rx, _handle) = spawn_job(spec).unwrap();
         let mut lines = Vec::new();
         let mut finished = None;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -198,7 +284,7 @@ mod tests {
     #[test]
     fn missing_program_is_reported() {
         let spec = JobSpec::new("Missing", "missing", "/no/such/program-astra", &[], false);
-        let rx = spawn_job(spec).unwrap();
+        let (rx, _handle) = spawn_job(spec).unwrap();
         let mut finished = None;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline && finished.is_none() {
@@ -210,15 +296,27 @@ mod tests {
     }
 
     #[test]
-    fn sanitizer_strips_control_characters() {
-        assert_eq!(sanitize_line("  hello\u{1b}[0m  \n"), "  hello[0m");
-        assert_eq!(sanitize_line("plain\r"), "plain");
+    fn job_cancel_terminates_process_group() {
+        let spec = JobSpec::new("Cancel test", "sh -c sleep", "sh", &["-c", "sleep 30"], false);
+        let (rx, handle) = spawn_job(spec).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        handle.cancel();
+        assert!(handle.is_cancelled());
+        let mut finished = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && finished.is_none() {
+            if let Ok(JobEvent::Finished(r)) = rx.recv_timeout(Duration::from_millis(100)) {
+                finished = Some(r);
+            }
+        }
+        let result = finished.expect("cancelled job did not finish promptly");
+        assert!(result.as_ref().err().map(|e| e.contains("Cancelled")).unwrap_or(false), "result: {result:?}");
     }
 
     #[test]
     fn job_feeds_stdin_to_process() {
         let spec = JobSpec::new("Stdin test", "cat", "cat", &[], false).with_stdin("astra-secret\n");
-        let rx = spawn_job(spec).unwrap();
+        let (rx, _handle) = spawn_job(spec).unwrap();
         let mut lines = Vec::new();
         let mut finished = None;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

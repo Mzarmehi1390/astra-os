@@ -79,12 +79,15 @@ pub fn hardware_lines(info: &SystemInfo) -> Vec<String> {
     lines
 }
 
-pub const MAINTENANCE_ACTIONS: [(&str, &str); 15] = [
+pub const MAINTENANCE_ACTIONS: [(&str, &str); 18] = [
     ("update", "Update package lists"),
     ("upgrade", "Upgrade installed packages"),
     ("clean", "Clean APT package cache"),
     ("autoremove", "Remove unused automatically installed packages"),
     ("repair", "Repair package state (dpkg configure / apt fix)"),
+    ("config-backup", "Back up critical system configuration (mode 0600 archive)"),
+    ("config-verify", "Check configuration completeness (boot, fstab, packages, first-boot)"),
+    ("network-backup", "Back up NetworkManager profiles (contains credentials; mode 0600)"),
     ("boot", "Boot and failure diagnostics (failed units, boot files, journal)"),
     ("storage", "Storage and filesystem check (fstab and mounts)"),
     ("logs", "View recent system errors (journal)"),

@@ -34,6 +34,15 @@ impl WifiNetwork {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedConnection {
+    pub name: String,
+    pub uuid: String,
+    pub kind: String,
+    pub device: String,
+    pub autoconnect: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServiceRow {
     pub unit: String,
     pub active: String,
@@ -165,6 +174,82 @@ pub struct ProcessRow {
     pub rss_kb: u64,
     pub state: String,
     pub command: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessTreeRow {
+    pub depth: usize,
+    pub row: ProcessRow,
+}
+
+/// Case-insensitive process filter over PID, user, state and command.
+pub fn filter_processes(rows: &[ProcessRow], filter: &str) -> Vec<ProcessRow> {
+    let needle = filter.trim().to_lowercase();
+    if needle.is_empty() {
+        return rows.to_vec();
+    }
+    rows.iter()
+        .filter(|p| {
+            p.command.to_lowercase().contains(&needle)
+                || p.user.to_lowercase().contains(&needle)
+                || p.pid.to_string() == needle
+                || p.state.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Build a deterministic process tree (roots first, children sorted by PID).
+pub fn build_process_tree(rows: &[ProcessRow]) -> Vec<ProcessTreeRow> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut by_pid: BTreeMap<u32, &ProcessRow> = BTreeMap::new();
+    for row in rows {
+        by_pid.insert(row.pid, row);
+    }
+    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut roots: BTreeSet<u32> = BTreeSet::new();
+    for row in rows {
+        if row.ppid == 0 || !by_pid.contains_key(&row.ppid) || row.ppid == row.pid {
+            roots.insert(row.pid);
+        } else {
+            children.entry(row.ppid).or_default().push(row.pid);
+        }
+    }
+    for list in children.values_mut() {
+        list.sort_unstable();
+    }
+    let mut out = Vec::new();
+    let mut visited = BTreeSet::new();
+    fn visit(
+        pid: u32,
+        depth: usize,
+        by_pid: &BTreeMap<u32, &ProcessRow>,
+        children: &BTreeMap<u32, Vec<u32>>,
+        visited: &mut BTreeSet<u32>,
+        out: &mut Vec<ProcessTreeRow>,
+    ) {
+        if depth > 32 || !visited.insert(pid) {
+            return;
+        }
+        if let Some(row) = by_pid.get(&pid) {
+            out.push(ProcessTreeRow { depth, row: (*row).clone() });
+        }
+        if let Some(kids) = children.get(&pid) {
+            for kid in kids {
+                visit(*kid, depth + 1, by_pid, children, visited, out);
+            }
+        }
+    }
+    for root in &roots {
+        visit(*root, 0, &by_pid, &children, &mut visited, &mut out);
+    }
+    // Processes in cyclic parent relationships are still listed deterministically.
+    for pid in by_pid.keys() {
+        if !visited.contains(pid) {
+            visit(*pid, 0, &by_pid, &children, &mut visited, &mut out);
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -320,6 +405,30 @@ pub fn split_nmcli_terse(line: &str) -> Vec<String> {
     }
     fields.push(current);
     fields
+}
+
+/// Parse `nmcli -t -f NAME,UUID,TYPE,DEVICE,AUTOCONNECT connection show`.
+pub fn parse_nmcli_connections(text: &str) -> Vec<SavedConnection> {
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let f = split_nmcli_terse(line);
+        if f.len() < 5 {
+            continue;
+        }
+        let name = f[0].trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        out.push(SavedConnection {
+            name,
+            uuid: f[1].trim().to_string(),
+            kind: f[2].trim().to_string(),
+            device: f[3].trim().to_string(),
+            autoconnect: f[4].trim().to_string(),
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
 }
 
 /// Parse `nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status`.
@@ -868,6 +977,159 @@ pub fn validate_optional_ipv4(value: &str) -> Result<(), String> {
     }
 }
 
+pub fn validate_ipv6(addr: &str) -> Result<(), String> {
+    let addr = addr.trim();
+    if addr.is_empty() || addr.len() > 45 {
+        return Err("Enter an IPv6 address such as 2001:db8::10.".into());
+    }
+    if !addr.contains(':') {
+        return Err("IPv6 addresses contain colons (for example 2001:db8::10).".into());
+    }
+    if addr.contains(":::") || addr.matches("::").count() > 1 {
+        return Err("Invalid IPv6 address compression.".into());
+    }
+    if addr.starts_with(':') && !addr.starts_with("::") {
+        return Err("Invalid IPv6 address.".into());
+    }
+    if addr.ends_with(':') && !addr.ends_with("::") {
+        return Err("Invalid IPv6 address.".into());
+    }
+    if !addr
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+    {
+        return Err("IPv6 addresses use hexadecimal digits, colons and optional dotted IPv4.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_ipv6_cidr(value: &str) -> Result<(), String> {
+    let value = value.trim();
+    let (addr, prefix) = value
+        .split_once('/')
+        .ok_or_else(|| "Enter an IPv6 address with prefix length, for example 2001:db8::10/64.".to_string())?;
+    validate_ipv6(addr)?;
+    if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_digit()) {
+        return Err("IPv6 prefix length must be 0-128.".into());
+    }
+    let prefix = prefix.parse::<u16>().map_err(|_| "IPv6 prefix length must be 0-128.".to_string())?;
+    if prefix > 128 {
+        return Err("IPv6 prefix length must be 0-128.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_dns_list(value: &str) -> Result<String, String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in value.split(|c: char| c == ',' || c.is_whitespace()) {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if validate_ipv4(entry).is_err() && validate_ipv6(entry).is_err() {
+            return Err(format!("'{entry}' is not a valid DNS server address."));
+        }
+        if !out.iter().any(|e| e == entry) {
+            out.push(entry.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("Enter one or more DNS server addresses separated by spaces or commas.".into());
+    }
+    Ok(out.join(" "))
+}
+
+pub fn validate_connection_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 128 {
+        return Err("Connection names must be 1-128 characters.".into());
+    }
+    if name.starts_with('-') || name.chars().any(|c| c.is_control()) {
+        return Err("Connection names must not start with '-' or contain control characters.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_unit_name(unit: &str) -> Result<(), String> {
+    if unit.is_empty() || unit.len() > 256 {
+        return Err("Unit names must be 1-256 characters.".into());
+    }
+    let mut chars = unit.chars();
+    let first = chars.next().unwrap_or(' ');
+    if !first.is_ascii_alphanumeric() {
+        return Err("Unit names start with a letter or digit.".into());
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | ':' | '-')) {
+        return Err("Unit names use letters, digits, '_', '.', '@', ':' and '-'.".into());
+    }
+    if unit.contains("..") {
+        return Err("Unit names must not contain '..'.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_ping_host(host: &str) -> Result<(), String> {
+    let host = host.trim();
+    if host.is_empty() || host.len() > 253 {
+        return Err("Enter a hostname or IP address.".into());
+    }
+    if validate_ipv4(host).is_ok() || validate_ipv6(host).is_ok() {
+        return Ok(());
+    }
+    if host.starts_with('-') || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return Err("Invalid hostname.".into());
+    }
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        return Err("Hostnames use letters, digits, '-' and '.'.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_signal_name(value: &str) -> Result<String, String> {
+    let signal = value.trim().to_ascii_uppercase();
+    let signal = signal.strip_prefix("SIG").unwrap_or(&signal).to_string();
+    if matches!(
+        signal.as_str(),
+        "TERM" | "KILL" | "HUP" | "INT" | "USR1" | "USR2" | "CONT" | "STOP"
+    ) {
+        Ok(signal)
+    } else {
+        Err("Signal must be TERM, KILL, HUP, INT, USR1, USR2, CONT or STOP.".into())
+    }
+}
+
+pub fn validate_nice_value(value: &str) -> Result<(), String> {
+    let value = value.trim();
+    match value.parse::<i16>() {
+        Ok(v) if (-20..=19).contains(&v) => Ok(()),
+        _ => Err("Niceness must be an integer from -20 to 19.".into()),
+    }
+}
+
+pub fn validate_profile_spec(value: &str) -> Result<(String, String, String), String> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    if parts.len() != 3 {
+        return Err("Enter 'NAME TYPE DEVICE' (for example office ethernet eth0).".into());
+    }
+    let (name, kind, device) = (parts[0], parts[1], parts[2]);
+    validate_connection_name(name)?;
+    if !matches!(kind, "ethernet" | "wifi") {
+        return Err("Connection type must be ethernet or wifi.".into());
+    }
+    if device.is_empty()
+        || device.len() > 16
+        || !device.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+        || !device
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return Err("Device must be an interface name such as eth0.".into());
+    }
+    Ok((name.to_string(), kind.to_string(), device.to_string()))
+}
+
 const RESERVED_USERNAMES: [&str; 19] = [
     "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy",
     "www-data", "backup", "list", "irc", "_apt", "nobody", "systemd-network",
@@ -1254,5 +1516,75 @@ mod tests {
         assert!(!rows[2].is_mounted());
         assert!(rows[3].is_mounted());
         assert_eq!(rows[3].safe_unmount_target().as_deref(), Some("/mnt/data"));
+    }
+
+    #[test]
+    fn nmcli_connections_parse_escaped_names() {
+        let rows = parse_nmcli_connections(
+            "Wired connection 1:1111-aaaa:802-3-ethernet:eth0:yes\n\
+             Office\\:Guest:2222-bbbb:802-11-wireless::no\n\
+             malformed\n",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "Office:Guest");
+        assert_eq!(rows[0].kind, "802-11-wireless");
+        assert_eq!(rows[0].autoconnect, "no");
+        assert_eq!(rows[1].name, "Wired connection 1");
+        assert_eq!(rows[1].device, "eth0");
+    }
+
+    #[test]
+    fn process_filter_tree_and_zombie_detection() {
+        let rows = vec![
+            ProcessRow { pid: 2, ppid: 1, user: "root".into(), cpu: 0.0, mem: 0.0, rss_kb: 1, state: "S".into(), command: "kthreadd".into() },
+            ProcessRow { pid: 10, ppid: 1, user: "astra".into(), cpu: 1.0, mem: 2.0, rss_kb: 100, state: "S".into(), command: "bash".into() },
+            ProcessRow { pid: 11, ppid: 10, user: "astra".into(), cpu: 0.1, mem: 0.1, rss_kb: 10, state: "Z".into(), command: "sleep".into() },
+            ProcessRow { pid: 12, ppid: 10, user: "astra".into(), cpu: 0.1, mem: 0.1, rss_kb: 10, state: "R".into(), command: "ps".into() },
+        ];
+        let filtered = filter_processes(&rows, "ASTRA");
+        assert_eq!(filtered.len(), 3);
+        assert_eq!(filter_processes(&rows, "11").len(), 1);
+        assert_eq!(filter_processes(&rows, "").len(), 4);
+        let tree = build_process_tree(&rows);
+        assert_eq!(tree.len(), 4);
+        let bash = tree.iter().find(|t| t.row.pid == 10).unwrap();
+        assert_eq!(bash.depth, 0);
+        let sleep = tree.iter().find(|t| t.row.pid == 11).unwrap();
+        assert_eq!(sleep.depth, 1);
+        let ps_row = tree.iter().find(|t| t.row.pid == 12).unwrap();
+        assert_eq!(ps_row.depth, 1);
+    }
+
+    #[test]
+    fn cycle10_network_process_and_unit_validators() {
+        assert!(validate_ipv6("2001:db8::10").is_ok());
+        assert!(validate_ipv6("::1").is_ok());
+        assert!(validate_ipv6("not-an-ip").is_err());
+        assert!(validate_ipv6("2001:::1").is_err());
+        assert!(validate_ipv6_cidr("2001:db8::10/64").is_ok());
+        assert!(validate_ipv6_cidr("2001:db8::10/129").is_err());
+        assert_eq!(validate_dns_list("1.1.1.1, 8.8.8.8 2001:4860:4860::8888").unwrap(), "1.1.1.1 8.8.8.8 2001:4860:4860::8888");
+        assert!(validate_dns_list("1.1.1.1 bad").is_err());
+        assert!(validate_dns_list("").is_err());
+        assert!(validate_connection_name("Wired connection 1").is_ok());
+        assert!(validate_connection_name("-bad").is_err());
+        assert!(validate_connection_name("bad\nname").is_err());
+        assert!(validate_unit_name("astra-test.service").is_ok());
+        assert!(validate_unit_name("bad/unit").is_err());
+        assert!(validate_unit_name("..bad").is_err());
+        assert!(validate_ping_host("example.com").is_ok());
+        assert!(validate_ping_host("10.0.2.2").is_ok());
+        assert!(validate_ping_host("bad host;rm").is_err());
+        assert_eq!(validate_signal_name("sigterm").unwrap(), "TERM");
+        assert!(validate_signal_name("BOGUS").is_err());
+        assert!(validate_nice_value("5").is_ok());
+        assert!(validate_nice_value("-20").is_ok());
+        assert!(validate_nice_value("20").is_err());
+        let spec = validate_profile_spec("office ethernet eth0").unwrap();
+        assert_eq!(spec.0, "office");
+        assert_eq!(spec.1, "ethernet");
+        assert_eq!(spec.2, "eth0");
+        assert!(validate_profile_spec("office wifi").is_err());
+        assert!(validate_profile_spec("office bogus eth0").is_err());
     }
 }

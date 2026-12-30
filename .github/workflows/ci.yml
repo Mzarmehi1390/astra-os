@@ -33,26 +33,29 @@ jobs:
           bash tests/security-audit.sh
           bash tests/unit/test-installer.sh
           bash tests/unit/test-core.sh
+          bash tests/unit/test-system.sh
           python3 -m py_compile tests/qemu/*.py
       - name: ShellCheck
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
           shellcheck -S warning -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/unit/test-core.sh tests/qemu/*.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/unit/test-core.sh tests/unit/test-system.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
             packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh \
+            packages/astra-base-files/rootfs/usr/lib/astra/system-lib.sh \
             packages/astra-base-files/rootfs/usr/lib/astra/raid-boot-assemble.sh \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh || true
           shellcheck -S error -x \
-            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/unit/test-core.sh tests/qemu/*.sh \
+            scripts/*.sh tests/check-syntax.sh tests/config-validate.sh tests/security-audit.sh tests/unit/test-installer.sh tests/unit/test-core.sh tests/unit/test-system.sh tests/qemu/*.sh \
             live-build/config/hooks/live/*.hook.* \
             packages/astra-base-files/rootfs/usr/bin/astra-* \
             packages/astra-base-files/rootfs/usr/lib/astra/core-lib.sh \
             packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh \
+            packages/astra-base-files/rootfs/usr/lib/astra/system-lib.sh \
             packages/astra-base-files/rootfs/usr/lib/astra/raid-boot-assemble.sh \
             packages/astra-installer/rootfs/usr/bin/astra-installer \
             packages/astra-installer/rootfs/usr/lib/astra/installer-lib.sh

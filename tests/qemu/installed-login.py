@@ -30,6 +30,7 @@ expect_secure_boot = os.environ.get("EXPECT_SECURE_BOOT") == "1"
 boot_check_only = os.environ.get("BOOT_CHECK_ONLY") == "1"
 kernel_reinstall = os.environ.get("KERNEL_REINSTALL") == "1"
 storage_only = os.environ.get("STORAGE_ONLY") == "1"
+system_management_tests = os.environ.get("SYSTEM_MANAGEMENT_TESTS") == "1"
 storage_test_timeout = float(os.environ.get("STORAGE_TEST_TIMEOUT", "1800"))
 tui_storage_safety = os.environ.get("TUI_STORAGE_SAFETY") == "1"
 tui_spare = os.environ.get("TUI_SPARE", "/dev/vdc")
@@ -948,6 +949,476 @@ def run_encrypted_root_checks(child):
     print(f"installed-login: {root_kind} root mount, separate /boot, diagnostics and health checks passed", flush=True)
 
 
+def guest_write_file(child, path, content, root=False):
+    encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    tmp = f"/tmp/.astra-write-{abs(hash(path))}"
+    sh(child, f": > {tmp}")
+    for offset in range(0, len(encoded), 800):
+        part = encoded[offset : offset + 800]
+        sh(child, f"printf '%s' '{part}' | base64 -d >> {tmp}")
+    if root:
+        sh(child, f"sudo -n install -D -m 0644 {tmp} {path}")
+        sh(child, f"rm -f {tmp}")
+    else:
+        sh(child, f"mv {tmp} {path}")
+
+
+def guest_build_test_deb(child, name):
+    root = f"/tmp/{name}"
+    sh(child, f"rm -rf {root} && mkdir -p {root}/DEBIAN {root}/opt/{name}")
+    guest_write_file(
+        child,
+        f"{root}/DEBIAN/control",
+        f"Package: {name}\nVersion: 1.0\nArchitecture: all\n"
+        "Maintainer: Astra Test <test@example.invalid>\n"
+        "Description: Cycle 10 disposable test package\n",
+    )
+    guest_write_file(child, f"{root}/opt/{name}/marker", "cycle10\n")
+    sh(child, f"dpkg-deb --root-owner-group --build {root} /tmp/{name}.deb")
+
+
+def expect_cli_failure(child, command, logfile, marker=None):
+    rc = sh_rc(child, f"{command} > {logfile} 2>&1")
+    if rc == 0:
+        fail(f"command unexpectedly succeeded: {command}")
+    if marker:
+        sh(child, f"grep -q '{marker}' {logfile}")
+
+
+def capture_marker_path(child, line_file, path_file, key):
+    sh(child, f"tr ' ' '\\n' < {line_file} | sed -n 's/^{key}=//p' | head -n 1 > {path_file}")
+    sh(child, f"test -s {path_file}")
+
+
+def run_system_management_tests(child):
+    cache_sudo(child)
+    sh(child, "stty rows 24 cols 80")
+
+    # ---- Process management ----
+    guest_write_file(
+        child,
+        "/tmp/astra-cycle10-proc",
+        "#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done\n",
+    )
+    sh(child, "chmod 0755 /tmp/astra-cycle10-proc")
+    sh(child, "( /tmp/astra-cycle10-proc >/dev/null 2>&1 & echo $! > /tmp/astra-cycle10.pid )")
+    sh(child, "for i in $(seq 1 30); do [ -d /proc/$(cat /tmp/astra-cycle10.pid) ] && break; sleep 0.2; done; test -d /proc/$(cat /tmp/astra-cycle10.pid)")
+    sh(child, "astra-ctl process list --filter astra-cycle10", expect_output=r"ASTRA-PROCESS: PASS action=list")
+    sh(child, "astra-ctl process search astra-cycle10-proc", expect_output=r"ASTRA-PROCESS: PASS action=list")
+    sh(child, "astra-ctl process tree > /tmp/astra10-proc-tree.out")
+    sh(child, "grep -q 'ASTRA-PROCESS: PASS action=tree' /tmp/astra10-proc-tree.out")
+    sh(child, "astra-ctl process show $(cat /tmp/astra-cycle10.pid) > /tmp/astra10-proc-show.out")
+    sh(child, "grep -q '^PID:' /tmp/astra10-proc-show.out && grep -q '^Cgroup:' /tmp/astra10-proc-show.out")
+    sh(child, "grep -q 'ASTRA-PROCESS: PASS action=show' /tmp/astra10-proc-show.out")
+    sh(child, "astra-ctl process limits $(cat /tmp/astra-cycle10.pid)", expect_output=r"ASTRA-PROCESS: PASS action=limits")
+    sh(child, "astra-ctl process diagnostics", expect_output=r"ASTRA-PROCESS: PASS action=diagnostics")
+    sh(child, "astra-ctl process zombies", expect_output=r"ASTRA-PROCESS: PASS action=zombies")
+    sh(child, "astra-ctl process orphans", expect_output=r"ASTRA-PROCESS: PASS action=orphans")
+    if sh_rc(child, "astra-ctl process nice $(cat /tmp/astra-cycle10.pid) 6 --yes >/dev/null 2>&1") == 0:
+        fail("non-root process nice unexpectedly succeeded")
+    sh(child, "sudo -n astra-ctl process limit $(cat /tmp/astra-cycle10.pid) --nofile 512 --yes", expect_output=r"ASTRA-PROCESS: PASS action=limit")
+    sh(child, "grep -qE 'Max open files[[:space:]]+512' /proc/$(cat /tmp/astra-cycle10.pid)/limits")
+    sh(child, "sudo -n astra-ctl process nice $(cat /tmp/astra-cycle10.pid) 5 --yes", expect_output=r"ASTRA-PROCESS: PASS action=nice")
+    sh(child, "test \"$(ps -o nice= -p $(cat /tmp/astra-cycle10.pid) | tr -d ' ')\" = 5")
+    if sh_rc(child, "sudo -n astra-ctl process nice 1 5 --yes >/dev/null 2>&1") == 0:
+        fail("process nice on PID 1 was not refused")
+    sh(child, "sudo -n astra-ctl process signal $(cat /tmp/astra-cycle10.pid) CONT --yes", expect_output=r"ASTRA-PROCESS: PASS action=signal")
+    sh(child, "sudo -n astra-ctl process terminate $(cat /tmp/astra-cycle10.pid) --yes", expect_output=r"ASTRA-PROCESS: PASS action=terminate")
+    sh(child, "for i in $(seq 1 50); do [ -d /proc/$(cat /tmp/astra-cycle10.pid) ] || break; sleep 0.2; done; ! [ -d /proc/$(cat /tmp/astra-cycle10.pid) ]")
+    guest_write_file(
+        child,
+        "/tmp/astra-cycle10-kill",
+        "#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done\n",
+    )
+    sh(child, "chmod 0755 /tmp/astra-cycle10-kill")
+    sh(child, "( /tmp/astra-cycle10-kill >/dev/null 2>&1 & echo $! > /tmp/astra-cycle10-kill.pid )")
+    sh(child, "for i in $(seq 1 30); do [ -d /proc/$(cat /tmp/astra-cycle10-kill.pid) ] && break; sleep 0.2; done")
+    sh(child, "sudo -n astra-ctl process terminate $(cat /tmp/astra-cycle10-kill.pid) --force --yes", expect_output=r"ASTRA-PROCESS: PASS action=terminate")
+    sh(child, "for i in $(seq 1 50); do [ -d /proc/$(cat /tmp/astra-cycle10-kill.pid) ] || break; sleep 0.2; done; ! [ -d /proc/$(cat /tmp/astra-cycle10-kill.pid) ]")
+    sh(child, "rm -f /tmp/astra-cycle10-proc /tmp/astra-cycle10-kill /tmp/astra-cycle10.pid /tmp/astra-cycle10-kill.pid /tmp/astra10-proc-tree.out /tmp/astra10-proc-show.out")
+    print("installed-login: process listing, tree, details, limits, nice, signals, termination and diagnostics passed", flush=True)
+
+    # ---- Service management ----
+    test_unit = (
+        "[Unit]\nDescription=Astra Cycle 10 disposable service\nAfter=network.target\n\n"
+        "[Service]\nType=simple\nExecStart=/usr/bin/env sh -c 'while :; do sleep 1; done'\n"
+        "ExecReload=/bin/sh -c 'sleep 0.2'\n\n[Install]\nWantedBy=multi-user.target\n"
+    )
+    fail_unit = (
+        "[Unit]\nDescription=Astra Cycle 10 failing service\n\n"
+        "[Service]\nType=oneshot\nExecStart=/bin/false\n"
+    )
+    guest_write_file(child, "/run/systemd/system/astra-cycle10-test.service", test_unit, root=True)
+    guest_write_file(child, "/run/systemd/system/astra-cycle10-fail.service", fail_unit, root=True)
+    sh(child, "sudo -n systemctl daemon-reload")
+    sh(child, "sudo -n astra-ctl service start astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=start")
+    sh(child, "systemctl is-active --quiet astra-cycle10-test.service")
+    sh(child, "sudo -n astra-ctl service list --filter astra-cycle10-test", expect_output=r"ASTRA-SERVICE: PASS action=list count=1")
+    sh(child, "sudo -n astra-ctl service show astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=show")
+    sh(child, "sudo -n astra-ctl service boot-info astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=boot-info")
+    sh(child, "sudo -n astra-ctl service deps astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=deps")
+    sh(child, "sudo -n astra-ctl service journal astra-cycle10-test.service 20", expect_output=r"ASTRA-SERVICE: PASS action=journal")
+    sh(child, "sudo -n astra-ctl service reload astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=reload")
+    sh(child, "sudo -n astra-ctl process cgroup-set astra-cycle10-test.service --memory-mib 128 --yes", expect_output=r"ASTRA-PROCESS: PASS action=cgroup-set")
+    sh(child, "test \"$(systemctl show -p MemoryMax --value astra-cycle10-test.service)\" = 134217728")
+    sh(child, "sudo -n astra-ctl service stop astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=stop")
+    sh(child, "for i in $(seq 1 50); do s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ] && break; sleep 0.2; done; s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ]")
+    sh(child, "sudo -n astra-ctl service mask astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=mask")
+    sh(child, "test \"$(systemctl show -p UnitFileState --value astra-cycle10-test.service)\" = masked")
+    sh(child, "sudo -n astra-ctl service unmask astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=unmask")
+    sh(child, "test \"$(systemctl show -p UnitFileState --value astra-cycle10-test.service)\" != masked")
+    sh(child, "sudo -n astra-ctl service enable astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=enable")
+    sh(child, "test \"$(systemctl show -p UnitFileState --value astra-cycle10-test.service)\" = enabled")
+    sh(child, "sudo -n astra-ctl service disable astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=disable")
+    sh(child, "test \"$(systemctl show -p UnitFileState --value astra-cycle10-test.service)\" = disabled")
+    sh(child, "sudo -n astra-ctl service start astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=start")
+    sh(child, "sudo -n astra-ctl service restart astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=restart")
+    sh(child, "sudo -n astra-ctl service stop astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=stop")
+    sh(child, "sudo -n astra-ctl service start astra-cycle10-fail.service > /tmp/astra10-svc-fail.out 2>&1 || true")
+    sh(child, "grep -q 'ASTRA-SERVICE: FAIL action=start unit=astra-cycle10-fail.service' /tmp/astra10-svc-fail.out")
+    sh(child, "sudo -n astra-ctl service failed > /tmp/astra10-svc-failed.out")
+    sh(child, "grep -q 'ASTRA-SERVICE: PASS action=failed count=1' /tmp/astra10-svc-failed.out")
+    sh(child, "grep -q astra-cycle10-fail.service /tmp/astra10-svc-failed.out")
+    sh(child, "sudo -n systemctl reset-failed astra-cycle10-fail.service")
+    sh(child, "sudo -n systemctl reset-failed astra-cycle10-test.service 2>/dev/null || true")
+    sh(child, "sudo -n rm -f /run/systemd/system/astra-cycle10-test.service /run/systemd/system/astra-cycle10-fail.service")
+    sh(child, "sudo -n rm -rf /run/systemd/system.control/astra-cycle10-test.service.d")
+    sh(child, "sudo -n systemctl daemon-reload")
+    sh(child, "rm -f /tmp/astra10-svc-fail.out /tmp/astra10-svc-failed.out")
+    print("installed-login: service list/show/journal/deps/boot-info/start/stop/restart/reload/enable/disable/mask/unmask, cgroup limits and failed-service diagnostics passed", flush=True)
+
+    # ---- Package management ----
+    guest_build_test_deb(child, "astra-cycle10-pkg")
+    sh(child, "sudo -n astra-ctl package install --local /tmp/astra-cycle10-pkg.deb --yes", expect_output=r"ASTRA-PACKAGE: PASS action=install package=astra-cycle10-pkg", timeout=max(step_timeout, 180))
+    sh(child, "dpkg-query -W -f='${Status}' astra-cycle10-pkg | grep -q 'install ok installed'")
+    sh(child, "astra-ctl package show astra-cycle10-pkg", expect_output=r"ASTRA-PACKAGE: PASS action=show")
+    sh(child, "astra-ctl package deps astra-cycle10-pkg", expect_output=r"ASTRA-PACKAGE: PASS action=deps")
+    sh(child, "sudo -n astra-ctl package preview purge astra-cycle10-pkg", expect_output=r"ASTRA-PACKAGE: PASS action=preview preview=purge", timeout=max(step_timeout, 120))
+    sh(child, "sudo -n astra-ctl package hold astra-cycle10-pkg --yes", expect_output=r"ASTRA-PACKAGE: PASS action=hold")
+    sh(child, "apt-mark showhold | grep -qx astra-cycle10-pkg")
+    sh(child, "astra-ctl package holds", expect_output=r"ASTRA-PACKAGE: PASS action=holds")
+    sh(child, "sudo -n astra-ctl package unhold astra-cycle10-pkg --yes", expect_output=r"ASTRA-PACKAGE: PASS action=unhold")
+    if sh_rc(child, "apt-mark showhold | grep -qx astra-cycle10-pkg") == 0:
+        fail("package unhold did not clear hold state")
+    sh(child, "sudo -n astra-ctl package purge astra-cycle10-pkg --yes", expect_output=r"ASTRA-PACKAGE: PASS action=purge package=astra-cycle10-pkg")
+    sh(child, "if dpkg-query -W -f='${Status}' astra-cycle10-pkg 2>/dev/null | grep -q 'install ok installed'; then false; fi")
+    sh(child, "astra-ctl package list --filter bash", expect_output=r"ASTRA-PACKAGE: PASS action=list")
+    sh(child, "astra-ctl package search bash", expect_output=r"ASTRA-PACKAGE: PASS action=search")
+    sh(child, "astra-ctl package repos", expect_output=r"ASTRA-PACKAGE: PASS action=repos files=[1-9]")
+    sh(child, "astra-ctl package validate-repos", expect_output=r"ASTRA-PACKAGE: PASS action=validate-repos")
+    sh(child, "astra-ctl package signature", expect_output=r"ASTRA-PACKAGE: PASS action=signature")
+    sh(child, "astra-ctl package cache info", expect_output=r"ASTRA-PACKAGE: PASS action=cache-info")
+    sh(child, "astra-ctl package history 5", expect_output=r"ASTRA-PACKAGE: PASS action=history")
+    sh(child, "sudo -n astra-ctl package check", expect_output=r"ASTRA-PACKAGE: PASS action=check", timeout=max(step_timeout, 180))
+    sh(child, "sudo -n astra-ctl package repair", expect_output=r"ASTRA-REPAIR: PASS", timeout=max(step_timeout, 180))
+    sh(child, "sudo -n astra-ctl package cache clean", expect_output=r"ASTRA-PACKAGE: PASS action=cache-clean")
+    sh(
+        child,
+        "sudo -n flock /var/lib/dpkg/lock-frontend -c 'sleep 3' & lockpid=$!; sleep 0.4; "
+        "if sudo -n astra-ctl package preview upgrade > /tmp/astra10-pkg-lock.out 2>&1; then lock_rc=0; else lock_rc=1; fi; "
+        "wait $lockpid || true; [ \"$lock_rc\" = 1 ] && grep -q 'another package manager is running' /tmp/astra10-pkg-lock.out",
+        timeout=max(step_timeout, 60),
+    )
+    sh(child, "rm -f /tmp/astra-cycle10-pkg.deb /tmp/astra10-pkg-lock.out && rm -rf /tmp/astra-cycle10-pkg")
+    print("installed-login: package install/show/preview/hold/unhold/purge/list/search/repos/validate/signature/cache/history/check/repair and lock guard passed", flush=True)
+
+    # ---- Network management ----
+    sh(child, "sudo -n astra-ctl network diag", expect_output=r"ASTRA-NETWORK-DIAG: PASS")
+    sh(child, "sudo -n astra-ctl network devices", expect_output=r"ASTRA-NETWORK: PASS action=devices")
+    sh(child, "astra-ctl network connection list", expect_output=r"ASTRA-NETWORK: PASS action=connection-list")
+    sh(child, "sudo -n astra-ctl network backup > /tmp/astra10-net-backup.out")
+    sh(child, "grep -q 'ASTRA-NETWORK-BACKUP: PASS file=' /tmp/astra10-net-backup.out")
+    capture_marker_path(child, "/tmp/astra10-net-backup.out", "/tmp/astra10-net-backup.path", "file")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra10-net-backup.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra10-net-backup.path)\")\" = 600")
+    sh(child, "dev=$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | grep ':ethernet:' | head -n 1 | cut -d: -f1); [ -n \"$dev\" ] || dev=eth0; echo \"$dev\" > /tmp/astra10-netdev")
+    sh(child, "sudo -n astra-ctl network profile add astra10prof --type ethernet --device \"$(cat /tmp/astra10-netdev)\" --yes", expect_output=r"ASTRA-NETWORK: PASS action=profile-add")
+    sh(child, "sudo -n astra-ctl network profile add astra10wifi --type wifi --device wlan0 --ssid Astra10Test --yes", expect_output=r"ASTRA-NETWORK: PASS action=profile-add")
+    sh(child, "sudo -n astra-ctl network connection show astra10prof > /tmp/astra10-conn.out")
+    sh(child, "grep -q 'ASTRA-NETWORK: PASS action=connection-show name=astra10prof' /tmp/astra10-conn.out")
+    sh(child, "sudo -n astra-ctl network connection show astra10wifi > /tmp/astra10-connwifi.out")
+    sh(child, "grep -q 'ASTRA-NETWORK: PASS action=connection-show name=astra10wifi' /tmp/astra10-connwifi.out && ! grep -q '802-11-wireless-security.psk' /tmp/astra10-connwifi.out")
+    sh(child, "sudo -n astra-ctl network connection modify astra10prof --ipv4 192.0.2.50/24 --gateway 192.0.2.1 --dns '192.0.2.53 2001:db8::53' --yes", expect_output=r"ASTRA-NETWORK: PASS action=connection-modify")
+    sh(child, "test \"$(nmcli -g ipv4.method connection show astra10prof)\" = manual")
+    sh(child, "test \"$(nmcli -g ipv4.addresses connection show astra10prof)\" = 192.0.2.50/24")
+    sh(child, "nmcli -g ipv4.dns connection show astra10prof | grep -q 192.0.2.53")
+    sh(child, "sudo -n astra-ctl network connection modify astra10prof --ipv6 2001:db8::50/64 --ipv6-gateway 2001:db8::1 --yes", expect_output=r"ASTRA-NETWORK: PASS action=connection-modify")
+    sh(child, "test \"$(nmcli -g ipv6.method connection show astra10prof)\" = manual")
+    sh(child, "nmcli -g ipv6.addresses connection show astra10prof | grep -q 2001:db8::50/64")
+    sh(child, "sudo -n astra-ctl network connection modify astra10prof --route '192.0.2.0/24 192.0.2.1' --yes", expect_output=r"ASTRA-NETWORK: PASS action=connection-modify")
+    sh(child, "nmcli -g ipv4.routes connection show astra10prof | grep -q 192.0.2.0/24")
+    sh(child, "sudo -n astra-ctl network connection modify astra10prof --dhcp --yes", expect_output=r"ASTRA-NETWORK: PASS action=connection-modify")
+    sh(child, "test \"$(nmcli -g ipv4.method connection show astra10prof)\" = auto")
+    sh(child, "sudo -n astra-ctl network connection autoconnect astra10prof no", expect_output=r"ASTRA-NETWORK: PASS action=connection-autoconnect")
+    sh(child, "test \"$(nmcli -g connection.autoconnect connection show astra10prof)\" = no")
+    sh(child, "sudo -n astra-ctl network connection rename astra10prof astra10renamed --yes", expect_output=r"ASTRA-NETWORK: PASS action=connection-rename")
+    sh(child, "nmcli -t -f NAME connection show | grep -qx astra10renamed")
+    sh(child, "sudo -n astra-ctl network connection delete astra10renamed --yes", expect_output=r"ASTRA-NETWORK: PASS action=connection-delete")
+    sh(child, "! nmcli -t -f NAME connection show | grep -qx astra10renamed")
+    sh(child, "sudo -n astra-ctl network connectivity 127.0.0.1", expect_output=r"ASTRA-NETWORK: PASS action=connectivity host=127.0.0.1", timeout=max(step_timeout, 60))
+    sh(child, "if nmcli -t -f DEVICE,TYPE device status | grep -q ':wifi:'; then sudo -n astra-ctl network wifi list | grep -q 'ASTRA-NETWORK: PASS action=wifi-list'; else echo 'no Wi-Fi adapter in QEMU; Wi-Fi list scan not exercised'; fi")
+    active_cmd = (
+        "active=$(nmcli -t -f NAME connection show --active | head -n 1 | cut -d: -f1); "
+        "if [ -n \"$active\" ]; then sudo -n astra-ctl network connection modify \"$active\" --dhcp --yes > /tmp/astra10-dhcp.out 2>&1; echo run > /tmp/astra10-dhcp.state; "
+        "else echo skip > /tmp/astra10-dhcp.state; fi"
+    )
+    sh(child, active_cmd)
+    sh(child, "if [ \"$(cat /tmp/astra10-dhcp.state)\" = run ]; then grep -q 'ASTRA-NETWORK: PASS action=connection-modify' /tmp/astra10-dhcp.out && sudo -n systemctl is-active --quiet NetworkManager.service; fi")
+    sh(child, "sudo -n astra-ctl network profile add astra10temp --type ethernet --device \"$(cat /tmp/astra10-netdev)\" --yes", expect_output=r"ASTRA-NETWORK: PASS action=profile-add")
+    sh(child, "sudo -n astra-ctl network restore \"$(cat /tmp/astra10-net-backup.path)\" --yes", expect_output=r"ASTRA-NETWORK-RESTORE: PASS file=", timeout=max(step_timeout, 180))
+    sh(child, "! nmcli -t -f NAME connection show | grep -qx astra10temp")
+    sh(child, "! nmcli -t -f NAME connection show | grep -qx astra10wifi")
+    sh(child, "sudo -n systemctl is-active --quiet NetworkManager.service")
+    sh(child, "printf 'not-a-tar' > /tmp/astra10-net-bad.tar")
+    expect_cli_failure(child, "sudo -n astra-ctl network restore /tmp/astra10-net-bad.tar --yes", "/tmp/astra10-net-bad.out", "ASTRA-NETWORK-RESTORE: FAIL reason=validation")
+    sh(child, "sudo -n tar -C / -cf /tmp/astra10-net-disallowed.tar etc/hostname")
+    expect_cli_failure(child, "sudo -n astra-ctl network restore /tmp/astra10-net-disallowed.tar --yes", "/tmp/astra10-net-disallowed.out", "ASTRA-NETWORK-RESTORE: FAIL reason=validation")
+    sh(child, "sudo -n systemctl is-active --quiet NetworkManager.service")
+    sh(child, "sudo -n rm -f \"$(cat /tmp/astra10-net-backup.path)\" /tmp/astra10-net-bad.tar /tmp/astra10-net-disallowed.tar /tmp/astra10-net-backup.out /tmp/astra10-net-backup.path /tmp/astra10-netdev /tmp/astra10-conn.out /tmp/astra10-connwifi.out /tmp/astra10-dhcp.out /tmp/astra10-dhcp.state /tmp/astra10-net-bad.out /tmp/astra10-net-disallowed.out")
+    print("installed-login: NetworkManager profiles, static/DHCP/IPv6/DNS/routes, rename/delete, diagnostics, Wi-Fi profile and backup/restore rollback passed", flush=True)
+
+    # ---- Configuration recovery ----
+    sh(child, "sudo -n astra-ctl config verify", expect_output=r"ASTRA-CONFIG-VERIFY: PASS")
+    sh(child, "sudo -n touch /etc/astra/first-boot")
+    expect_cli_failure(child, "sudo -n astra-ctl config verify", "/tmp/astra10-config-incomplete.out", "first-boot setup is incomplete")
+    sh(child, "sudo -n rm -f /etc/astra/first-boot")
+    sh(child, "sudo -n astra-ctl config verify", expect_output=r"ASTRA-CONFIG-VERIFY: PASS")
+    sh(child, "sudo -n astra-ctl config backup --yes > /tmp/astra10-config-backup.out")
+    sh(child, "grep -q 'ASTRA-CONFIG-BACKUP: PASS file=' /tmp/astra10-config-backup.out")
+    capture_marker_path(child, "/tmp/astra10-config-backup.out", "/tmp/astra10-config-backup.path", "file")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra10-config-backup.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra10-config-backup.path)\")\" = 600")
+    expect_cli_failure(child, "sudo -n astra-ctl config backup --dest /opt --yes", "/tmp/astra10-config-baddest.out", "unsafe backup destination")
+    sh(child, "sudo -n mkdir -p /mnt/astra-backup-test && sudo -n mount -t tmpfs tmpfs /mnt/astra-backup-test")
+    sh(child, "grep -q ' /mnt/astra-backup-test ' /proc/mounts")
+    sh(child, "sudo -n astra-ctl config backup --dest /mnt/astra-backup-test --yes > /tmp/astra10-config-offdisk.out")
+    sh(child, "grep -q 'ASTRA-CONFIG-BACKUP: PASS file=/mnt/astra-backup-test/' /tmp/astra10-config-offdisk.out")
+    capture_marker_path(child, "/tmp/astra10-config-offdisk.out", "/tmp/astra10-config-offdisk.path", "file")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra10-config-offdisk.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra10-config-offdisk.path)\")\" = 600")
+    sh(child, "printf '127.0.0.99 astra-cycle10-marker\\n' | sudo -n tee -a /etc/hosts >/dev/null")
+    sh(child, "grep -q astra-cycle10-marker /etc/hosts")
+    sh(child, "sudo -n astra-ctl config restore \"$(cat /tmp/astra10-config-offdisk.path)\" --yes > /tmp/astra10-config-restore.out 2>&1")
+    sh(child, "grep -q 'ASTRA-CONFIG-RESTORE: PASS file=' /tmp/astra10-config-restore.out")
+    sh(child, "tr ' ' '\\n' < /tmp/astra10-config-restore.out | sed -n 's/^safety_backup=//p' | head -n 1 > /tmp/astra10-config-safety.path")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra10-config-safety.path)\"")
+    sh(child, "! grep -q astra-cycle10-marker /etc/hosts")
+    sh(child, "printf 'not-a-config-archive' > /tmp/astra10-config-bad.tar")
+    expect_cli_failure(child, "sudo -n astra-ctl config restore /tmp/astra10-config-bad.tar --yes", "/tmp/astra10-config-bad.out", "ASTRA-CONFIG-RESTORE: FAIL reason=validation")
+    sh(child, "sudo -n tar -C / -cf /tmp/astra10-config-disallowed.tar etc/shadow")
+    expect_cli_failure(child, "sudo -n astra-ctl config restore /tmp/astra10-config-disallowed.tar --yes", "/tmp/astra10-config-disallowed.out", "ASTRA-CONFIG-RESTORE: FAIL reason=validation")
+    sh(child, "sudo -n rm -f /tmp/astra10-config-bad.tar /tmp/astra10-config-disallowed.tar")
+    sh(child, "sudo -n astra-ctl config verify", expect_output=r"ASTRA-CONFIG-VERIFY: PASS")
+    sh(child, "sudo -n umount /mnt/astra-backup-test && sudo -n rmdir /mnt/astra-backup-test")
+    sh(child, "sudo -n rm -f \"$(cat /tmp/astra10-config-backup.path)\" /tmp/astra10-config-backup.out /tmp/astra10-config-backup.path /tmp/astra10-config-baddest.out /tmp/astra10-config-offdisk.out /tmp/astra10-config-offdisk.path /tmp/astra10-config-restore.out /tmp/astra10-config-safety.path /tmp/astra10-config-bad.out /tmp/astra10-config-disallowed.out /tmp/astra10-config-incomplete.out")
+    sh(child, "echo ASTRA-SYSTEM-MANAGEMENT: PASS")
+    print("installed-login: configuration verify, backup/restore, off-disk destination and incomplete-config detection passed", flush=True)
+
+
+def tui_open_child(child):
+    send_line(child, "sudo -n astra-tui")
+    child.expect("CONTROL", timeout=step_timeout)
+    tui_drain_output(child, 0.1)
+
+
+def tui_filter_list(child, open_key, prompt, term):
+    child.send(open_key)
+    child.expect(prompt, timeout=step_timeout)
+    send_line(child, term)
+    child.expect("match the filter", timeout=step_timeout)
+    tui_drain_output(child, 0.15)
+
+
+def tui_run_job_done(child):
+    tui_wait_job_completed(child)
+
+
+def run_tui_system_tests(child):
+    cache_sudo(child)
+    sh(child, "stty rows 28 cols 96")
+    test_unit = (
+        "[Unit]\nDescription=Astra Cycle 10 TUI disposable service\nAfter=network.target\n\n"
+        "[Service]\nType=simple\nExecStart=/usr/bin/env sh -c 'while :; do sleep 1; done'\n"
+        "ExecReload=/bin/sh -c 'sleep 0.2'\n\n[Install]\nWantedBy=multi-user.target\n"
+    )
+    cancel_unit = (
+        "[Unit]\nDescription=Astra Cycle 10 TUI cancellation service\nAfter=network.target\n\n"
+        "[Service]\nType=simple\nExecStart=/usr/bin/env sh -c 'while :; do sleep 1; done'\n"
+        "ExecReload=/bin/sh -c 'sleep 8'\n\n[Install]\nWantedBy=multi-user.target\n"
+    )
+    guest_write_file(child, "/run/systemd/system/astra-cycle10-test.service", test_unit, root=True)
+    guest_write_file(child, "/run/systemd/system/astra-cycle10-cancel.service", cancel_unit, root=True)
+    sh(child, "sudo -n systemctl daemon-reload")
+    guest_build_test_deb(child, "astra-cycle10-tuipkg")
+    sh(child, "sudo -n dpkg -i /tmp/astra-cycle10-tuipkg.deb")
+    sh(child, "dpkg-query -W -f='${Status}' astra-cycle10-tuipkg | grep -q 'install ok installed'")
+    guest_write_file(
+        child,
+        "/tmp/astra-cycle10-tuiproc",
+        "#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done\n",
+    )
+    sh(child, "chmod 0755 /tmp/astra-cycle10-tuiproc")
+    sh(child, "( /tmp/astra-cycle10-tuiproc >/dev/null 2>&1 & echo $! > /tmp/astra-cycle10-tuiproc.pid )")
+    sh(child, "for i in $(seq 1 30); do [ -d /proc/$(cat /tmp/astra-cycle10-tuiproc.pid) ] && break; sleep 0.2; done; test -d /proc/$(cat /tmp/astra-cycle10-tuiproc.pid)")
+    sh(child, "dev=$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | grep ':ethernet:' | head -n 1 | cut -d: -f1); [ -n \"$dev\" ] || dev=eth0; echo \"$dev\" > /tmp/astra10-tui-netdev")
+    sh(child, "sudo -n astra-ctl network profile add astra10tuiprofile --type ethernet --device \"$(cat /tmp/astra10-tui-netdev)\" --yes", expect_output=r"ASTRA-NETWORK: PASS action=profile-add")
+
+    # Processes view: filter, details, priorities, signals, tree, diagnostics, terminate.
+    tui_open_child(child)
+    child.send("5")
+    child.send("p")
+    tui_filter_list(child, "/", "Filter processes", "astra-cycle10")
+    child.send("v")
+    child.expect("Process details:", timeout=step_timeout)
+    tui_drain_output(child, 0.1)
+    child.send("\x1b")
+    child.expect("Select", timeout=step_timeout)
+    child.send("t")
+    child.expect("Process tree display on", timeout=step_timeout)
+    child.send("t")
+    child.expect("Process tree display off", timeout=step_timeout)
+    child.send("n")
+    child.expect("Set process niceness", timeout=step_timeout)
+    send_line(child, "5")
+    child.expect("Set process priority", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    tui_quit(child)
+    sh(child, "test \"$(ps -o nice= -p $(cat /tmp/astra-cycle10-tuiproc.pid) | tr -d ' ')\" = 5")
+
+    tui_open_child(child)
+    child.send("5")
+    child.send("p")
+    tui_filter_list(child, "/", "Filter processes", "astra-cycle10")
+    child.send("s")
+    child.expect("Send signal", timeout=step_timeout)
+    send_line(child, "CONT")
+    child.expect("Send signal", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    child.send("z")
+    tui_run_job_done(child)
+    child.send("k")
+    child.expect("Terminate process", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    tui_quit(child)
+    sh(child, "for i in $(seq 1 50); do [ -d /proc/$(cat /tmp/astra-cycle10-tuiproc.pid) ] || break; sleep 0.2; done; ! [ -d /proc/$(cat /tmp/astra-cycle10-tuiproc.pid) ]")
+
+    # Services view: start, reload, stop, mask, unmask, details, journal, failed diagnostics.
+    tui_open_child(child)
+    child.send("5")
+    tui_filter_list(child, "/", "Filter services", "astra-cycle10-test")
+    child.send("s")
+    tui_run_job_done(child)
+    child.send("L")
+    child.expect("Reload service", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    child.send("x")
+    child.expect("Stop service", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    child.send("m")
+    child.expect("Mask service", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    child.send("M")
+    child.expect("Unmask service", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    child.send("v")
+    tui_run_job_done(child)
+    child.send("j")
+    tui_run_job_done(child)
+    child.send("f")
+    tui_run_job_done(child)
+    tui_quit(child)
+    sh(child, "systemctl show -p UnitFileState --value astra-cycle10-test.service | grep -qv masked")
+    sh(child, "for i in $(seq 1 50); do s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ] && break; sleep 0.2; done; s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ]")
+
+    # Background job cancellation from the UI (Esc) and child cleanup.
+    tui_open_child(child)
+    child.send("5")
+    tui_filter_list(child, "/", "Filter services", "astra-cycle10-cancel")
+    child.send("L")
+    child.expect("Reload service", timeout=step_timeout)
+    child.send("y")
+    child.expect(["Running:", "Operation in progress"], timeout=step_timeout)
+    time.sleep(0.5)
+    child.send("\x1b")
+    child.expect("cancelled", timeout=max(step_timeout, 60))
+    child.send("\r")
+    child.expect("Select", timeout=step_timeout)
+    tui_quit(child)
+    sh(child, "! ps -eo args= | grep -q '[a]stra-ctl service reload astra-cycle10-cancel.service'")
+    sh(child, "sudo -n systemctl stop astra-cycle10-cancel.service >/dev/null 2>&1 || true")
+    sh(child, "sudo -n systemctl reset-failed astra-cycle10-cancel.service 2>/dev/null || true")
+
+    # Network connections view: filter and delete a disposable saved profile.
+    tui_open_child(child)
+    child.send("4")
+    child.send("l")
+    tui_filter_list(child, "/", "Filter saved connections", "astra10tuiprofile")
+    child.send("x")
+    child.expect("Delete connection profile", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    tui_quit(child)
+    sh(child, "! nmcli -t -f NAME connection show | grep -qx astra10tuiprofile")
+
+    # Package view: filter, hold, unhold, purge the disposable package.
+    tui_open_child(child)
+    child.send("3")
+    tui_filter_list(child, "/", "Filter installed packages", "astra-cycle10-tuipkg")
+    child.send("h")
+    child.expect("Hold package", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    sh(child, "apt-mark showhold | grep -qx astra-cycle10-tuipkg")
+    child.send("H")
+    child.expect("Unhold package", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    if sh_rc(child, "apt-mark showhold | grep -qx astra-cycle10-tuipkg") == 0:
+        fail("TUI unhold did not clear package hold")
+    child.send("p")
+    child.expect("Purge package", timeout=step_timeout)
+    child.send("y")
+    tui_run_job_done(child)
+    tui_quit(child)
+    sh(child, "if dpkg-query -W -f='${Status}' astra-cycle10-tuipkg 2>/dev/null | grep -q 'install ok installed'; then false; fi")
+
+    # Maintenance: configuration backup and completeness check.
+    tui_open_child(child)
+    child.send("8")
+    for _ in range(5):
+        child.send("\x1b[B")
+        time.sleep(0.25)
+        tui_drain_output(child, 0.05)
+    child.send("\r")
+    tui_run_job_done(child)
+    sh(child, "ls /var/backups/astra/config/astra-config-*.tar >/dev/null 2>&1")
+    child.send("\x1b[B")
+    time.sleep(0.25)
+    tui_drain_output(child, 0.05)
+    child.send("\r")
+    tui_run_job_done(child)
+    tui_quit(child)
+
+    # Cleanup disposable TUI fixtures.
+    sh(child, "sudo -n systemctl stop astra-cycle10-cancel.service astra-cycle10-test.service >/dev/null 2>&1 || true")
+    sh(child, "sudo -n systemctl reset-failed astra-cycle10-cancel.service astra-cycle10-test.service 2>/dev/null || true")
+    sh(child, "sudo -n rm -f /run/systemd/system/astra-cycle10-test.service /run/systemd/system/astra-cycle10-cancel.service")
+    sh(child, "sudo -n rm -rf /run/systemd/system.control/astra-cycle10-test.service.d /run/systemd/system.control/astra-cycle10-cancel.service.d")
+    sh(child, "sudo -n systemctl daemon-reload")
+    sh(child, "sudo -n dpkg --purge astra-cycle10-tuipkg >/dev/null 2>&1 || true")
+    sh(child, "rm -f /tmp/astra-cycle10-tuiproc /tmp/astra-cycle10-tuiproc.pid /tmp/astra10-tui-netdev /tmp/astra-cycle10-tuipkg.deb && rm -rf /tmp/astra-cycle10-tuipkg")
+    sh(child, "stty rows 24 cols 80")
+    sh(child, "echo ASTRA-TUI-SYSTEM-SAFETY: PASS")
+    print(
+        "installed-login: TUI process, service, network, package, background-job cancellation and recovery workflows passed",
+        flush=True,
+    )
+
+
 def main():
     print(f"installed-login: starting {qemu_cmd[0]} (login host {hostname})", flush=True)
     child = pexpect.spawn(
@@ -1186,6 +1657,9 @@ def main():
 
             run_tui_storage_tests(child)
             run_tui_terminal_tests(child)
+            if system_management_tests:
+                run_system_management_tests(child)
+                run_tui_system_tests(child)
 
             if kernel_reinstall:
                 print("installed-login: reinstalling the Debian signed kernel package and updating GRUB", flush=True)

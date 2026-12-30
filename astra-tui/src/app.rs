@@ -1,7 +1,7 @@
 //! Application state, key handling and action dispatch for the Astra Control
 //! Center. Every action maps to a real system command.
 
-use crate::jobs::{spawn_job, JobEvent, JobSpec};
+use crate::jobs::{spawn_job, JobEvent, JobHandle, JobSpec};
 use crate::model::*;
 use crate::system::*;
 use crate::terminal::EmbeddedTerminal;
@@ -92,6 +92,12 @@ pub enum SettingsView {
     Users,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkView {
+    Wifi,
+    Connections,
+}
+
 #[derive(Clone, Debug)]
 pub struct StatusMessage {
     pub text: String,
@@ -104,6 +110,9 @@ pub enum InputPurpose {
     PkgFilter,
     PkgSearch,
     ServiceFilter,
+    ProcessFilter,
+    ProcessNice { pid: u32, command: String },
+    ProcessSignal { pid: u32, command: String },
     PkgInstall,
     Hostname,
     Timezone,
@@ -112,6 +121,15 @@ pub enum InputPurpose {
     WifiPassword { ssid: String },
     NetworkCidr { connection: String },
     NetworkGateway { connection: String, cidr: String },
+    NetworkDns { connection: String, cidr: String, gateway: String },
+    NetworkIpv6 { connection: String },
+    NetworkIpv6Gateway { connection: String, cidr: String },
+    NetworkRoute { connection: String },
+    NetworkConnectionFilter,
+    NetworkProfileCreate,
+    NetworkRename { connection: String },
+    NetworkPingHost,
+    NetworkRestoreFile,
     UserCreateUsername,
     UserCreateFullname { username: String },
     UserCreatePassword { username: String, fullname: String },
@@ -204,14 +222,24 @@ impl InputState {
 pub enum ConfirmAction {
     InstallPackage(String),
     RemovePackage(String),
+    PurgePackage(String),
+    HoldPackage(String),
+    UnholdPackage(String),
+    CleanPackageCache,
     ServiceStop(String),
     ServiceRestart(String),
+    ServiceReload(String),
     ServiceDisable(String),
+    ServiceMask(String),
+    ServiceUnmask(String),
     Upgrade,
+    UpgradeFull,
     Autoremove,
     Reboot,
     Poweroff,
     ProcessKill { pid: u32, user: String, command: String, force: bool },
+    ProcessSignal { pid: u32, signal: String, command: String },
+    ProcessNice { pid: u32, value: String, command: String },
     StorageUnmount { device: String, mountpoint: String },
     StorageFsckRepair { device: String, fstype: String },
     StorageSwapEnable { path: String },
@@ -236,6 +264,11 @@ pub enum ConfirmAction {
     GroupCreate { group: String },
     GroupDelete { group: String },
     NetworkDhcp { connection: String },
+    NetworkConnectionDelete { connection: String },
+    NetworkConnectionRename { old: String, new: String },
+    NetworkProfileCreate { name: String, kind: String, device: String },
+    NetworkWifiForget { connection: String },
+    NetworkRestore { file: String },
     NetworkRepair,
     RepairPackages,
 }
@@ -268,6 +301,7 @@ pub struct JobState {
     pub display: String,
     pub lines: VecDeque<String>,
     pub rx: Receiver<JobEvent>,
+    pub handle: JobHandle,
     pub started: Instant,
     pub success_action: JobSuccess,
 }
@@ -303,7 +337,10 @@ pub struct App {
     pub package_search_selected: usize,
     pub package_search_error: Option<String>,
     pub network: NetworkData,
+    pub network_view: NetworkView,
     pub network_selected: usize,
+    pub network_connection_selected: usize,
+    pub network_connection_filter: String,
     pub services: Vec<ServiceRow>,
     pub service_error: Option<String>,
     pub service_filter: String,
@@ -312,6 +349,8 @@ pub struct App {
     pub processes: Vec<ProcessRow>,
     pub process_error: Option<String>,
     pub process_selected: usize,
+    pub process_filter: String,
+    pub process_tree: bool,
     pub storage: StorageData,
     pub storage_selected: usize,
     pub hardware_scroll: usize,
@@ -363,25 +402,24 @@ fn current_login_user() -> Option<String> {
 }
 
 fn wifi_connect_job_spec(ssid: &str, password: Option<&str>) -> JobSpec {
-    let mut args: Vec<String> = vec!["-w".into(), "30".into()];
-    if password.is_some() {
-        args.push("--ask".into());
-    }
-    args.extend([
-        "device".to_string(),
+    let mut args = vec![
+        "network".to_string(),
         "wifi".to_string(),
         "connect".to_string(),
         ssid.to_string(),
-    ]);
+    ];
+    if password.is_some() {
+        args.push("--password-stdin".to_string());
+    }
     let display = if password.is_some() {
-        format!("nmcli -w 30 --ask device wifi connect \"{ssid}\" (password via stdin)")
+        format!("astra-ctl network wifi connect \"{ssid}\" --password-stdin (password via stdin)")
     } else {
-        format!("nmcli -w 30 device wifi connect \"{ssid}\"")
+        format!("astra-ctl network wifi connect \"{ssid}\"")
     };
     JobSpec {
         title: format!("Connect to Wi-Fi “{ssid}”"),
         display,
-        program: "nmcli".to_string(),
+        program: "astra-ctl".to_string(),
         args,
         privileged: true,
         stdin: password.map(|value| format!("{value}\n")),
@@ -709,17 +747,242 @@ fn safe_raid_member_list(members: &str) -> bool {
 }
 
 fn dhcp_restore_job_spec(connection: &str) -> JobSpec {
-    let script = "set -e; nmcli connection modify \"$1\" ipv4.method auto ipv4.addresses \"\" ipv4.gateway \"\" ipv4.dns \"\"; nmcli connection up \"$1\"";
-    let args = ["-c", script, "_", connection];
+    let args = ["network", "connection", "modify", connection, "--dhcp", "--yes"];
     JobSpec::new(
         format!("Use automatic DHCP on {connection}"),
-        format!(
-            "nmcli connection modify \"{connection}\" ipv4.method auto ipv4.addresses \"\" ipv4.gateway \"\" ipv4.dns \"\" && nmcli connection up \"{connection}\""
-        ),
-        "sh",
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
         &args,
         true,
     )
+}
+
+fn network_modify_ipv4_job_spec(connection: &str, cidr: &str, gateway: &str, dns: &str) -> JobSpec {
+    let mut args: Vec<String> = vec![
+        "network".into(),
+        "connection".into(),
+        "modify".into(),
+        connection.into(),
+        "--ipv4".into(),
+        cidr.into(),
+    ];
+    if !gateway.is_empty() {
+        args.push("--gateway".into());
+        args.push(gateway.into());
+    }
+    if !dns.is_empty() {
+        args.push("--dns".into());
+        args.push(dns.into());
+    }
+    args.push("--yes".into());
+    let display = format!("astra-ctl {}", args.join(" "));
+    JobSpec {
+        title: format!("Configure static IPv4 on {connection}"),
+        display,
+        program: "astra-ctl".into(),
+        args,
+        privileged: true,
+        stdin: None,
+    }
+}
+
+fn network_modify_ipv6_job_spec(connection: &str, cidr: &str, gateway: &str) -> JobSpec {
+    let mut args: Vec<String> = vec![
+        "network".into(),
+        "connection".into(),
+        "modify".into(),
+        connection.into(),
+        "--ipv6".into(),
+        cidr.into(),
+    ];
+    if !gateway.is_empty() {
+        args.push("--ipv6-gateway".into());
+        args.push(gateway.into());
+    }
+    args.push("--yes".into());
+    let display = format!("astra-ctl {}", args.join(" "));
+    JobSpec {
+        title: format!("Configure static IPv6 on {connection}"),
+        display,
+        program: "astra-ctl".into(),
+        args,
+        privileged: true,
+        stdin: None,
+    }
+}
+
+fn network_modify_route_job_spec(connection: &str, route: &str) -> JobSpec {
+    let args = ["network", "connection", "modify", connection, "--route", route, "--yes"];
+    JobSpec::new(
+        format!("Configure static route on {connection}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn network_connection_action_job_spec(action: &str, connection: &str) -> JobSpec {
+    let args = ["network", "connection", action, connection];
+    JobSpec::new(
+        format!("{} connection {connection}", capitalize(action)),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn network_autoconnect_job_spec(connection: &str, value: bool) -> JobSpec {
+    let state = if value { "yes" } else { "no" };
+    let args = ["network", "connection", "autoconnect", connection, state];
+    JobSpec::new(
+        format!("Set autoconnect {state} on {connection}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn network_profile_add_job_spec(name: &str, kind: &str, device: &str) -> JobSpec {
+    let args = ["network", "profile", "add", name, "--type", kind, "--device", device, "--yes"];
+    JobSpec::new(
+        format!("Create {kind} profile {name}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn network_job_spec(title: &str, subcommand: &[&str]) -> JobSpec {
+    let mut args = vec!["network".to_string()];
+    args.extend(subcommand.iter().map(|s| s.to_string()));
+    let display = format!("astra-ctl {}", args.join(" "));
+    JobSpec {
+        title: title.to_string(),
+        display,
+        program: "astra-ctl".into(),
+        args,
+        privileged: true,
+        stdin: None,
+    }
+}
+
+fn process_terminate_job_spec(pid: u32, force: bool) -> JobSpec {
+    let pid_s = pid.to_string();
+    let mut args = vec!["process", "terminate", pid_s.as_str(), "--yes"];
+    if force {
+        args.push("--force");
+    }
+    JobSpec::new(
+        if force {
+            format!("Force kill process {pid}")
+        } else {
+            format!("Terminate process {pid}")
+        },
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn process_signal_job_spec(pid: u32, signal: &str) -> JobSpec {
+    let pid_s = pid.to_string();
+    let args = ["process", "signal", pid_s.as_str(), signal, "--yes"];
+    JobSpec::new(
+        format!("Send SIG{signal} to process {pid}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn process_nice_job_spec(pid: u32, value: &str) -> JobSpec {
+    let pid_s = pid.to_string();
+    let args = ["process", "nice", pid_s.as_str(), value, "--yes"];
+    JobSpec::new(
+        format!("Set niceness {value} for process {pid}"),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn service_action_job_spec(verb: &str, unit: &str) -> JobSpec {
+    let args = ["service", verb, unit, "--yes"];
+    JobSpec::new(
+        format!("{} {}", capitalize(verb), unit),
+        format!("astra-ctl {}", args.join(" ")),
+        "astra-ctl",
+        &args,
+        true,
+    )
+}
+
+fn service_diagnostic_job_spec(title: &str, subcommand: &[&str]) -> JobSpec {
+    let mut args = vec!["service".to_string()];
+    args.extend(subcommand.iter().map(|s| s.to_string()));
+    JobSpec {
+        title: title.to_string(),
+        display: format!("astra-ctl {}", args.join(" ")),
+        program: "astra-ctl".into(),
+        args,
+        privileged: false,
+        stdin: None,
+    }
+}
+
+fn process_diagnostic_job_spec(title: &str, subcommand: &[&str]) -> JobSpec {
+    let mut args = vec!["process".to_string()];
+    args.extend(subcommand.iter().map(|s| s.to_string()));
+    JobSpec {
+        title: title.to_string(),
+        display: format!("astra-ctl {}", args.join(" ")),
+        program: "astra-ctl".into(),
+        args,
+        privileged: false,
+        stdin: None,
+    }
+}
+
+fn package_action_job_spec(verb: &str, package: Option<&str>, display_extra: &str) -> JobSpec {
+    let mut args = vec!["package".to_string(), verb.to_string()];
+    if let Some(pkg) = package {
+        args.push(pkg.to_string());
+    }
+    if !display_extra.is_empty() {
+        args.push(display_extra.to_string());
+    }
+    let title = match package {
+        Some(pkg) => format!("{} {pkg}", capitalize(verb)),
+        None => format!("{} packages", capitalize(verb)),
+    };
+    JobSpec {
+        title,
+        display: format!("astra-ctl {}", args.join(" ")),
+        program: "astra-ctl".into(),
+        args,
+        privileged: true,
+        stdin: None,
+    }
+}
+
+fn package_diagnostic_job_spec(title: &str, subcommand: &[&str]) -> JobSpec {
+    let mut args = vec!["package".to_string()];
+    args.extend(subcommand.iter().map(|s| s.to_string()));
+    JobSpec {
+        title: title.to_string(),
+        display: format!("astra-ctl {}", args.join(" ")),
+        program: "astra-ctl".into(),
+        args,
+        privileged: false,
+        stdin: None,
+    }
 }
 
 fn move_index(current: usize, delta: isize, len: usize) -> usize {
@@ -753,7 +1016,10 @@ impl App {
             package_search_selected: 0,
             package_search_error: None,
             network: NetworkData::default(),
+            network_view: NetworkView::Wifi,
             network_selected: 0,
+            network_connection_selected: 0,
+            network_connection_filter: String::new(),
             services: Vec::new(),
             service_error: None,
             service_filter: String::new(),
@@ -762,6 +1028,8 @@ impl App {
             processes: Vec::new(),
             process_error: None,
             process_selected: 0,
+            process_filter: String::new(),
+            process_tree: false,
             storage: StorageData::default(),
             storage_selected: 0,
             hardware_scroll: 0,
@@ -823,11 +1091,17 @@ impl App {
             self.package_selected = 0;
             self.service_selected = 0;
             self.network_selected = 0;
+            self.network_view = NetworkView::Wifi;
+            self.network_connection_selected = 0;
+            self.network_connection_filter.clear();
             self.storage_selected = 0;
             self.hardware_scroll = 0;
             self.settings_selected = 0;
             self.maintenance_selected = 0;
             self.help_scroll = 0;
+            self.process_filter.clear();
+            self.process_tree = false;
+            self.process_selected = 0;
         }
         self.module = module;
         self.mode = Mode::Normal;
@@ -856,6 +1130,8 @@ impl App {
                 self.network = NetworkData::collect();
                 let len = self.network.wifi.len();
                 self.network_selected = self.network_selected.min(len.saturating_sub(1));
+                let clen = self.filtered_connections().len();
+                self.network_connection_selected = self.network_connection_selected.min(clen.saturating_sub(1));
             }
             Module::Services => {
                 if self.service_view == ServiceView::Processes {
@@ -926,7 +1202,7 @@ impl App {
                 self.process_error = Some(e);
             }
         }
-        let len = self.processes.len();
+        let len = self.displayed_processes().len();
         self.process_selected = self.process_selected.min(len.saturating_sub(1));
     }
 
@@ -989,6 +1265,49 @@ impl App {
         self.network.wifi.get(self.network_selected).cloned()
     }
 
+    pub fn filtered_connections(&self) -> Vec<&SavedConnection> {
+        let f = self.network_connection_filter.trim().to_lowercase();
+        self.network
+            .connections
+            .iter()
+            .filter(|c| {
+                f.is_empty()
+                    || c.name.to_lowercase().contains(&f)
+                    || c.kind.to_lowercase().contains(&f)
+                    || c.device.to_lowercase().contains(&f)
+            })
+            .collect()
+    }
+
+    pub fn selected_connection(&self) -> Option<SavedConnection> {
+        self.filtered_connections().get(self.network_connection_selected).map(|c| (*c).clone())
+    }
+
+    pub fn displayed_processes(&self) -> Vec<ProcessTreeRow> {
+        let filtered = filter_processes(&self.processes, &self.process_filter);
+        if self.process_tree {
+            build_process_tree(&filtered)
+        } else {
+            filtered
+                .into_iter()
+                .map(|row| ProcessTreeRow { depth: 0, row })
+                .collect()
+        }
+    }
+
+    pub fn selected_process(&self) -> Option<ProcessRow> {
+        self.displayed_processes()
+            .get(self.process_selected)
+            .map(|item| item.row.clone())
+    }
+
+    pub fn cancel_job(&mut self) {
+        if let Some(job) = self.job.as_ref() {
+            job.handle.cancel();
+            self.set_status("Cancelling background operation…", StatusKind::Info);
+        }
+    }
+
     pub fn selected_service(&self) -> Option<ServiceRow> {
         self.filtered_services().get(self.service_selected).map(|s| (*s).clone())
     }
@@ -1011,12 +1330,13 @@ impl App {
         let title = spec.title.clone();
         let display = spec.display.clone();
         match spawn_job(spec) {
-            Ok(rx) => {
+            Ok((rx, handle)) => {
                 self.job = Some(JobState {
                     title: title.clone(),
                     display,
                     lines: VecDeque::new(),
                     rx,
+                    handle,
                     started: Instant::now(),
                     success_action,
                 });
@@ -1065,12 +1385,15 @@ impl App {
     }
 
     fn start_service_job(&mut self, verb: &str, unit: &str) {
-        let title = format!("{} {}", capitalize(verb), unit);
-        self.run_job(&title, "systemctl", &[verb, unit], true);
+        self.start_job(service_action_job_spec(verb, unit));
     }
 
     fn start_apt_job(&mut self, title: &str, args: &[&str]) {
-        self.run_job(title, "apt-get", args, true);
+        let mut full = vec!["package".to_string()];
+        full.extend(args.iter().map(|a| (*a).to_string()));
+        let display = format!("astra-ctl {}", full.join(" "));
+        let arg_refs: Vec<&str> = full.iter().map(String::as_str).collect();
+        self.start_job(JobSpec::new(title, display, "astra-ctl", &arg_refs, true));
     }
 
     fn start_chpasswd_job(&mut self, username: &str, password: &str) {
@@ -1088,25 +1411,8 @@ impl App {
         );
     }
 
-    fn start_static_ipv4_job(&mut self, connection: &str, cidr: &str, gateway: &str) {
-        let script = "set -e; if [ -n \"$3\" ]; then nmcli connection modify \"$1\" ipv4.method manual ipv4.addresses \"$2\" ipv4.gateway \"$3\"; else nmcli connection modify \"$1\" ipv4.method manual ipv4.addresses \"$2\" ipv4.gateway \"\"; fi; nmcli connection up \"$1\"";
-        let args = ["-c", script, "_", connection, cidr, gateway];
-        let gateway_part = if gateway.is_empty() {
-            String::new()
-        } else {
-            format!(" ipv4.gateway {gateway}")
-        };
-        let display = format!(
-            "nmcli connection modify \"{connection}\" ipv4.method manual ipv4.addresses {cidr}{gateway_part} && nmcli connection up \"{connection}\""
-        );
-        let spec = JobSpec::new(
-            format!("Configure static IPv4 on {connection}"),
-            display,
-            "sh",
-            &args,
-            true,
-        );
-        self.start_job(spec);
+    fn start_static_ipv4_job(&mut self, connection: &str, cidr: &str, gateway: &str, dns: &str) {
+        self.start_job(network_modify_ipv4_job_spec(connection, cidr, gateway, dns));
     }
 
     // --------------------------------------------------------------- input
@@ -1148,6 +1454,41 @@ impl App {
                 self.mode = Mode::Normal;
                 let n = self.filtered_services().len();
                 self.set_status(format!("{n} service(s) match the filter."), StatusKind::Info);
+                Ok(())
+            }
+            InputPurpose::ProcessFilter => {
+                let filter = value.trim().to_string();
+                if filter.len() > 80 || filter.chars().any(|c| c.is_control()) {
+                    return Err("Enter a process filter of at most 80 printable characters.".into());
+                }
+                self.process_filter = filter;
+                self.process_selected = 0;
+                self.mode = Mode::Normal;
+                let n = self.displayed_processes().len();
+                self.set_status(format!("{n} process(es) match the filter."), StatusKind::Info);
+                Ok(())
+            }
+            InputPurpose::ProcessNice { pid, command } => {
+                validate_nice_value(&value)?;
+                let value = value.trim().to_string();
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Set process priority".to_string(),
+                    body: format!(
+                        "Set niceness to {value} for PID {pid} ({command})?\n\nLower values (-20) are higher priority; higher values (19) are lower priority. Changing priority may affect system responsiveness."
+                    ),
+                    action: ConfirmAction::ProcessNice { pid, value, command },
+                });
+                Ok(())
+            }
+            InputPurpose::ProcessSignal { pid, command } => {
+                let signal = validate_signal_name(&value)?;
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Send signal".to_string(),
+                    body: format!(
+                        "Send SIG{signal} to PID {pid} ({command})?\n\nSignals can pause, resume, reload or terminate the process depending on its handlers."
+                    ),
+                    action: ConfirmAction::ProcessSignal { pid, signal, command },
+                });
                 Ok(())
             }
             InputPurpose::PkgInstall => {
@@ -1235,7 +1576,122 @@ impl App {
             InputPurpose::NetworkGateway { connection, cidr } => {
                 let gateway = value.trim().to_string();
                 validate_optional_ipv4(&gateway)?;
-                self.start_static_ipv4_job(&connection, &cidr, &gateway);
+                self.open_input(
+                    "Static IPv4 DNS",
+                    &format!(
+                        "Optional DNS servers for connection “{connection}” (IPv4/IPv6 addresses, space or comma separated; empty for automatic):"
+                    ),
+                    "",
+                    false,
+                    InputPurpose::NetworkDns { connection, cidr, gateway },
+                );
+                Ok(())
+            }
+            InputPurpose::NetworkDns { connection, cidr, gateway } => {
+                let dns = if value.trim().is_empty() {
+                    String::new()
+                } else {
+                    validate_dns_list(&value)?
+                };
+                self.mode = Mode::Normal;
+                self.start_static_ipv4_job(&connection, &cidr, &gateway, &dns);
+                Ok(())
+            }
+            InputPurpose::NetworkIpv6 { connection } => {
+                let cidr = value.trim().to_string();
+                validate_ipv6_cidr(&cidr)?;
+                self.open_input(
+                    "Static IPv6 gateway",
+                    &format!(
+                        "Optional IPv6 default gateway for connection “{connection}” (empty for none):"
+                    ),
+                    "",
+                    false,
+                    InputPurpose::NetworkIpv6Gateway { connection, cidr },
+                );
+                Ok(())
+            }
+            InputPurpose::NetworkIpv6Gateway { connection, cidr } => {
+                let gateway = value.trim().to_string();
+                if !gateway.is_empty() {
+                    validate_ipv6(&gateway)?;
+                }
+                self.mode = Mode::Normal;
+                self.start_job(network_modify_ipv6_job_spec(&connection, &cidr, &gateway));
+                Ok(())
+            }
+            InputPurpose::NetworkRoute { connection } => {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                if parts.is_empty() || parts.len() > 2 {
+                    return Err("Enter 'CIDR GATEWAY' or just 'CIDR' for an on-link route.".into());
+                }
+                let cidr = parts[0];
+                let gateway = parts.get(1).copied().unwrap_or("");
+                let route = if validate_ipv4_cidr(cidr).is_ok() {
+                    validate_optional_ipv4(gateway)?;
+                    if gateway.is_empty() { cidr.to_string() } else { format!("{cidr} {gateway}") }
+                } else {
+                    validate_ipv6_cidr(cidr)?;
+                    if !gateway.is_empty() {
+                        validate_ipv6(gateway)?;
+                    }
+                    if gateway.is_empty() { cidr.to_string() } else { format!("{cidr} {gateway}") }
+                };
+                self.mode = Mode::Normal;
+                self.start_job(network_modify_route_job_spec(&connection, &route));
+                Ok(())
+            }
+            InputPurpose::NetworkConnectionFilter => {
+                self.network_connection_filter = value.trim().to_string();
+                self.network_connection_selected = 0;
+                self.mode = Mode::Normal;
+                let n = self.filtered_connections().len();
+                self.set_status(format!("{n} saved connection(s) match the filter."), StatusKind::Info);
+                Ok(())
+            }
+            InputPurpose::NetworkProfileCreate => {
+                let (name, kind, device) = validate_profile_spec(&value)?;
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Create connection profile".to_string(),
+                    body: format!(
+                        "Create {kind} connection profile '{name}' on interface {device}?\n\nUse the NetworkManager connection list to edit addresses/DNS after creation. Wi-Fi passwords are only entered when connecting over the Wi-Fi view (via stdin)."
+                    ),
+                    action: ConfirmAction::NetworkProfileCreate { name, kind, device },
+                });
+                Ok(())
+            }
+            InputPurpose::NetworkRename { connection } => {
+                let new = value.trim().to_string();
+                validate_connection_name(&new)?;
+                if new == connection {
+                    return Err("Enter a different connection name.".into());
+                }
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Rename connection".to_string(),
+                    body: format!("Rename saved connection profile '{connection}' to '{new}'?"),
+                    action: ConfirmAction::NetworkConnectionRename { old: connection, new },
+                });
+                Ok(())
+            }
+            InputPurpose::NetworkPingHost => {
+                let host = value.trim().to_string();
+                validate_ping_host(&host)?;
+                self.mode = Mode::Normal;
+                self.run_job("Ping host", "astra-ctl", &["network", "connectivity", &host], false);
+                Ok(())
+            }
+            InputPurpose::NetworkRestoreFile => {
+                let file = value.trim().to_string();
+                if !file.starts_with('/') || file.len() > 1024 || file.chars().any(|c| c.is_control()) {
+                    return Err("Enter an absolute path to a network backup archive.".into());
+                }
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Restore network configuration".to_string(),
+                    body: format!(
+                        "Restore NetworkManager profiles from {file}?\n\nCurrent profiles are backed up first; NetworkManager is restarted and the previous configuration is rolled back if it fails to become active."
+                    ),
+                    action: ConfirmAction::NetworkRestore { file },
+                });
                 Ok(())
             }
             InputPurpose::UserCreateUsername => {
@@ -1516,37 +1972,51 @@ impl App {
     fn execute_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::InstallPackage(name) => {
-                let title = format!("Install {name}");
-                self.start_apt_job(&title, &["install", "-y", &name]);
+                self.start_job(package_action_job_spec("install", Some(&name), "--yes"));
             }
             ConfirmAction::RemovePackage(name) => {
-                let title = format!("Remove {name}");
-                self.start_apt_job(&title, &["remove", "-y", &name]);
+                self.start_job(package_action_job_spec("remove", Some(&name), "--yes"));
             }
-            ConfirmAction::ServiceStop(unit) => self.start_service_job("stop", &unit),
-            ConfirmAction::ServiceRestart(unit) => self.start_service_job("restart", &unit),
-            ConfirmAction::ServiceDisable(unit) => self.start_service_job("disable", &unit),
+            ConfirmAction::PurgePackage(name) => {
+                self.start_job(package_action_job_spec("purge", Some(&name), "--yes"));
+            }
+            ConfirmAction::HoldPackage(name) => {
+                self.start_job(package_action_job_spec("hold", Some(&name), "--yes"));
+            }
+            ConfirmAction::UnholdPackage(name) => {
+                self.start_job(package_action_job_spec("unhold", Some(&name), "--yes"));
+            }
+            ConfirmAction::CleanPackageCache => {
+                let args = ["package", "cache", "clean"];
+                let display = format!("astra-ctl {}", args.join(" "));
+                self.start_job(JobSpec::new("Clean APT package cache", display, "astra-ctl", &args, true));
+            }
+            ConfirmAction::ServiceStop(unit) => self.start_job(service_action_job_spec("stop", &unit)),
+            ConfirmAction::ServiceRestart(unit) => self.start_job(service_action_job_spec("restart", &unit)),
+            ConfirmAction::ServiceReload(unit) => self.start_job(service_action_job_spec("reload", &unit)),
+            ConfirmAction::ServiceDisable(unit) => self.start_job(service_action_job_spec("disable", &unit)),
+            ConfirmAction::ServiceMask(unit) => self.start_job(service_action_job_spec("mask", &unit)),
+            ConfirmAction::ServiceUnmask(unit) => self.start_job(service_action_job_spec("unmask", &unit)),
             ConfirmAction::Upgrade => {
-                self.start_apt_job(
-                    "Upgrade packages",
-                    &["-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "upgrade"],
-                );
+                self.start_job(package_action_job_spec("upgrade", None, "--yes"));
+            }
+            ConfirmAction::UpgradeFull => {
+                self.start_job(package_action_job_spec("full-upgrade", None, "--yes"));
             }
             ConfirmAction::Autoremove => {
-                self.start_apt_job("Remove unused packages", &["-y", "autoremove"]);
+                self.start_job(package_action_job_spec("autoremove", None, "--yes"));
             }
             ConfirmAction::Reboot => self.run_job("Reboot", "systemctl", &["reboot"], true),
             ConfirmAction::Poweroff => self.run_job("Power off", "systemctl", &["poweroff"], true),
             ConfirmAction::ProcessKill { pid, user, command, force } => {
-                let signal = if force { "-KILL" } else { "-TERM" };
-                let pid_s = pid.to_string();
-                let title = if force {
-                    format!("Force kill process {pid}")
-                } else {
-                    format!("Terminate process {pid}")
-                };
                 let _ = (user, command);
-                self.run_job(&title, "kill", &[signal, &pid_s], true);
+                self.start_job(process_terminate_job_spec(pid, force));
+            }
+            ConfirmAction::ProcessSignal { pid, signal, .. } => {
+                self.start_job(process_signal_job_spec(pid, &signal));
+            }
+            ConfirmAction::ProcessNice { pid, value, .. } => {
+                self.start_job(process_nice_job_spec(pid, &value));
             }
             ConfirmAction::StorageUnmount { device, mountpoint } => {
                 let title = format!("Unmount {device}");
@@ -1628,6 +2098,42 @@ impl App {
             ConfirmAction::NetworkDhcp { connection } => {
                 self.start_job(dhcp_restore_job_spec(&connection));
             }
+            ConfirmAction::NetworkConnectionDelete { connection } => {
+                self.start_job(network_connection_action_job_spec("delete", &connection));
+            }
+            ConfirmAction::NetworkConnectionRename { old, new } => {
+                let args = ["network", "connection", "rename", old.as_str(), new.as_str(), "--yes"];
+                self.start_job(JobSpec::new(
+                    format!("Rename connection {old}"),
+                    format!("astra-ctl {}", args.join(" ")),
+                    "astra-ctl",
+                    &args,
+                    true,
+                ));
+            }
+            ConfirmAction::NetworkProfileCreate { name, kind, device } => {
+                self.start_job(network_profile_add_job_spec(&name, &kind, &device));
+            }
+            ConfirmAction::NetworkWifiForget { connection } => {
+                let args = ["network", "wifi", "forget", connection.as_str(), "--yes"];
+                self.start_job(JobSpec::new(
+                    format!("Forget Wi-Fi profile {connection}"),
+                    format!("astra-ctl {}", args.join(" ")),
+                    "astra-ctl",
+                    &args,
+                    true,
+                ));
+            }
+            ConfirmAction::NetworkRestore { file } => {
+                let args = ["network", "restore", file.as_str(), "--yes"];
+                self.start_job(JobSpec::new(
+                    "Restore network configuration".to_string(),
+                    format!("astra-ctl {}", args.join(" ")),
+                    "astra-ctl",
+                    &args,
+                    true,
+                ));
+            }
             ConfirmAction::NetworkRepair => {
                 self.run_job("Repair NetworkManager", "astra-ctl", &["network", "repair"], true);
             }
@@ -1663,7 +2169,7 @@ impl App {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             match self.mode {
                 Mode::Normal => self.should_quit = true,
-                Mode::Job => {}
+                Mode::Job => self.cancel_job(),
                 _ => self.mode = Mode::Normal,
             }
             return;
@@ -1707,6 +2213,9 @@ impl App {
                 }
             }
             Mode::Job => {
+                if key.code == KeyCode::Esc {
+                    self.cancel_job();
+                }
                 self.mode = Mode::Job;
             }
             Mode::Terminal => {
@@ -2547,9 +3056,96 @@ impl App {
             KeyCode::Char('U') => {
                 self.mode = Mode::Confirm(ConfirmState {
                     title: "Upgrade packages".to_string(),
-                    body: "Download and install available updates for all installed packages?\n\nAPT uses the configured Debian Stable repositories; configuration file prompts are resolved by keeping the existing files.".to_string(),
+                    body: "Download and install available updates for all installed packages?\n\nAPT uses the configured Debian Stable repositories; configuration file prompts are resolved by keeping the existing files. Package-manager locks and free disk space are checked first.".to_string(),
                     action: ConfirmAction::Upgrade,
                 });
+            }
+            KeyCode::Char('F') => {
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Full system upgrade".to_string(),
+                    body: "Run a full upgrade (apt-get dist-upgrade) that may install or remove packages to resolve changing dependencies?\n\nReview the preview (P) first if you want to see the exact package changes.".to_string(),
+                    action: ConfirmAction::UpgradeFull,
+                });
+            }
+            KeyCode::Char('P') => {
+                self.start_job(package_diagnostic_job_spec(
+                    "Preview package upgrade",
+                    &["preview", "upgrade"],
+                ));
+            }
+            KeyCode::Char('p') => match self.selected_package() {
+                Some(pkg) => {
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Purge package".to_string(),
+                        body: format!(
+                            "Purge the package '{}' ({})?\n\nAPT removes the package and its configuration files. Dependent packages are handled by APT and shown in the job output.",
+                            pkg.name, pkg.version
+                        ),
+                        action: ConfirmAction::PurgePackage(pkg.name),
+                    });
+                }
+                None => self.set_status("No package selected.", StatusKind::Info),
+            },
+            KeyCode::Char('h') => match self.selected_package() {
+                Some(pkg) => {
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Hold package".to_string(),
+                        body: format!(
+                            "Hold package '{}' so automatic upgrades leave it at its current version?",
+                            pkg.name
+                        ),
+                        action: ConfirmAction::HoldPackage(pkg.name),
+                    });
+                }
+                None => self.set_status("No package selected.", StatusKind::Info),
+            },
+            KeyCode::Char('H') => match self.selected_package() {
+                Some(pkg) => {
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Unhold package".to_string(),
+                        body: format!("Allow automatic upgrades to update held package '{}' again?", pkg.name),
+                        action: ConfirmAction::UnholdPackage(pkg.name),
+                    });
+                }
+                None => self.set_status("No package selected.", StatusKind::Info),
+            },
+            KeyCode::Char('D') => match self.selected_package() {
+                Some(pkg) => {
+                    self.start_job(package_diagnostic_job_spec(
+                        &format!("Dependencies of {}", pkg.name),
+                        &["deps", pkg.name.as_str()],
+                    ));
+                }
+                None => self.set_status("No package selected.", StatusKind::Info),
+            },
+            KeyCode::Char('R') => {
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Repair package state".to_string(),
+                    body: "Reconfigure partially installed packages and repair broken dependencies?\n\nThis runs dpkg --configure -a, apt-get -f install -y and apt-get check. Downloaded packages may be required if dependencies are missing.".to_string(),
+                    action: ConfirmAction::RepairPackages,
+                });
+            }
+            KeyCode::Char('C') => {
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Clean APT cache".to_string(),
+                    body: "Remove cached .deb files from /var/cache/apt/archives?\n\nFuture installs download packages again; installed packages are not affected.".to_string(),
+                    action: ConfirmAction::CleanPackageCache,
+                });
+            }
+            KeyCode::Char('L') => {
+                self.start_job(package_diagnostic_job_spec("APT repository configuration", &["repos"]));
+            }
+            KeyCode::Char('V') => {
+                self.start_job(package_diagnostic_job_spec("Validate APT repositories", &["validate-repos"]));
+            }
+            KeyCode::Char('S') => {
+                self.start_job(package_diagnostic_job_spec("APT signature diagnostics", &["signature"]));
+            }
+            KeyCode::Char('Y') => {
+                self.start_job(package_diagnostic_job_spec("APT package history", &["history", "20"]));
+            }
+            KeyCode::Char('k') => {
+                self.start_job(package_diagnostic_job_spec("Check package database", &["check"]));
             }
             _ => {}
         }
@@ -2603,6 +3199,10 @@ impl App {
     }
 
     fn handle_network_key(&mut self, key: KeyEvent) {
+        if self.network_view == NetworkView::Connections {
+            self.handle_network_connections_key(key);
+            return;
+        }
         let len = self.network.wifi.len();
         match key.code {
             KeyCode::Up => self.network_selected = move_index(self.network_selected, -1, len),
@@ -2611,6 +3211,12 @@ impl App {
             KeyCode::PageDown => self.network_selected = move_index(self.network_selected, 10, len),
             KeyCode::Home => self.network_selected = 0,
             KeyCode::End => self.network_selected = len.saturating_sub(1),
+            KeyCode::Char('l') => {
+                self.network_view = NetworkView::Connections;
+                self.network_connection_selected = 0;
+                let n = self.filtered_connections().len();
+                self.set_status(format!("Saved connections view ({n} profile(s)); press l to return to Wi-Fi."), StatusKind::Info);
+            }
             KeyCode::Char('c') => match self.selected_wifi() {
                 Some(wifi) => {
                     if wifi.in_use {
@@ -2622,9 +3228,8 @@ impl App {
                 None => self.set_status("No Wi-Fi network selected. Press 's' to scan.", StatusKind::Info),
             },
             KeyCode::Char('d') => match self.network.active_connection() {
-                Some((dev, connection)) => {
-                    let title = format!("Disconnect {connection}");
-                    self.run_job(&title, "nmcli", &["device", "disconnect", &dev], true);
+                Some((_dev, connection)) => {
+                    self.start_job(network_connection_action_job_spec("down", &connection));
                 }
                 None => self.set_status("No active connection to disconnect.", StatusKind::Info),
             },
@@ -2646,9 +3251,46 @@ impl App {
             KeyCode::Char('g') => match self.network.gateway.clone() {
                 Some(gw) => {
                     let title = format!("Ping gateway {gw}");
-                    self.run_job(&title, "ping", &["-c", "3", "-W", "2", &gw], false);
+                    self.run_job(&title, "astra-ctl", &["network", "connectivity", &gw], false);
                 }
                 None => self.set_status("No default IPv4 gateway is currently configured.", StatusKind::Info),
+            },
+            KeyCode::Char('p') => self.open_input(
+                "Ping host",
+                "Hostname or IP address to test connectivity (for example 10.0.2.2 or debian.org):",
+                "",
+                false,
+                InputPurpose::NetworkPingHost,
+            ),
+            KeyCode::Char('D') => {
+                self.start_job(network_job_spec("Network diagnostics", &["diag"]));
+            }
+            KeyCode::Char('b') => {
+                self.start_job(network_job_spec("Back up network configuration", &["backup"]));
+            }
+            KeyCode::Char('B') => self.open_input(
+                "Restore network configuration",
+                "Absolute path to a network backup archive created by astra-ctl network backup:",
+                "",
+                false,
+                InputPurpose::NetworkRestoreFile,
+            ),
+            KeyCode::Char('F') => match self.selected_wifi() {
+                Some(wifi) => {
+                    if self.network.connection_by_name(&wifi.ssid).is_none() {
+                        self.set_status(format!("No saved connection profile is named “{}”.", wifi.ssid), StatusKind::Info);
+                    } else {
+                        self.mode = Mode::Confirm(ConfirmState {
+                            title: "Forget Wi-Fi profile".to_string(),
+                            body: format!(
+                                "Delete the saved Wi-Fi profile “{}”?\n\nStored credentials for that profile are removed from NetworkManager's root-only profile files.",
+                                wifi.ssid
+                            ),
+                            action: ConfirmAction::NetworkWifiForget { connection: wifi.ssid },
+                        });
+                    }
+                }
+                None => self.set_status("No Wi-Fi network selected.", StatusKind::Info),
             },
             KeyCode::Char('a') => match self.network.active_connection() {
                 Some((_dev, connection)) => self.open_input(
@@ -2660,7 +3302,7 @@ impl App {
                     false,
                     InputPurpose::NetworkCidr { connection },
                 ),
-                None => self.set_status("Connect a network first (or configure it with nmcli in Shell).", StatusKind::Info),
+                None => self.set_status("Connect a network first or configure a saved connection from the connections view (l).", StatusKind::Info),
             },
             KeyCode::Char('h') => match self.network.active_connection() {
                 Some((_dev, connection)) => {
@@ -2678,6 +3320,153 @@ impl App {
                 self.mode = Mode::Confirm(ConfirmState {
                     title: "Repair NetworkManager".to_string(),
                     body: "Restart NetworkManager.service and wait until it is active?\n\nAll network connections are interrupted briefly and brought back by NetworkManager. Use this to recover from a stuck networking service.".to_string(),
+                    action: ConfirmAction::NetworkRepair,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_network_connections_key(&mut self, key: KeyEvent) {
+        let len = self.filtered_connections().len();
+        match key.code {
+            KeyCode::Up => self.network_connection_selected = move_index(self.network_connection_selected, -1, len),
+            KeyCode::Down => self.network_connection_selected = move_index(self.network_connection_selected, 1, len),
+            KeyCode::PageUp => self.network_connection_selected = move_index(self.network_connection_selected, -10, len),
+            KeyCode::PageDown => self.network_connection_selected = move_index(self.network_connection_selected, 10, len),
+            KeyCode::Home => self.network_connection_selected = 0,
+            KeyCode::End => self.network_connection_selected = len.saturating_sub(1),
+            KeyCode::Char('l') => {
+                self.network_view = NetworkView::Wifi;
+                self.set_status("Wi-Fi view.", StatusKind::Info);
+            }
+            KeyCode::Char('/') => {
+                let initial = self.network_connection_filter.clone();
+                self.open_input(
+                    "Filter saved connections",
+                    "Show connection profiles whose name, type or device contains (empty shows all):",
+                    &initial,
+                    false,
+                    InputPurpose::NetworkConnectionFilter,
+                );
+            }
+            KeyCode::Char('c') => {
+                self.network_connection_filter.clear();
+                self.network_connection_selected = 0;
+                self.set_status("Connection filter cleared.", StatusKind::Info);
+            }
+            KeyCode::Char('u') => match self.selected_connection() {
+                Some(conn) => self.start_job(network_connection_action_job_spec("up", &conn.name)),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('d') => match self.selected_connection() {
+                Some(conn) => self.start_job(network_connection_action_job_spec("down", &conn.name)),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('e') => match self.selected_connection() {
+                Some(conn) => self.start_job(network_autoconnect_job_spec(&conn.name, true)),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('E') => match self.selected_connection() {
+                Some(conn) => self.start_job(network_autoconnect_job_spec(&conn.name, false)),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('x') => match self.selected_connection() {
+                Some(conn) => {
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Delete connection profile".to_string(),
+                        body: format!(
+                            "Delete saved connection profile “{}” ({} on {})?\n\nIf it is active, the connection is interrupted. The profile's stored credentials are deleted.",
+                            conn.name,
+                            conn.kind,
+                            if conn.device.is_empty() { "no device" } else { conn.device.as_str() }
+                        ),
+                        action: ConfirmAction::NetworkConnectionDelete { connection: conn.name },
+                    });
+                }
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('r') => match self.selected_connection() {
+                Some(conn) => self.open_input(
+                    "Rename connection",
+                    &format!("New name for saved connection profile “{}”:", conn.name),
+                    "",
+                    false,
+                    InputPurpose::NetworkRename { connection: conn.name },
+                ),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('a') => match self.selected_connection() {
+                Some(conn) => self.open_input(
+                    "Static IPv4 configuration",
+                    &format!(
+                        "IPv4 address with prefix length for connection “{}” (for example 192.168.1.50/24):",
+                        conn.name
+                    ),
+                    "",
+                    false,
+                    InputPurpose::NetworkCidr { connection: conn.name },
+                ),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('6') => match self.selected_connection() {
+                Some(conn) => self.open_input(
+                    "Static IPv6 configuration",
+                    &format!(
+                        "IPv6 address with prefix length for connection “{}” (for example 2001:db8::50/64):",
+                        conn.name
+                    ),
+                    "",
+                    false,
+                    InputPurpose::NetworkIpv6 { connection: conn.name },
+                ),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('o') => match self.selected_connection() {
+                Some(conn) => self.open_input(
+                    "Static route",
+                    &format!(
+                        "Route for connection “{}” as 'CIDR GATEWAY' or 'CIDR' (for example 192.168.50.0/24 192.168.1.1):",
+                        conn.name
+                    ),
+                    "",
+                    false,
+                    InputPurpose::NetworkRoute { connection: conn.name },
+                ),
+                None => self.set_status("No saved connection selected.", StatusKind::Info),
+            },
+            KeyCode::Char('n') => self.open_input(
+                "Create connection profile",
+                "Enter: NAME TYPE DEVICE\nType is ethernet or wifi; for example office ethernet eth0.",
+                "",
+                false,
+                InputPurpose::NetworkProfileCreate,
+            ),
+            KeyCode::Char('b') => {
+                self.start_job(network_job_spec("Back up network configuration", &["backup"]));
+            }
+            KeyCode::Char('B') => self.open_input(
+                "Restore network configuration",
+                "Absolute path to a network backup archive created by astra-ctl network backup:",
+                "",
+                false,
+                InputPurpose::NetworkRestoreFile,
+            ),
+            KeyCode::Char('p') => self.open_input(
+                "Ping host",
+                "Hostname or IP address to test connectivity:",
+                "",
+                false,
+                InputPurpose::NetworkPingHost,
+            ),
+            KeyCode::Char('D') => {
+                self.start_job(network_job_spec("Network diagnostics", &["diag"]));
+            }
+            KeyCode::Char('i') => self.show_network_details(),
+            KeyCode::Char('R') => {
+                self.mode = Mode::Confirm(ConfirmState {
+                    title: "Repair NetworkManager".to_string(),
+                    body: "Restart NetworkManager.service and wait until it is active?\n\nAll network connections are interrupted briefly and brought back by NetworkManager.".to_string(),
                     action: ConfirmAction::NetworkRepair,
                 });
             }
@@ -2785,17 +3574,108 @@ impl App {
             },
             KeyCode::Char('v') => match self.selected_service() {
                 Some(svc) => {
-                    let title = format!("Service status: {}", svc.unit);
-                    self.run_job(&title, "systemctl", &["status", "--no-pager", "--full", &svc.unit], false);
+                    let title = format!("Service details: {}", svc.unit);
+                    self.start_job(service_diagnostic_job_spec(&title, &["show", svc.unit.as_str()]));
                 }
                 None => self.set_status("No service selected.", StatusKind::Info),
             },
+            KeyCode::Char('L') => match self.selected_service() {
+                Some(svc) => {
+                    self.mode = Mode::Confirm(ConfirmState {
+                        title: "Reload service".to_string(),
+                        body: format!(
+                            "Reload {}?\n\nThe service re-reads its configuration without a full restart. Services without a reload command fail cleanly and keep running.",
+                            svc.unit
+                        ),
+                        action: ConfirmAction::ServiceReload(svc.unit),
+                    });
+                }
+                None => self.set_status("No service selected.", StatusKind::Info),
+            },
+            KeyCode::Char('m') => match self.selected_service() {
+                Some(svc) => {
+                    if svc.enabled == "masked" {
+                        self.set_status(format!("{} is already masked.", svc.unit), StatusKind::Info);
+                    } else {
+                        self.mode = Mode::Confirm(ConfirmState {
+                            title: "Mask service".to_string(),
+                            body: format!(
+                                "Mask {} so it cannot be started manually or as a dependency?\n\nThe running instance is not stopped until restarted or stopped.",
+                                svc.unit
+                            ),
+                            action: ConfirmAction::ServiceMask(svc.unit),
+                        });
+                    }
+                }
+                None => self.set_status("No service selected.", StatusKind::Info),
+            },
+            KeyCode::Char('M') => match self.selected_service() {
+                Some(svc) => {
+                    if svc.enabled != "masked" {
+                        self.set_status(format!("{} is not masked.", svc.unit), StatusKind::Info);
+                    } else {
+                        self.mode = Mode::Confirm(ConfirmState {
+                            title: "Unmask service".to_string(),
+                            body: format!("Unmask {} so it can be started again?", svc.unit),
+                            action: ConfirmAction::ServiceUnmask(svc.unit),
+                        });
+                    }
+                }
+                None => self.set_status("No service selected.", StatusKind::Info),
+            },
+            KeyCode::Char('j') => match self.selected_service() {
+                Some(svc) => {
+                    let title = format!("Journal: {}", svc.unit);
+                    self.start_job(service_diagnostic_job_spec(&title, &["journal", svc.unit.as_str(), "120"]));
+                }
+                None => self.set_status("No service selected.", StatusKind::Info),
+            },
+            KeyCode::Char('b') => match self.selected_service() {
+                Some(svc) => {
+                    let title = format!("Boot info: {}", svc.unit);
+                    self.start_job(service_diagnostic_job_spec(&title, &["boot-info", svc.unit.as_str()]));
+                }
+                None => self.set_status("No service selected.", StatusKind::Info),
+            },
+            KeyCode::Char('D') => match self.selected_service() {
+                Some(svc) => {
+                    let title = format!("Dependencies: {}", svc.unit);
+                    self.start_job(service_diagnostic_job_spec(&title, &["deps", svc.unit.as_str()]));
+                }
+                None => self.set_status("No service selected.", StatusKind::Info),
+            },
+            KeyCode::Char('f') => {
+                self.start_job(service_diagnostic_job_spec("Failed service diagnostics", &["failed"]));
+            }
             _ => {}
         }
     }
 
+    fn show_process_details(&mut self, proc: &ProcessRow) {
+        let mut lines = vec![
+            format!("PID: {}", proc.pid),
+            format!("PPID: {}", proc.ppid),
+            format!("User: {}", proc.user),
+            format!("State: {}", proc.state),
+            format!("CPU: {:.1}%   Memory: {:.1}%   RSS: {}", proc.cpu, proc.mem, format_bytes(proc.rss_kb * 1024)),
+            format!("Command: {}", proc.command),
+            String::new(),
+        ];
+        match run_capture("astra-ctl", &["process", "show", &proc.pid.to_string()]) {
+            Ok(text) => lines.extend(text.lines().map(|l| l.to_string())),
+            Err(e) => lines.push(format!("Could not read /proc details: {e}")),
+        }
+        self.mode = Mode::Message(MessageState {
+            title: format!("Process details: {}", proc.pid),
+            lines,
+            scroll: 0,
+            refresh: false,
+            ok: true,
+        });
+    }
+
     fn handle_processes_key(&mut self, key: KeyEvent) {
-        let len = self.processes.len();
+        let len = self.displayed_processes().len();
         match key.code {
             KeyCode::Up => self.process_selected = move_index(self.process_selected, -1, len),
             KeyCode::Down => self.process_selected = move_index(self.process_selected, 1, len),
@@ -2809,9 +3689,81 @@ impl App {
                 self.clear_status();
                 self.reload_services();
             }
+            KeyCode::Char('/') => {
+                let initial = self.process_filter.clone();
+                self.open_input(
+                    "Filter processes",
+                    "Show processes whose command, user, PID or state contains (empty shows all):",
+                    &initial,
+                    false,
+                    InputPurpose::ProcessFilter,
+                );
+            }
+            KeyCode::Char('c') => {
+                self.process_filter.clear();
+                self.process_selected = 0;
+                self.set_status("Process filter cleared.", StatusKind::Info);
+            }
+            KeyCode::Char('t') => {
+                self.process_tree = !self.process_tree;
+                self.process_selected = 0;
+                let state = if self.process_tree { "on" } else { "off" };
+                self.set_status(format!("Process tree display {state}."), StatusKind::Info);
+            }
+            KeyCode::Char('v') => match self.selected_process() {
+                Some(proc) => self.show_process_details(&proc),
+                None => self.set_status("No process selected.", StatusKind::Info),
+            },
+            KeyCode::Char('n') => match self.selected_process() {
+                Some(proc) => {
+                    if proc.pid == 1 || proc.pid == std::process::id() {
+                        self.set_status("Refusing to change priority of PID 1 or the Control Center.", StatusKind::Error);
+                    } else {
+                        self.open_input(
+                            "Set process niceness",
+                            &format!(
+                                "Niceness for PID {} ({}) from -20 (highest) to 19 (lowest):",
+                                proc.pid, proc.command
+                            ),
+                            "",
+                            false,
+                            InputPurpose::ProcessNice { pid: proc.pid, command: proc.command },
+                        );
+                    }
+                }
+                None => self.set_status("No process selected.", StatusKind::Info),
+            },
+            KeyCode::Char('s') => match self.selected_process() {
+                Some(proc) => {
+                    if proc.pid == 1 || proc.pid == std::process::id() {
+                        self.set_status("Refusing to signal PID 1 or the Control Center.", StatusKind::Error);
+                    } else {
+                        self.open_input(
+                            "Send signal",
+                            &format!(
+                                "Signal for PID {} ({}): TERM, KILL, HUP, INT, USR1, USR2, CONT or STOP:",
+                                proc.pid, proc.command
+                            ),
+                            "",
+                            false,
+                            InputPurpose::ProcessSignal { pid: proc.pid, command: proc.command },
+                        );
+                    }
+                }
+                None => self.set_status("No process selected.", StatusKind::Info),
+            },
+            KeyCode::Char('z') => {
+                self.start_job(process_diagnostic_job_spec("Process resource diagnostics", &["diagnostics"]));
+            }
+            KeyCode::Char('Z') => {
+                self.start_job(process_diagnostic_job_spec("Zombie process scan", &["zombies"]));
+            }
+            KeyCode::Char('o') => {
+                self.start_job(process_diagnostic_job_spec("Orphan process scan", &["orphans"]));
+            }
             KeyCode::Char('k') | KeyCode::Char('K') => {
-                let proc = match self.processes.get(self.process_selected) {
-                    Some(p) => p.clone(),
+                let proc = match self.selected_process() {
+                    Some(p) => p,
                     None => {
                         self.set_status("No process selected.", StatusKind::Info);
                         return;
@@ -2826,10 +3778,9 @@ impl App {
                     return;
                 }
                 let force = key.code == KeyCode::Char('K');
-                let signal = if force { "SIGKILL (force kill)" } else { "SIGTERM (graceful terminate)" };
                 let body = if force {
                     format!(
-                        "Force kill process {} ({}) owned by {} with SIGKILL?\n\nThe process is stopped immediately without saving state.",
+                        "Force kill process {} ({}) owned by {} with SIGKILL?\n\nThe process is stopped immediately without saving state; its child processes in the same process group are terminated.",
                         proc.pid, proc.command, proc.user
                     )
                 } else {
@@ -2838,7 +3789,6 @@ impl App {
                         proc.pid, proc.command, proc.user
                     )
                 };
-                let _ = signal;
                 self.mode = Mode::Confirm(ConfirmState {
                     title: if force { "Force kill process".to_string() } else { "Terminate process".to_string() },
                     body,
@@ -3140,13 +4090,29 @@ impl App {
                     action: ConfirmAction::Upgrade,
                 });
             }
-            "clean" => self.start_apt_job("Clean package cache", &["clean"]),
+            "clean" => self.start_apt_job("Clean APT package cache", &["cache", "clean"]),
             "repair" => {
                 self.mode = Mode::Confirm(ConfirmState {
                     title: "Repair package state".to_string(),
                     body: "Reconfigure partially installed packages and repair broken dependencies?\n\nThis runs dpkg --configure -a, apt-get -f install -y and apt-get check. Downloaded packages may be required if dependencies are missing.".to_string(),
                     action: ConfirmAction::RepairPackages,
                 });
+            }
+            "config-backup" => {
+                let args = ["config", "backup", "--yes"];
+                self.start_job(JobSpec::new(
+                    "Back up critical system configuration",
+                    format!("astra-ctl {}", args.join(" ")),
+                    "astra-ctl",
+                    &args,
+                    true,
+                ));
+            }
+            "config-verify" => {
+                self.run_job("Check configuration completeness", "astra-ctl", &["config", "verify"], false);
+            }
+            "network-backup" => {
+                self.start_job(network_job_spec("Back up network configuration", &["backup"]));
             }
             "boot" => self.run_job("Boot and failure diagnostics", "astra-ctl", &["boot-status"], false),
             "storage" => self.run_job("Storage and filesystem check", "astra-ctl", &["storage"], false),
@@ -3236,6 +4202,23 @@ impl App {
             if let Some(job) = self.job.take() {
                 let mut lines: Vec<String> = collected_lines.unwrap_or_default();
                 let elapsed = job.started.elapsed().as_secs();
+                if job.handle.is_cancelled() {
+                    lines.push(format!("Cancelled by user after {elapsed}s; process group terminated."));
+                    if lines.len() > 1000 {
+                        let omitted = lines.len() - 1000;
+                        let mut tail: Vec<String> = vec![format!("… {omitted} earlier line(s) omitted; showing the last 1000 lines …")];
+                        tail.extend(lines.into_iter().skip(omitted));
+                        lines = tail;
+                    }
+                    self.mode = Mode::Message(MessageState {
+                        title: format!("{} — cancelled", job.title),
+                        lines,
+                        scroll: 0,
+                        refresh: true,
+                        ok: true,
+                    });
+                    return;
+                }
                 if matches!(result, Ok(0)) {
                     if let JobSuccess::PackageSearch { term } = &job.success_action {
                         let (results, total) = package_search_results(&lines);
@@ -3325,15 +4308,15 @@ mod tests {
     #[test]
     fn wifi_connect_password_uses_stdin_not_argv() {
         let spec = wifi_connect_job_spec("Cafe", Some("secret-pass"));
-        assert_eq!(spec.program, "nmcli");
-        assert!(spec.args.iter().any(|arg| arg.as_str() == "--ask"));
+        assert_eq!(spec.program, "astra-ctl");
+        assert!(spec.args.iter().any(|arg| arg.as_str() == "--password-stdin"));
         assert!(!spec.args.iter().any(|arg| arg.as_str() == "password"));
         assert!(!spec.args.iter().any(|arg| arg.contains("secret-pass")));
         assert_eq!(spec.stdin.as_deref(), Some("secret-pass\n"));
         assert!(!spec.display.contains("secret-pass"));
         let open = wifi_connect_job_spec("Open", None);
         assert!(open.stdin.is_none());
-        assert!(!open.args.iter().any(|arg| arg.as_str() == "--ask"));
+        assert!(!open.args.iter().any(|arg| arg.as_str() == "--password-stdin"));
     }
 
     #[test]
@@ -3692,6 +4675,7 @@ mod tests {
             display: "apt-cache search --names-only \"htop\"".into(),
             lines: VecDeque::new(),
             rx,
+            handle: JobHandle::test_handle(),
             started: Instant::now(),
             success_action: JobSuccess::PackageSearch { term: "htop".into() },
         });
@@ -3735,10 +4719,101 @@ mod tests {
         assert!(!search.privileged);
 
         let dhcp = dhcp_restore_job_spec("Wired connection 1");
-        assert_eq!(dhcp.program, "sh");
-        assert!(dhcp.args.iter().any(|a| a == "Wired connection 1"));
-        assert!(dhcp.display.contains("ipv4.method auto"));
+        assert_eq!(dhcp.program, "astra-ctl");
+        assert_eq!(dhcp.args.join(" "), "network connection modify Wired connection 1 --dhcp --yes");
         assert!(!dhcp.display.contains("password"));
+    }
+
+    #[test]
+    fn cycle10_process_service_network_and_package_job_specs() {
+        let term = process_terminate_job_spec(4242, false);
+        assert_eq!(term.program, "astra-ctl");
+        assert_eq!(term.args.join(" "), "process terminate 4242 --yes");
+        let kill = process_terminate_job_spec(4242, true);
+        assert_eq!(kill.args.join(" "), "process terminate 4242 --yes --force");
+        assert!(kill.privileged);
+        let sig = process_signal_job_spec(4242, "HUP");
+        assert_eq!(sig.args.join(" "), "process signal 4242 HUP --yes");
+        let nice = process_nice_job_spec(4242, "5");
+        assert_eq!(nice.args.join(" "), "process nice 4242 5 --yes");
+
+        let reload = service_action_job_spec("reload", "demo.service");
+        assert_eq!(reload.program, "astra-ctl");
+        assert_eq!(reload.args.join(" "), "service reload demo.service --yes");
+        let mask = service_action_job_spec("mask", "demo.service");
+        assert_eq!(mask.args.join(" "), "service mask demo.service --yes");
+        let failed = service_diagnostic_job_spec("Failed", &["failed"]);
+        assert!(!failed.privileged);
+
+        let v4 = network_modify_ipv4_job_spec("office", "192.168.1.50/24", "192.168.1.1", "1.1.1.1 8.8.8.8");
+        assert_eq!(v4.program, "astra-ctl");
+        assert_eq!(
+            v4.args.join(" "),
+            "network connection modify office --ipv4 192.168.1.50/24 --gateway 192.168.1.1 --dns 1.1.1.1 8.8.8.8 --yes"
+        );
+        assert!(v4.privileged);
+        let v6 = network_modify_ipv6_job_spec("office", "2001:db8::50/64", "");
+        assert_eq!(v6.args.join(" "), "network connection modify office --ipv6 2001:db8::50/64 --yes");
+        let route = network_modify_route_job_spec("office", "192.168.50.0/24 192.168.1.1");
+        assert_eq!(route.args.join(" "), "network connection modify office --route 192.168.50.0/24 192.168.1.1 --yes");
+        let ac = network_autoconnect_job_spec("office", false);
+        assert_eq!(ac.args.join(" "), "network connection autoconnect office no");
+        let profile = network_profile_add_job_spec("office", "ethernet", "eth0");
+        assert_eq!(profile.args.join(" "), "network profile add office --type ethernet --device eth0 --yes");
+        assert!(profile.privileged);
+
+        let install = package_action_job_spec("install", Some("htop"), "--yes");
+        assert_eq!(install.program, "astra-ctl");
+        assert_eq!(install.args.join(" "), "package install htop --yes");
+        let purge = package_action_job_spec("purge", Some("htop"), "--yes");
+        assert_eq!(purge.args.join(" "), "package purge htop --yes");
+        let upgrade = package_action_job_spec("upgrade", None, "--yes");
+        assert_eq!(upgrade.args.join(" "), "package upgrade --yes");
+        let deps = package_diagnostic_job_spec("Deps", &["deps", "bash"]);
+        assert_eq!(deps.args.join(" "), "package deps bash");
+        assert!(!deps.privileged);
+    }
+
+    #[test]
+    fn cycle10_input_validation_flows() {
+        let mut app = App::new();
+        assert!(app.apply_input(InputPurpose::ProcessFilter, "sleep".into()).is_ok());
+        assert_eq!(app.process_filter, "sleep");
+        assert!(app.apply_input(InputPurpose::ProcessNice { pid: 42, command: "sleep".into() }, "20".into()).is_err());
+        app.apply_input(InputPurpose::ProcessNice { pid: 42, command: "sleep".into() }, "5".into()).unwrap();
+        assert!(matches!(&app.mode, Mode::Confirm(c) if matches!(&c.action, ConfirmAction::ProcessNice { pid: 42, value, .. } if value == "5")));
+        app.mode = Mode::Normal;
+        assert!(app.apply_input(InputPurpose::ProcessSignal { pid: 42, command: "sleep".into() }, "observer".into()).is_err());
+        app.apply_input(InputPurpose::ProcessSignal { pid: 42, command: "sleep".into() }, "hup".into()).unwrap();
+        assert!(matches!(&app.mode, Mode::Confirm(c) if matches!(&c.action, ConfirmAction::ProcessSignal { signal, .. } if signal == "HUP")));
+        app.mode = Mode::Normal;
+
+        app.apply_input(InputPurpose::NetworkCidr { connection: "office".into() }, "192.168.1.50/24".into()).unwrap();
+        match &app.mode {
+            Mode::Input(input) => assert!(matches!(input.purpose, InputPurpose::NetworkGateway { .. })),
+            _ => panic!("expected gateway input"),
+        }
+        app.apply_input(InputPurpose::NetworkGateway { connection: "office".into(), cidr: "192.168.1.50/24".into() }, "192.168.1.1".into()).unwrap();
+        match &app.mode {
+            Mode::Input(input) => assert!(matches!(input.purpose, InputPurpose::NetworkDns { .. })),
+            _ => panic!("expected DNS input"),
+        }
+        assert!(app.apply_input(InputPurpose::NetworkDns { connection: "office".into(), cidr: "192.168.1.50/24".into(), gateway: "192.168.1.1".into() }, "bad dns".into()).is_err());
+        app.mode = Mode::Normal;
+        assert!(app.apply_input(InputPurpose::NetworkIpv6 { connection: "office".into() }, "2001:db8::50/64".into()).is_ok());
+        match &app.mode {
+            Mode::Input(input) => assert!(matches!(input.purpose, InputPurpose::NetworkIpv6Gateway { .. })),
+            _ => panic!("expected IPv6 gateway input"),
+        }
+        app.mode = Mode::Normal;
+        assert!(app.apply_input(InputPurpose::NetworkRoute { connection: "office".into() }, "not-a-route".into()).is_err());
+        assert!(app.apply_input(InputPurpose::NetworkProfileCreate, "bad profile".into()).is_err());
+        app.apply_input(InputPurpose::NetworkProfileCreate, "office ethernet eth0".into()).unwrap();
+        assert!(matches!(&app.mode, Mode::Confirm(c) if matches!(&c.action, ConfirmAction::NetworkProfileCreate { kind, device, .. } if kind == "ethernet" && device == "eth0")));
+        app.mode = Mode::Normal;
+        assert!(app.apply_input(InputPurpose::NetworkRename { connection: "office".into() }, "-bad".into()).is_err());
+        assert!(app.apply_input(InputPurpose::NetworkPingHost, "bad host;rm".into()).is_err());
+        assert!(app.apply_input(InputPurpose::NetworkRestoreFile, "relative.tar".into()).is_err());
     }
 
     #[test]

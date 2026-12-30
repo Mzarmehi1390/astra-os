@@ -548,6 +548,61 @@ fn render_network(frame: &mut Frame, app: &App, area: Rect) {
     };
     frame.render_widget(Paragraph::new(status_line), chunks[1]);
 
+    if app.network_view == NetworkView::Connections {
+        let filtered = app.filtered_connections();
+        let filter_text = if app.network_connection_filter.is_empty() {
+            "(none)".to_string()
+        } else {
+            format!("“{}”", app.network_connection_filter)
+        };
+        let header_line = format!(
+            "Saved connections: {}   Matching: {}   Filter: {}   (u activate · d deactivate · x delete · r rename · a IPv4 · 6 IPv6 · o route · e/E autoconnect · n new · l Wi-Fi)",
+            app.network.connections.len(),
+            filtered.len(),
+            truncate_chars(&filter_text, 24)
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(truncate_chars(&header_line, area.width as usize), label_style())),
+            chunks[1],
+        );
+        if filtered.is_empty() {
+            let msg = if app.network.connections.is_empty() {
+                "No saved NetworkManager connection profiles were found."
+            } else {
+                "No saved connections match the filter. Press c to clear it."
+            };
+            frame.render_widget(Paragraph::new(Span::styled(msg, dim_style())).wrap(Wrap { trim: true }), chunks[2]);
+            return;
+        }
+        let rows: Vec<Row> = filtered
+            .iter()
+            .map(|c| {
+                let device = if c.device.is_empty() { "—".to_string() } else { c.device.clone() };
+                Row::new(vec![
+                    Cell::from(c.name.clone()),
+                    Cell::from(c.kind.clone()),
+                    Cell::from(device),
+                    Cell::from(c.autoconnect.clone()),
+                ])
+            })
+            .collect();
+        let header = Row::new(vec!["Connection", "Type", "Device", "Auto"]).style(header_style());
+        let mut state = TableState::default();
+        state.select(Some(app.network_connection_selected.min(filtered.len() - 1)));
+        let table = Table::new(
+            rows,
+            [Constraint::Min(16), Constraint::Length(16), Constraint::Length(9), Constraint::Length(5)],
+        )
+        .header(header)
+        .column_spacing(1)
+        .highlight_symbol("› ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(selected_style())
+        .style(Style::default().fg(Color::Gray));
+        frame.render_stateful_widget(table, chunks[2], &mut state);
+        return;
+    }
+
     if !net.wifi_available || !net.radio_on || net.error.is_some() {
         let msg = if net.error.is_some() {
             "NetworkManager data is unavailable."
@@ -687,25 +742,47 @@ fn render_processes(frame: &mut Frame, app: &App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(0)])
         .split(area);
+    let displayed = app.displayed_processes();
+    let zombies = app.processes.iter().filter(|p| p.state.starts_with('Z')).count();
+    let filter_text = if app.process_filter.is_empty() {
+        "(none)".to_string()
+    } else {
+        format!("“{}”", app.process_filter)
+    };
+    let tree_mode = if app.process_tree { "on" } else { "off" };
     let summary = format!(
-        "Processes: {}   Sorted by CPU   (p returns to systemd services)",
-        app.processes.len()
+        "Processes: {}   Matching: {}   Zombies: {}   Tree: {}   Filter: {}   (p services · r refresh)",
+        app.processes.len(),
+        displayed.len(),
+        zombies,
+        tree_mode,
+        truncate_chars(&filter_text, 20)
     );
-    frame.render_widget(Paragraph::new(Span::styled(summary, label_style())), chunks[0]);
+    frame.render_widget(Paragraph::new(Span::styled(truncate_chars(&summary, area.width as usize), label_style())), chunks[0]);
     if let Some(err) = &app.process_error {
         let text = format!("Could not read the process list:\n\n{err}");
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).style(err_style()), chunks[1]);
         return;
     }
-    if app.processes.is_empty() {
-        frame.render_widget(Paragraph::new(Span::styled("No processes reported by ps.", dim_style())), chunks[1]);
+    if displayed.is_empty() {
+        let message = if app.processes.is_empty() {
+            "No processes reported by ps."
+        } else {
+            "No processes match the current filter. Press c to clear it."
+        };
+        frame.render_widget(Paragraph::new(Span::styled(message, dim_style())), chunks[1]);
         return;
     }
     let wide = area.width >= 92;
-    let rows: Vec<Row> = app
-        .processes
+    let rows: Vec<Row> = displayed
         .iter()
-        .map(|p| {
+        .map(|item| {
+            let p = &item.row;
+            let command = if item.depth > 0 {
+                format!("{}{}", "  ".repeat(item.depth.saturating_sub(1)), format!("└─ {}", p.command))
+            } else {
+                p.command.clone()
+            };
             let mut cells = vec![
                 Cell::from(p.pid.to_string()),
                 Cell::from(p.user.clone()),
@@ -716,7 +793,7 @@ fn render_processes(frame: &mut Frame, app: &App, area: Rect) {
                 cells.push(Cell::from(format_bytes(p.rss_kb * 1024)));
                 cells.push(Cell::from(p.state.clone()));
             }
-            cells.push(Cell::from(p.command.clone()));
+            cells.push(Cell::from(command));
             Row::new(cells)
         })
         .collect();
@@ -746,7 +823,7 @@ fn render_processes(frame: &mut Frame, app: &App, area: Rect) {
         )
     };
     let mut state = TableState::default();
-    state.select(Some(app.process_selected.min(app.processes.len() - 1)));
+    state.select(Some(app.process_selected.min(displayed.len() - 1)));
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
@@ -1085,17 +1162,23 @@ fn footer_hints(app: &App) -> String {
         Module::Hardware => "↑↓ PgUp PgDn Scroll · ←→ Modules · r Refresh · F1 Help · q Quit".to_string(),
         Module::Packages => {
             if app.package_view == PackageView::Search {
-                "↑↓ Select · Enter Install · s Search again · v Details · u Update lists · U Upgrade · Esc Back · F1 Help · q Quit".to_string()
+                "↑↓ Select · Enter Install · s Search · v Details · u Update lists · U Upgrade · Esc Back · F1 Help · q Quit".to_string()
             } else {
-                "↑↓ Select · / Filter · s Search · i Install · x Remove · v Details · u Update · U Upgrade · F1 Help · q Quit".to_string()
+                "↑↓ Select · / Filter · i Install · x Remove · p Purge · h/H Hold/Unhold · v Details · D Deps · U Upgrade · F Full upgrade · P Preview · R Repair · L Repos · V Validate · S Signatures · Y History · C Clean · k Check · u Update".to_string()
             }
         }
-        Module::Network => "↑↓ Select · c Connect · d Disconnect · s Scan · w Radio · i Info/DNS · g Ping · a Static IPv4 · h DHCP · R Repair · r Refresh · F1 Help · q Quit".to_string(),
+        Module::Network => {
+            if app.network_view == NetworkView::Connections {
+                "↑↓ Select · / Filter · c Clear · u Up · d Down · e/E Autoconnect · x Delete · r Rename · a IPv4 · 6 IPv6 · o Route · n New · b Backup · B Restore · p Ping · D Diag · l Wi-Fi · i Info · R Repair".to_string()
+            } else {
+                "↑↓ Select · c Connect · d Disconnect · s Scan · w Radio · F Forget · l Saved connections · i Info · g Gateway ping · p Ping host · D Diag · a Static IPv4 · h DHCP · b Backup · B Restore · R Repair".to_string()
+            }
+        }
         Module::Services => {
             if app.service_view == ServiceView::Processes {
-                "↑↓ Select · k Terminate · K Force kill · p Services view · r Refresh · F1 Help · q Quit".to_string()
+                "↑↓ Select · / Filter · c Clear · t Tree · v Details · n Nice · s Signal · k Terminate · K Force kill · z Diagnostics · Z Zombies · o Orphans · p Services · r Refresh".to_string()
             } else {
-                "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · e Enable · d Disable · v Status · p Processes · r Refresh · F1 Help · q Quit".to_string()
+                "↑↓ Select · / Filter · c Clear · s Start · x Stop · t Restart · L Reload · e Enable · d Disable · m/M Mask/Unmask · v Details · b Boot info · D Deps · j Journal · f Failed · p Processes".to_string()
             }
         }
         Module::Storage => "↑↓ Select · m Mount · u Unmount · F Check · R Repair · v Details · p New part · z Resize · x Del part · P LVM PV · V LVM off · O/K/C LUKS · N/S/M RAID · l/k/a Status · g Recovery · s Health · f fstab · w Swap · e Toggle swap · r Refresh · F1 Help · q Quit".to_string(),
@@ -1120,7 +1203,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Message(_) => Line::from(Span::styled(hint(" ↑↓ PgUp PgDn Home End Scroll · Enter / Esc Close "), label_style())),
         Mode::Help => Line::from(Span::styled(hint(" ↑↓ PgUp PgDn Scroll · Esc / F1 / Enter Close help "), label_style())),
         Mode::Terminal => Line::from(Span::styled(hint(" Integrated terminal · F10 close · Shift+PgUp/PgDn scroll · type exit to return "), title_style())),
-        Mode::Job => Line::from(Span::styled(hint(" Operation in progress — output streams live; keys are ignored until it finishes "), label_style())),
+        Mode::Job => Line::from(Span::styled(hint(" Operation in progress — output streams live; press Esc or Ctrl+C to cancel "), label_style())),
         Mode::Normal => {
             if let Some(status) = &app.status {
                 let (prefix, style) = match status.kind {
@@ -1287,7 +1370,7 @@ fn render_job_modal(frame: &mut Frame, job: &JobState, frames: u64, area: Rect) 
         frame.render_widget(Paragraph::new(tail), chunks[1]);
     }
     frame.render_widget(
-        Paragraph::new(Span::styled("Working… the command streams its real output here. Keys are ignored while it runs.", dim_style())),
+        Paragraph::new(Span::styled("Working… the command streams its real output here. Press Esc or Ctrl+C to cancel and return to the Control Center.", dim_style())),
         chunks[2],
     );
 }
@@ -1319,8 +1402,14 @@ fn render_help_modal(frame: &mut Frame, area: Rect, scroll: usize) {
     lines.push(Line::from("             i diagnostics/DNS · g ping gateway · a static IPv4"));
     lines.push(Line::from("             h restore DHCP · R repair NetworkManager (restart)"));
     lines.push(Line::from(" Services    s start · x stop · t restart · e enable · d disable"));
-    lines.push(Line::from("             v status/journal · / filter · p switch to processes"));
-    lines.push(Line::from(" Processes   k terminate · K force kill · p back to services"));
+    lines.push(Line::from("             v details/boot info/journal/deps · f failed services · p switch to processes"));
+    lines.push(Line::from(" Processes   / filter · t tree · v details · n nice · s signal · k terminate · K force kill · z diagnostics"));
+    lines.push(Line::from("             Z zombies · o orphan candidates · p back to services"));
+    lines.push(Line::from(" Network     l saved connections: u/d up/down · x delete · r rename · e/E autoconnect · a/6/o IPv4/IPv6/route"));
+    lines.push(Line::from("             n new profile · b/B backup/restore · D diagnostics · p ping host · F forget Wi-Fi profile"));
+    lines.push(Line::from(" Packages    p purge · h/H hold/unhold · D deps · P upgrade preview · F full upgrade · R repair · C clean cache"));
+    lines.push(Line::from("             L repos · V validate repos · S signatures · Y history · k check · u update · U upgrade"));
+    lines.push(Line::from(" Jobs        Esc or Ctrl+C cancels a running background job and its child processes"));
     lines.push(Line::from(" Storage     m mount · u unmount (confirm) · v details"));
     lines.push(Line::from("             F read-only fsck · R repair unmounted filesystem (confirm)"));
     lines.push(Line::from("             w swap status · e enable/disable selected swap device (confirm)"));

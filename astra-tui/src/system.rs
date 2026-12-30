@@ -214,6 +214,7 @@ impl SystemInfo {
 #[derive(Clone, Debug, Default)]
 pub struct NetworkData {
     pub devices: Vec<NetDevice>,
+    pub connections: Vec<SavedConnection>,
     pub wifi: Vec<WifiNetwork>,
     pub gateway: Option<String>,
     pub dns: Vec<String>,
@@ -235,6 +236,14 @@ impl NetworkData {
         data.radio_on = run_capture("nmcli", &["radio", "wifi"])
             .map(|s| s.trim() == "enabled")
             .unwrap_or(false);
+        match run_capture("nmcli", &["-t", "-f", "NAME,UUID,TYPE,DEVICE,AUTOCONNECT", "connection", "show"]) {
+            Ok(text) => data.connections = parse_nmcli_connections(&text),
+            Err(e) => {
+                if data.error.is_none() {
+                    data.error = Some(e);
+                }
+            }
+        }
         data.gateway = run_capture("ip", &["route", "show", "default"])
             .ok()
             .and_then(|t| parse_default_gateway(&t));
@@ -277,6 +286,10 @@ impl NetworkData {
             .iter()
             .find(|d| d.state == "connected" && !d.connection.is_empty() && d.kind != "loopback")
             .map(|d| (d.device.clone(), d.connection.clone()))
+    }
+
+    pub fn connection_by_name(&self, name: &str) -> Option<SavedConnection> {
+        self.connections.iter().find(|c| c.name == name).cloned()
     }
 }
 

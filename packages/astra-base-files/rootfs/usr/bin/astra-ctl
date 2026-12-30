@@ -20,6 +20,7 @@ VERSION="$(cat /usr/share/astra/VERSION 2>/dev/null || echo unknown)"
 CMD="${1:-help}"
 CORE_LIB="/usr/lib/astra/core-lib.sh"
 STORAGE_LIB="/usr/lib/astra/storage-lib.sh"
+SYSTEM_LIB="/usr/lib/astra/system-lib.sh"
 if [ -r "$CORE_LIB" ]; then
   # shellcheck source=/dev/null
   . "$CORE_LIB"
@@ -27,6 +28,10 @@ fi
 if [ -r "$STORAGE_LIB" ]; then
   # shellcheck source=/dev/null
   . "$STORAGE_LIB"
+fi
+if [ -r "$SYSTEM_LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$SYSTEM_LIB"
 fi
 
 core_available() {
@@ -1600,9 +1605,16 @@ cmd_network() {
       ;;
     -h|--help|help)
       network_usage
+      if declare -F system_network_usage >/dev/null 2>&1; then
+        system_network_usage
+      fi
       return 0
       ;;
     *)
+      if declare -F system_network_cli >/dev/null 2>&1; then
+        system_network_cli "$@"
+        return $?
+      fi
       echo "astra-ctl network: unknown subcommand '$sub'" >&2
       network_usage >&2
       return 2
@@ -2109,7 +2121,11 @@ Commands:
   storage [status]    Show block devices and validate fstab/mount state
   storage <command>   fstab (list/check/add/remove/restore), fsck, mkfs, partition,
                       swap, lvm, luks, raid status (see 'astra-ctl storage help')
-  network [status|repair]  Show network state or restart NetworkManager safely (root)
+  network [status|repair|...]  Show network state, manage NetworkManager profiles/Wi-Fi, diagnostics and backup (see 'astra-ctl network help')
+  process <command>   Inspect and manage processes, signals, priority and limits (see 'astra-ctl process help')
+  service <command>   Manage systemd services, journal, dependencies and boot state (see 'astra-ctl service help')
+  package <command>   Manage packages, holds, previews, repositories, cache and history (see 'astra-ctl package help')
+  config <command>    Verify configuration completeness, back up and restore critical configuration (see 'astra-ctl config help')
   user <command>      Manage, audit and back up/restore local accounts (see 'astra-ctl user help')
   repair              Repair package state (dpkg --configure -a, apt-get -f install, apt-get check)
   mode                Print 'live' or 'installed'
@@ -2133,6 +2149,18 @@ case "$CMD" in
   hwinfo) cmd_hwinfo "${@:2}" ;;
   storage) cmd_storage "${@:2}" ;;
   network) cmd_network "${@:2}" ;;
+  process|ps)
+    if declare -F system_process_cli >/dev/null 2>&1; then system_process_cli "${@:2}"; else echo "astra-ctl process: required helper library $SYSTEM_LIB is missing" >&2; exit 1; fi
+    ;;
+  service|svc)
+    if declare -F system_service_cli >/dev/null 2>&1; then system_service_cli "${@:2}"; else echo "astra-ctl service: required helper library $SYSTEM_LIB is missing" >&2; exit 1; fi
+    ;;
+  package|pkg|packages)
+    if declare -F system_package_cli >/dev/null 2>&1; then system_package_cli "${@:2}"; else echo "astra-ctl package: required helper library $SYSTEM_LIB is missing" >&2; exit 1; fi
+    ;;
+  config)
+    if declare -F system_config_cli >/dev/null 2>&1; then system_config_cli "${@:2}"; else echo "astra-ctl config: required helper library $SYSTEM_LIB is missing" >&2; exit 1; fi
+    ;;
   user|users) cmd_user "${@:2}" ;;
   repair) cmd_repair ;;
   mode) cmd_mode ;;

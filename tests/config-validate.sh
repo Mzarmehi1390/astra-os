@@ -322,6 +322,77 @@ grep -q 'Create LVM' tests/qemu/installed-login.py || err "TUI safety tests lack
 grep -q 'Deactivate LVM' tests/qemu/installed-login.py || err "TUI safety tests lack LVM deactivation confirmation coverage"
 grep -q 'exit status' tests/qemu/installed-login.py || err "TUI storage tests lack failed-job display verification"
 
+# Cycle 10: process/service/network/package management, recovery and TUI
+# integration (system-lib + Control Center + QEMU tests).
+SLIB_SYS="packages/astra-base-files/rootfs/usr/lib/astra/system-lib.sh"
+[ -s "$SLIB_SYS" ] || err "system-lib.sh is missing"
+grep -q 'SYSTEM_LIB=' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl does not source system-lib.sh"
+grep -q 'system_process_cli' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks process command dispatch"
+grep -q 'system_service_cli' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks service command dispatch"
+grep -q 'system_package_cli' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks package command dispatch"
+grep -q 'system_config_cli' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl lacks config command dispatch"
+grep -q 'system_network_cli' packages/astra-base-files/rootfs/usr/bin/astra-ctl || err "astra-ctl network does not delegate extended commands"
+for marker in \
+  'ASTRA-PROCESS: PASS action=terminate' \
+  'ASTRA-PROCESS: PASS action=signal' \
+  'ASTRA-PROCESS: PASS action=nice' \
+  'ASTRA-PROCESS: PASS action=zombies' \
+  'ASTRA-PROCESS: PASS action=orphans' \
+  'ASTRA-PROCESS: PASS action=diagnostics' \
+  'ASTRA-SERVICE: PASS action=list' \
+  'ASTRA-SERVICE: PASS action=failed' \
+  'ASTRA-SERVICE: PASS action=reload' \
+  'ASTRA-NETWORK: PASS action=wifi-connect' \
+  'ASTRA-NETWORK: PASS action=connection-modify' \
+  'ASTRA-NETWORK: PASS action=profile-add' \
+  'ASTRA-NETWORK-BACKUP: PASS' \
+  'ASTRA-NETWORK-RESTORE: PASS' \
+  'ASTRA-PACKAGE: PASS action=install' \
+  'ASTRA-PACKAGE: PASS action=purge' \
+  'ASTRA-PACKAGE: PASS action=hold' \
+  'ASTRA-PACKAGE: PASS action=validate-repos' \
+  'ASTRA-PACKAGE: PASS action=signature' \
+  'ASTRA-CONFIG-VERIFY: PASS' \
+  'ASTRA-CONFIG-BACKUP: PASS' \
+  'ASTRA-CONFIG-RESTORE: PASS'; do
+  grep -qF -- "$marker" "$SLIB_SYS" || err "system-lib missing marker/guard: $marker"
+done
+grep -q 'refusing to act on PID 1' "$SLIB_SYS" || err "process management lacks PID 1 guard"
+grep -q 'system_process_mutations_guard' "$SLIB_SYS" || err "process management lacks self/PID1 mutation guard"
+grep -q 'system_package_locks_free' "$SLIB_SYS" || err "package management lacks package-manager lock guard"
+grep -q 'system_package_free_ok' "$SLIB_SYS" || err "package management lacks free-space guard"
+grep -q 'system_backup_destination_valid' "$SLIB_SYS" || err "configuration backup lacks off-disk destination validation"
+grep -q 'system_network_restore_file' "$SLIB_SYS" || err "network restore implementation missing"
+grep -q 'system_config_restore_apply' "$SLIB_SYS" || err "configuration restore implementation missing"
+grep -q 'JobHandle' astra-tui/src/jobs.rs || err "TUI background job cancellation handle missing"
+grep -q 'setpgid' astra-tui/src/jobs.rs || err "TUI jobs do not run in their own process group"
+grep -q 'cancel_job' astra-tui/src/app.rs || err "TUI lacks job cancellation action"
+grep -q 'job_cancel_terminates_process_group' astra-tui/src/jobs.rs || err "TUI job cancellation unit test missing"
+grep -q 'NetworkView' astra-tui/src/app.rs || err "TUI lacks saved connection profile view"
+grep -q 'handle_network_connections_key' astra-tui/src/app.rs || err "TUI lacks connection management key handling"
+grep -q 'displayed_processes' astra-tui/src/app.rs || err "TUI lacks filtered/tree process view"
+grep -q 'ProcessSignal' astra-tui/src/app.rs || err "TUI process signal workflow missing"
+grep -q 'ProcessNice' astra-tui/src/app.rs || err "TUI process priority workflow missing"
+grep -q 'ServiceReload' astra-tui/src/app.rs || err "TUI service reload action missing"
+grep -q 'ServiceMask' astra-tui/src/app.rs || err "TUI service mask action missing"
+grep -q 'PurgePackage' astra-tui/src/app.rs || err "TUI package purge action missing"
+grep -q 'HoldPackage' astra-tui/src/app.rs || err "TUI package hold action missing"
+grep -q 'UpgradeFull' astra-tui/src/app.rs || err "TUI full-upgrade action missing"
+grep -q 'NetworkProfileCreate' astra-tui/src/app.rs || err "TUI connection profile creation missing"
+grep -q 'NetworkRestore' astra-tui/src/app.rs || err "TUI network configuration restore missing"
+grep -q 'config-backup' astra-tui/src/views.rs || err "TUI maintenance lacks configuration backup"
+grep -q 'network-backup' astra-tui/src/views.rs || err "TUI maintenance lacks network backup"
+grep -q 'cycle10_process_service_network_and_package_job_specs' astra-tui/src/app.rs || err "TUI Cycle 10 unit test missing"
+grep -q 'build_process_tree' astra-tui/src/model.rs || err "TUI process tree builder missing"
+grep -q 'parse_nmcli_connections' astra-tui/src/model.rs || err "TUI saved connection parser missing"
+grep -q 'test-system.sh' .github/workflows/ci.yml || err "CI does not run system-lib unit tests"
+grep -q 'system-lib.sh' .github/workflows/ci.yml || err "CI ShellCheck does not cover system-lib.sh"
+grep -q 'run_system_management_tests' tests/qemu/installed-login.py || err "QEMU installed test lacks system management CLI checks"
+grep -q 'run_tui_system_tests' tests/qemu/installed-login.py || err "QEMU installed test lacks TUI system management checks"
+grep -q 'SYSTEM_MANAGEMENT_TESTS' tests/qemu/install.sh || err "QEMU install harness does not enable system management checks"
+grep -q 'ASTRA-SYSTEM-MANAGEMENT: PASS' tests/qemu/installed-login.py || err "system management QEMU test lacks completion marker"
+grep -q 'ASTRA-TUI-SYSTEM-SAFETY: PASS' tests/qemu/installed-login.py || err "TUI system QEMU test lacks completion marker"
+
 # Docs that define done-ness.
 for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/HARDWARE-TESTING.md docs/SECURE-BOOT.md docs/RELEASING.md; do
   [ -s "$doc" ] || err "missing documentation file: $doc"

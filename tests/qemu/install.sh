@@ -158,6 +158,7 @@ login_env=(
   "LOGIN_USER=astra"
   "LOGIN_PASSWORD=astra-test"
   "BOOT_TIMEOUT=${INSTALLED_BOOT_TIMEOUT:-$DEFAULT_BOOT_TIMEOUT}"
+  "SYSTEM_MANAGEMENT_TESTS=1"
 )
 if [ "$ARCH" = "amd64" ]; then
   # QEMU x86 has a default user-mode NIC; make it explicit so the installed

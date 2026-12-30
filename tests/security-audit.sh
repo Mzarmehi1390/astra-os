@@ -300,6 +300,66 @@ grep -qF 'incomplete_members_rejected=1' tests/qemu/raid-persistence-guest.sh ||
 grep -qF 'refusing to activate an incomplete VG' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot repair incomplete-VG guard missing"
 ok "Cycle 9 boot repair backups, interrupted cleanup, installer key hygiene, RAID guard assertions and TUI transcript secret checks verified"
 
+# Cycle 10: process/service/network/package/config-recovery security checks.
+SLIB_SYS="packages/astra-base-files/rootfs/usr/lib/astra/system-lib.sh"
+grep -qF 'system_process_mutations_guard' "$SLIB_SYS" || err "process management lacks PID 1/self guard"
+grep -qF 'refusing to act on PID 1' "$SLIB_SYS" || err "process management can act on PID 1 unexpectedly"
+grep -qF 'system_require_root' "$SLIB_SYS" || err "system-lib lacks root privilege checks"
+grep -qF 'system_confirm' "$SLIB_SYS" || err "system-lib lacks confirmation guard for disruptive actions"
+if grep -qE 'nmcli[^#]*(-s|--show-secrets)' "$SLIB_SYS"; then
+  err "network commands may request secret fields from nmcli"
+else
+  ok "network commands never request nmcli secret fields"
+fi
+if grep -qE 'args\+=\([^)]*password|nmcli[^#]*\$\{?password' "$SLIB_SYS"; then
+  err "network commands may pass a password in nmcli argv"
+else
+  ok "Wi-Fi passwords are supplied to nmcli via stdin (--ask), never argv"
+fi
+grep -qF 'printf '\''%s\n'\'' "$password" | nmcli' "$SLIB_SYS" || err "Wi-Fi connect does not feed password via stdin"
+grep -qF '--password-stdin' "$SLIB_SYS" || err "Wi-Fi connect lacks stdin password mode"
+grep -qF 'unset password' "$SLIB_SYS" || err "Wi-Fi password variable is not cleared after use"
+if grep -qE '(cat|printf)[^#]*system-connections.*(conf|psk)' "$SLIB_SYS"; then
+  err "network commands may print profile credential files"
+else
+  ok "network profile backups read credential files into root-only archives, not output"
+fi
+grep -qF 'chmod 0600 "$tmp"' "$SLIB_SYS" || err "network/config backup archives are not mode 0600"
+grep -qF 'install -d -m 0700 "$SYSTEM_NETWORK_BACKUP_DIR"' "$SLIB_SYS" || err "network backup directory is not root-only"
+grep -qF 'install -d -m 0700 "$SYSTEM_CONFIG_BACKUP_DIR"' "$SLIB_SYS" || err "config backup directory is not root-only"
+grep -qF 'system_backup_destination_valid' "$SLIB_SYS" || err "off-disk backup destination validation missing"
+grep -qF 'system_network_archive_valid' "$SLIB_SYS" || err "network backup archive validation missing"
+grep -qF 'system_config_archive_valid' "$SLIB_SYS" || err "config backup archive validation missing"
+grep -qF 'system_valid_connection_name' "$SLIB_SYS" || err "connection name validation missing"
+grep -qF 'system_valid_unit_name' "$SLIB_SYS" || err "unit name validation missing"
+grep -qF 'system_valid_pkg' "$SLIB_SYS" || err "package name validation missing"
+grep -qF 'system_valid_ipv4_cidr' "$SLIB_SYS" || err "IPv4 CIDR validation missing"
+grep -qF 'system_valid_ipv6_cidr' "$SLIB_SYS" || err "IPv6 CIDR validation missing"
+grep -qF 'system_package_locks_free' "$SLIB_SYS" || err "package lock guard missing"
+grep -qF 'system_package_free_ok' "$SLIB_SYS" || err "package free-space guard missing"
+grep -qF 'system_package_redact_sources' "$SLIB_SYS" || err "repository credential redaction missing"
+grep -qF 'pre-restore' "$SLIB_SYS" || err "network/config restore lacks pre-restore safety backup"
+grep -qF 'rolled_back' "$SLIB_SYS" || err "restore failure rollback reporting missing"
+grep -qF 'chmod 0600' "$SLIB_SYS" || err "system-lib temporary files lack private permissions"
+grep -qF 'mktemp -d /run/astra-network-restore' "$SLIB_SYS" || err "network restore staging directory is not private"
+grep -qF 'mktemp -d /run/astra-config-restore' "$SLIB_SYS" || err "config restore staging directory is not private"
+grep -qF 'password via stdin' astra-tui/src/app.rs || err "TUI Wi-Fi helper does not document stdin password handling"
+grep -qF '--password-stdin' astra-tui/src/app.rs || err "TUI Wi-Fi helper does not use stdin password mode"
+if grep -qE 'display[^\n]*\{password\}' astra-tui/src/app.rs; then
+  err "TUI Wi-Fi job display may include the password"
+else
+  ok "TUI Wi-Fi job displays and argv exclude the password"
+fi
+if grep -qE 'command\([^)]*\).*system-connections|cat [^#]*system-connections' astra-tui/src/*.rs; then
+  err "TUI reads NetworkManager credential files directly"
+else
+  ok "TUI does not read NetworkManager credential files"
+fi
+grep -qF 'setpgid' astra-tui/src/jobs.rs || err "TUI jobs lack process-group isolation for cancellation"
+grep -qF 'SIGKILL' astra-tui/src/jobs.rs || err "TUI job cancellation lacks forced termination fallback"
+grep -qF 'cancel_job' astra-tui/src/app.rs || err "TUI lacks user-initiated job cancellation"
+ok "Cycle 10 process/service/network/package/config-recovery security guards verified"
+
 if [ "$fail" -eq 0 ]; then
   echo "security-audit: PASS"
 else
