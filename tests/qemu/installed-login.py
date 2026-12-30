@@ -532,7 +532,7 @@ def tui_quit(child):
 
 
 def tui_wait_job_completed(child):
-    child.expect("completed", timeout=max(step_timeout, 180))
+    child.expect("— completed", timeout=max(step_timeout, 180))
     child.send("\r")
     child.expect("Select", timeout=step_timeout)
 
@@ -1348,7 +1348,7 @@ def run_tui_system_tests(child):
     child.expect(["Running:", "Operation in progress"], timeout=step_timeout)
     time.sleep(0.5)
     child.send("\x1b")
-    child.expect("cancelled", timeout=max(step_timeout, 60))
+    child.expect("— cancelled", timeout=max(step_timeout, 60))
     child.send("\r")
     child.expect("Select", timeout=step_timeout)
     tui_quit(child)
