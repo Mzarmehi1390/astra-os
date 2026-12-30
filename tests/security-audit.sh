@@ -324,7 +324,12 @@ if grep -qE '(cat|printf)[^#]*system-connections.*(conf|psk)' "$SLIB_SYS"; then
 else
   ok "network profile backups read credential files into root-only archives, not output"
 fi
-grep -qF 'chmod 0600 "$tmp"' "$SLIB_SYS" || err "network/config backup archives are not mode 0600"
+if ! grep -qF 'chmod 0600 "$tmp_archive"' "$SLIB_SYS" \
+  || ! grep -qF 'chmod 0600 "$tmp_enc"' "$SLIB_SYS" \
+  || ! grep -qF 'chmod 0600 "$tmp_safety"' "$SLIB_SYS" \
+  || ! grep -qF 'chmod 0600 "$tar_tmp"' "$SLIB_SYS"; then
+  err "network/config backup archives are not mode 0600"
+fi
 grep -qF 'install -d -m 0700 "$SYSTEM_NETWORK_BACKUP_DIR"' "$SLIB_SYS" || err "network backup directory is not root-only"
 grep -qF 'install -d -m 0700 "$SYSTEM_CONFIG_BACKUP_DIR"' "$SLIB_SYS" || err "config backup directory is not root-only"
 grep -qF 'system_backup_destination_valid' "$SLIB_SYS" || err "off-disk backup destination validation missing"
