@@ -1336,6 +1336,8 @@ def run_tui_system_tests(child):
     sh(child, "for i in $(seq 1 50); do s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ] && break; sleep 0.2; done; s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ]")
 
     # Background job cancellation from the UI (Esc) and child cleanup.
+    sh(child, "sudo -n systemctl start astra-cycle10-cancel.service")
+    sh(child, "systemctl is-active --quiet astra-cycle10-cancel.service")
     tui_open_child(child)
     child.send("5")
     tui_filter_list(child, "/", "Filter services", "astra-cycle10-cancel")
