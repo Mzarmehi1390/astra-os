@@ -46,6 +46,7 @@ system_valid_pid() {
 system_valid_signal() {
   local sig="${1:-}" s
   sig="$(printf '%s' "$sig" | tr '[:lower:]' '[:upper:]')"
+  sig="${sig#SIG}"
   for s in $SYSTEM_SIGNAL_ALLOWLIST; do
     if [ "$sig" = "$s" ]; then
       printf '%s\n' "$sig"
@@ -151,19 +152,17 @@ system_valid_connection_name() {
   [ -n "$name" ] && [ "${#name}" -le 128 ] || return 1
   case "$name" in
     -*) return 1 ;;
+    *[[:cntrl:]]*) return 1 ;;
   esac
-  if printf '%s' "$name" | LC_ALL=C grep -q '[[:cntrl:]]'; then
-    return 1
-  fi
   return 0
 }
 
 system_valid_ssid() {
   local ssid="${1:-}"
   [ -n "$ssid" ] && [ "${#ssid}" -le 128 ] || return 1
-  if printf '%s' "$ssid" | LC_ALL=C grep -q '[[:cntrl:]]'; then
-    return 1
-  fi
+  case "$ssid" in
+    *[[:cntrl:]]*) return 1 ;;
+  esac
   return 0
 }
 
@@ -244,9 +243,10 @@ system_process_list() {
     pid) sort="pid" ;;
     *) echo "astra-ctl process list: --sort must be cpu, mem or pid" >&2; return 2 ;;
   esac
-  if [ -n "$filter" ] && printf '%s' "$filter" | LC_ALL=C grep -q '[[:cntrl:]]'; then
-    echo "astra-ctl process list: filter must not contain control characters" >&2
-    return 2
+  if [ -n "$filter" ]; then
+    case "$filter" in
+      *[[:cntrl:]]*) echo "astra-ctl process list: filter must not contain control characters" >&2; return 2 ;;
+    esac
   fi
   command="ps -eo pid=,ppid=,user=,stat=,pcpu=,pmem=,rss=,nice=,comm=,args= --sort=$sort"
   echo "  PID  PPID USER       STAT   CPU%  MEM%    RSS NICE COMMAND"
@@ -1113,7 +1113,9 @@ system_network_cli() {
             IFS= read -r password || true
             password="${password%$'\r'}"
             [ -n "$password" ] || { echo "astra-ctl network wifi connect: empty password on stdin" >&2; return 2; }
-            if printf '%s' "$password" | LC_ALL=C grep -q '[[:cntrl:]]'; then echo "astra-ctl network wifi connect: password contains control characters" >&2; return 2; fi
+            case "$password" in
+              *[[:cntrl:]]*) echo "astra-ctl network wifi connect: password contains control characters" >&2; return 2 ;;
+            esac
             if [ "${#password}" -gt 64 ]; then echo "astra-ctl network wifi connect: password is too long" >&2; return 2; fi
             local nm_args=("--ask" "-w" "30" "device" "wifi" "connect" "$ssid")
             [ -n "$ifname" ] && nm_args+=("ifname" "$ifname")
@@ -1455,7 +1457,9 @@ system_package_cli() {
       local term="${1:-}"
       [ -n "$term" ] || { echo "astra-ctl package search: usage: search TEXT" >&2; return 2; }
       case "$term" in -*) echo "astra-ctl package search: search term must not start with '-'" >&2; return 2 ;; esac
-      if printf '%s' "$term" | LC_ALL=C grep -q '[[:cntrl:]]'; then echo "astra-ctl package search: search term contains control characters" >&2; return 2; fi
+      case "$term" in
+        *[[:cntrl:]]*) echo "astra-ctl package search: search term contains control characters" >&2; return 2 ;;
+      esac
       if ! printf '%s' "$term" | LC_ALL=C grep -qE '^[A-Za-z0-9+._ -]{1,80}$'; then echo "astra-ctl package search: use letters, digits, spaces and + . - _ only" >&2; return 2; fi
       command -v apt-cache >/dev/null 2>&1 || { echo "astra-ctl package: apt-cache is required" >&2; return 1; }
       local out count
