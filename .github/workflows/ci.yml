@@ -852,7 +852,7 @@ jobs:
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, storage-amd64, storage-arm64, recovery-entry-amd64, encrypted-root-amd64, encrypted-root-arm64, secureboot-encrypted-amd64, secureboot-encrypted-arm64, install-failure-amd64, install-failure-matrix-amd64, recovery-storage-amd64, recovery-storage-arm64, raid-persistence-amd64, raid-persistence-arm64, release-integrity]
+    needs: [qemu-boot-amd64, qemu-install-amd64, qemu-arm64, portable-amd64, portable-arm64, dualboot-amd64, secureboot-amd64, secureboot-arm64, windows-dualboot-amd64, lvm-amd64, recovery-amd64, recovery-bios-amd64, storage-amd64, storage-arm64, recovery-entry-amd64, recovery-entry-arm64, encrypted-root-amd64, encrypted-root-arm64, secureboot-encrypted-amd64, secureboot-encrypted-arm64, install-failure-amd64, install-failure-matrix-amd64, install-failure-arm64, install-failure-matrix-arm64, backup-media-amd64, backup-media-arm64, boot-repair-negative-amd64, boot-repair-negative-arm64, recovery-storage-amd64, recovery-storage-arm64, raid-persistence-amd64, raid-persistence-arm64, release-integrity]
     runs-on: ubuntu-latest
     permissions:
       contents: write
