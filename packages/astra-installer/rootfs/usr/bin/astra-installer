@@ -252,10 +252,11 @@ run_step_retry() {
   local try rc
   for try in $(seq 1 "$attempts"); do
     log "==> $desc (attempt $try/$attempts)"
-    if "$@" >> "$LOG" 2>&1; then
+    rc=0
+    "$@" >> "$LOG" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
       return 0
     fi
-    rc=$?
     if command -v udevadm >/dev/null 2>&1; then
       udevadm settle --timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" >/dev/null 2>&1 || true
     fi

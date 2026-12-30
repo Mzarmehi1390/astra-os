@@ -188,6 +188,7 @@ run_boot_repair_negative() {
       && grep -q 'cannot unlock LUKS container' "$logdir/wrong-key.log" \
       && grep -q 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/wrong-key.log" \
       && brn_cleanup_ok "$mnt" >/dev/null; then
+    grep -m1 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/wrong-key.log" || true
     echo "ASTRA-BOOT-REPAIR-NEGATIVE: PASS case=wrong-key-or-missing-encrypted-device diagnostics=yes cleanup=clean"
   else
     failures=$((failures + 1)); echo "ASTRA-BOOT-REPAIR-NEGATIVE: FAIL case=wrong-key rc=$rc"
@@ -256,6 +257,7 @@ run_boot_repair_negative() {
       && grep -q 'ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete' "$logdir/interrupt.log" \
       && [ "$rc" -eq 0 ] && grep -q 'ASTRA-BOOT-REPAIR: PASS ' "$logdir/after-interrupt.log" \
       && brn_cleanup_ok "$mnt" >/dev/null; then
+    grep -m1 'ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete' "$logdir/interrupt.log" || true
     echo "ASTRA-BOOT-REPAIR-NEGATIVE: PASS case=interrupted-and-retry interrupted=yes cleanup=clean retry=pass"
   else
     failures=$((failures + 1)); echo "ASTRA-BOOT-REPAIR-NEGATIVE: FAIL case=interrupted-and-retry interrupted=$interrupted cleanup=$cleanup_ok retry_rc=$rc"
