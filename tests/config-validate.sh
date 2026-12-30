@@ -420,7 +420,7 @@ grep -q 'system_backup_check_identity' "$SLIB_SYS" || err "backup manifest ident
 grep -q 'system_backup_destination_check' "$SLIB_SYS" || err "backup destination availability/permission/space check missing"
 grep -q -- '--passphrase-stdin' "$SLIB_SYS" || err "backup passphrase stdin option missing"
 grep -q -- '--allow-foreign' "$SLIB_SYS" || err "backup foreign-system restore option missing"
-grep -q 'encrypted=yes' "$SLIB_SYS" || err "encrypted backup marker missing"
+grep -q 'encrypted="yes"' "$SLIB_SYS" || err "encrypted backup marker missing"
 grep -q 'Salted__' "$SLIB_SYS" || err "encrypted backup format detection missing"
 grep -q 'astra-backup-manifest.txt' "$SLIB_SYS" || err "backup manifest filename missing"
 grep -q 'ASTRA-BACKUP-MEDIA: PASS' tests/qemu/installed-login.py || err "backup media QEMU test lacks completion marker"

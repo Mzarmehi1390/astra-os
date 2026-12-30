@@ -399,7 +399,7 @@ grep -qF 'FAIL-CLEANUP' tests/qemu/boot-repair-negative.sh || err "negative boot
 grep -qF 'unrelated disk bytes changed' tests/qemu/boot-repair-negative.sh || err "negative boot-repair test does not protect unrelated disk"
 grep -qF 'boot-repair-negative' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair action missing"
 grep -qF 'run_boot_repair_negative' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair function missing"
-grep -qF 'incomplete-VG' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks incomplete VG scenario"
+grep -qF 'incomplete-vg' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks incomplete VG scenario"
 grep -qF 'malformed-crypttab' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks malformed crypttab scenario"
 grep -qF 'interrupted-and-retry' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks interrupted retry scenario"
 grep -qF 'wrong-key-or-missing-encrypted-device' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks missing/wrong-key scenario"
