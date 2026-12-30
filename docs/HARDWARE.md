@@ -3,7 +3,7 @@
 This document separates what has been **verified in QEMU**, what is
 **implemented but unverified on physical hardware**, and what is
 **expected** from upstream Debian packages/kernel drivers. Nothing on physical
-hardware has been validated yet (Cycles 1–10 had no physical machine available).
+hardware has been validated yet (Cycles 1–11 had no physical machine available).
 Device or interface presence in a report is **not** proof of hardware support.
 
 ## Verification status
@@ -11,14 +11,14 @@ Device or interface presence in a report is **not** proof of hardware support.
 | Platform / firmware | Status | Evidence |
 |---|---|---|
 | amd64, BIOS (SeaBIOS) | QEMU-verified | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, NetworkManager checks, process/service/network-profile/package/configuration management CLI and TUI workflows with job cancellation, BIOS bootloader recovery scenarios, standardized benchmarks |
-| amd64, UEFI (OVMF, Secure Boot off) | QEMU-verified | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, real Debian OS dual-boot, Windows-like/BitLocker-style fixture preservation, LVM PV/VG/LV detection/preservation + `astra-ctl storage lvm` activation/deactivation on fixture, disposable-disk storage safety/recovery fixtures (fstab/fsck/mkfs for ext2/3/4/vfat/xfs/btrfs/swap, partitions including resize/flags/type, LVM lifecycle/metadata/missing-PV, LUKS keyslots/header, RAID create/assemble/stop/degraded/rebuild, recovery diagnostics, account DB), installer failure injection/rollback across all four layouts/stages and preflight failures, encrypted-root install+boot with initramfs unlock (`lvm`, `luks`, `luks-lvm`), advanced boot repair per layout (separate `/boot`, invalid crypttab, locked-LUKS failure, interrupted/repeated repair stress, backups and initramfs verification), RAID persistence/config-corruption/rebuild/normal/missing-member/restored-member boot behavior, TUI destructive storage confirmations/cancellations and failed-job return, process/service/network-profile/package/config-recovery CLI and TUI workflows with cancellable background jobs, GRUB recovery-entry boot selection via `grub-reboot`, standard UEFI/BIOS bootloader recovery scenarios, network checks, benchmark |
+| amd64, UEFI (OVMF, Secure Boot off) | QEMU-verified | Live ISO boot/selftest, whole-disk and free-space installation, installed boot, portable USB install/boot via removable fallback with fresh NVRAM, real Debian OS dual-boot, Windows-like/BitLocker-style fixture preservation, LVM PV/VG/LV detection/preservation + `astra-ctl storage lvm` activation/deactivation on fixture, disposable-disk storage safety/recovery fixtures (fstab/fsck/mkfs for ext2/3/4/vfat/xfs/btrfs/swap, partitions including resize/flags/type with partition-table convergence regression, LVM lifecycle/metadata/missing-PV, LUKS keyslots/header, RAID create/assemble/stop/degraded/rebuild, recovery diagnostics, account DB), installer failure injection/rollback across all four layouts/stages and preflight failures, encrypted-root install+boot with initramfs unlock (`lvm`, `luks`, `luks-lvm`), advanced boot repair per layout (separate `/boot`, invalid crypttab, locked-LUKS failure, interrupted/repeated repair stress, backups and initramfs verification), dedicated negative boot-repair suite (wrong disk/root, incomplete VG, malformed crypttab, wrong key, damaged config, interrupted/retry, unrelated-disk preservation), separate-media encrypted config/network backup and restore, RAID persistence/config-corruption/rebuild/normal/missing-member/restored-member boot behavior, TUI destructive storage confirmations/cancellations and failed-job return, process/service/network-profile/package/config-recovery CLI and TUI workflows with cancellable background jobs and verified rlimit/cgroup limits, GRUB recovery-entry boot selection via `grub-reboot` with missing/restored generator checks, standard UEFI/BIOS bootloader recovery scenarios, network checks, benchmark |
 | amd64, UEFI Secure Boot (OVMF secboot + Microsoft-keyed NVRAM) | QEMU-verified | **Live ISO** boots under Secure Boot enforcement (`SecureBoot=1`) and passes selftest; installed signed shim/GRUB/kernel chain boots with `SecureBoot=1`, full installed validation, signed kernel package reinstall/GRUB update and subsequent boot; portable USB fallback boot under Secure Boot; corrupted-fallback negative test; signed-chain encrypted `luks-lvm` root install+boot with initramfs unlock under Secure Boot enforcement. **Physical firmware unverified** |
-| arm64, UEFI (`qemu-system-aarch64 -machine virt -cpu cortex-a57`, AAVMF) | QEMU-verified | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, portable USB install/boot, benchmark, `lvm`/`luks`/`luks-lvm` encrypted/LVM-root install+boot with separate `/boot` and initramfs unlock, disposable-disk storage safety/TUI workflows, advanced boot repair (`luks-lvm`), RAID persistence/config-corruption/rebuild/missing/restored-member recovery, process/service/network-profile/package/configuration management CLI and TUI workflows with job cancellation (Cycle 10). QEMU tests use `-nic none`; network not exercised |
+| arm64, UEFI (`qemu-system-aarch64 -machine virt -cpu cortex-a57`, AAVMF) | QEMU-verified | Live ISO boot/selftest, persistence across reboot, whole-disk and free-space installation, installed boot/login/validation, portable USB install/boot, benchmark, `lvm`/`luks`/`luks-lvm` encrypted/LVM-root install+boot with separate `/boot` and initramfs unlock, disposable-disk storage safety/TUI workflows, advanced boot repair (`luks-lvm`), negative boot-repair suite, installer failure matrix (`standard`/`lvm`/`luks`/`luks-lvm` + preflight), GRUB recovery-entry boot selection with missing/restored generator checks, separate-media encrypted backup/restore, RAID persistence/config-corruption/rebuild/missing/restored-member recovery, process/service/network-profile/package/configuration management CLI and TUI workflows with job cancellation and verified rlimit/cgroup limits (Cycle 11). QEMU tests use `-nic none`; network not exercised |
 | arm64, UEFI Secure Boot (AAVMF Microsoft-keyed NVRAM) | QEMU-verified | Live ISO and installed system boot under Secure Boot enforcement (`SecureBoot=1`) with Debian's signed arm64 shim/GRUB and signed kernel, full installed validation, signed kernel package reinstall/update, portable USB fallback boot and corrupted-fallback negative test; signed-chain encrypted `luks-lvm` root install+boot with initramfs unlock under AAVMF Secure Boot enforcement (Cycle 9). **Physical board firmware unverified** |
 | amd64 physical PCs | Physically **not verified** | Use the kit in [HARDWARE-TESTING.md](HARDWARE-TESTING.md); no physical results recorded yet |
 | arm64 physical boards | Physically **not verified** | No board-specific firmware, device tree or peripheral testing has been run |
 
-Cycles 1–10 QEMU coverage is the executed evidence; the table's
+Cycles 1–11 QEMU coverage is the executed evidence; the table's
 "QEMU-verified" rows do not assert that a particular physical laptop, desktop,
 NIC, Wi-Fi card, NVMe controller or arm64 board will work. Physical testing
 remains pending for all rows.
@@ -108,12 +108,15 @@ image:
   arm64 disposable disks, verifies `lvm`/`luks`/`luks-lvm` installed boot with
   initramfs unlock on amd64 and arm64 UEFI, verifies Secure Boot + encrypted
   `luks-lvm` on amd64 (OVMF) and arm64 (AAVMF), and verifies installer
-  failure/rollback (amd64), advanced boot repair (all layouts amd64,
-  `luks-lvm` arm64) and RAID persistence/rebuild (amd64 and arm64). TPM2
-  automatic unlock was evaluated but not implemented (manual LUKS2 passphrase
-  only). Real NVMe/SATA/USB controllers, physical RAID arrays, physical
-  LUKS/TPM unlock, physical Secure Boot firmware and physical storage remain
-  unverified. The installer's LVM fixture preservation test is
+  failure/rollback (amd64 and arm64 failure matrices), advanced boot repair
+  (all layouts amd64, `luks-lvm` arm64), the negative boot-repair suite
+  (amd64 and arm64), separate-media encrypted backup/restore (amd64 and arm64)
+  and RAID persistence/rebuild (amd64 and arm64). TPM2 automatic unlock was
+  evaluated in Cycles 9 and 11 but not implemented (manual LUKS2 passphrase
+  only; blockers in [COMPLETENESS-AUDIT.md](COMPLETENESS-AUDIT.md)). Real
+  NVMe/SATA/USB controllers, physical RAID arrays, physical backup media,
+  physical LUKS/TPM unlock, physical Secure Boot firmware and physical storage
+  remain unverified. The installer's LVM fixture preservation test is
   amd64-QEMU-verified; destructive CLI storage fixtures run on amd64 and arm64.
 - **Physical hardware validation**: use [HARDWARE-TESTING.md](HARDWARE-TESTING.md)
   and `astra-ctl hwinfo` / `astra-ctl hwinfo --machine`; no physical results
@@ -152,17 +155,21 @@ image:
   target disk with mounted partitions and aborts if the layout changed after
   planning.
 - Disk health reporting requires optional tools not shipped in the image.
-- Storage safety/recovery commands, installer failure/rollback (amd64),
-  advanced boot repair (all layouts amd64, `luks-lvm` arm64), RAID boot
-  persistence/rebuild (amd64 and arm64), and LVM/encrypted-root installation
-  (amd64 and arm64) are QEMU-verified on disposable images; physical
-  NVMe/SATA/USB controllers, physical RAID arrays, physical Secure Boot
-  firmware and TPM/automatic LUKS unlock (evaluated, not implemented) remain
-  unverified. `astra-boot-repair` handles separate `/boot` and
-  LUKS/LVM/LUKS+LVM roots on amd64 UEFI QEMU, with arm64 `luks-lvm` coverage;
-  live incomplete-VG/missing-LUKS-device negative branches are
-  unit/static-audited rather than each having a dedicated live scenario.
-  Native repair/format/resize operations remain data-loss risks.
+- Storage safety/recovery commands, installer failure/rollback (amd64 and
+  arm64), advanced boot repair (all layouts amd64, `luks-lvm` arm64), the
+  negative boot-repair suite (amd64 and arm64), RAID boot
+  persistence/rebuild (amd64 and arm64), LVM/encrypted-root installation
+  (amd64 and arm64) and separate-media encrypted backup/restore (amd64 and
+  arm64 virtual disks) are QEMU-verified on disposable images; physical
+  NVMe/SATA/USB controllers, physical backup media, physical RAID arrays,
+  physical Secure Boot firmware and TPM/automatic LUKS unlock (evaluated, not
+  implemented) remain unverified. `astra-boot-repair` handles separate `/boot`
+  and LUKS/LVM/LUKS+LVM roots on amd64 UEFI QEMU, with arm64 `luks-lvm`
+  coverage; Cycle 11 negative scenarios exercise incomplete-VG,
+  missing-LUKS-device, malformed-crypttab, damaged-boot-config,
+  wrong-target/root and interrupted/retry branches in live QEMU on both
+  architectures. Native repair/format/resize operations remain data-loss
+  risks.
 
 ## Test entry points
 
@@ -179,11 +186,15 @@ image:
   `luks-lvm` on amd64 or arm64:
   `ASTRA_SECUREBOOT=1 bash tests/qemu/encrypted-root.sh <amd64|arm64> luks-lvm`
 - Installer failure injection/rollback:
-  `tests/qemu/install-failure.sh amd64 [standard|lvm|luks|luks-lvm]`
+  `tests/qemu/install-failure.sh <amd64|arm64> [standard|lvm|luks|luks-lvm]`
+- Negative boot-repair integration:
+  `tests/qemu/boot-repair-negative.sh <amd64|arm64>`
+- Encrypted backup and off-disk recovery:
+  `tests/qemu/backup-media.sh <amd64|arm64>`
 - Advanced storage boot repair:
   `tests/qemu/recovery-storage.sh <amd64|arm64> [lvm|luks|luks-lvm]`
 - RAID persistence/recovery: `tests/qemu/raid-persistence.sh <amd64|arm64>`
-- GRUB recovery entry boot selection: `tests/qemu/grub-recovery.sh amd64`
+- GRUB recovery entry boot selection: `tests/qemu/grub-recovery.sh <amd64|arm64>`
 - Secure Boot: `tests/qemu/secureboot.sh <amd64|arm64>`
 - UEFI recovery: `tests/qemu/recovery.sh amd64`
 - BIOS recovery: `tests/qemu/recovery-bios.sh amd64`

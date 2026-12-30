@@ -1,6 +1,6 @@
 # Astra OS Secure Boot Status
 
-## Summary (Cycle 9)
+## Summary (Cycle 11)
 
 Secure Boot uses **upstream Debian signed components only**: the
 Microsoft-signed Debian shim (`shim-signed`), Debian-signed GRUB
@@ -20,11 +20,15 @@ signed chain.
 | amd64 Secure Boot + encrypted `luks-lvm` root | **QEMU-verified** (Cycle 8) | Installed signed-chain LUKS+LVM system with separate `/boot` boots under OVMF Secure Boot enforcement with fresh Microsoft-keyed NVRAM, prompts for and accepts the LUKS2 passphrase in initramfs, verifies `SecureBoot=1`, signed shim presence, LVM/crypttab/mapper/health checks |
 | arm64 Secure Boot + encrypted `luks-lvm` root | **QEMU-verified** (Cycle 9) | Installed signed-chain LUKS+LVM system with separate `/boot` boots under AAVMF Secure Boot enforcement with fresh Microsoft-keyed NVRAM, prompts for and accepts the LUKS2 passphrase in initramfs, verifies `SecureBoot=1`, signed arm64 shim presence, LVM/crypttab/mapper/health checks |
 | arm64 encrypted root (`lvm`, `luks`, `luks-lvm`) | **QEMU-verified** (Cycle 8/9) | Separate `/boot` + ESP layout and initramfs unlock verified for all three layouts under normal AAVMF firmware; `luks-lvm` also verified under AAVMF Secure Boot enforcement (Cycle 9). Advanced boot repair and RAID persistence now also run on arm64 (see [TESTING.md](TESTING.md)) |
+| GRUB recovery entry (amd64 and arm64 UEFI) | **QEMU-verified without Secure Boot enforcement** (Cycle 11) | Recovery-entry selection via `grub-reboot` into `init=/bin/bash`, normal-boot return and the missing/restored recovery-generator checks run on both architectures with the same installed signed GRUB/kernel chain; a dedicated Secure-Boot-enforced recovery-entry boot and encrypted-root recovery selection are not separately automated |
 | Physical hardware (both architectures) | **Physically unverified** | No physical machine was tested; firmware key databases, boot order and vendor quirks vary. Secure Boot + encrypted root physical behavior is also unverified. See [HARDWARE-TESTING.md](HARDWARE-TESTING.md) |
 
-The final Cycle 10 CI run evidence (jobs, commit, checks) is recorded in
-[TESTING.md](TESTING.md); only QEMU evidence exists so far. Cycle 10 does not
-change the Secure Boot chain or encrypted-root boot path.
+The final Cycle 11 CI run evidence (jobs, commit, checks) is recorded in
+[TESTING.md](TESTING.md); only QEMU evidence exists so far. Cycle 11 does not
+change the Secure Boot chain or encrypted-root boot path; it adds arm64 GRUB
+recovery-entry selection checks and separate-media encrypted backup/restore
+tests (backup encryption protects archives at rest independently of Secure
+Boot and does not protect the passphrase or boot chain).
 
 ## Live ISO EFI structure (amd64 and arm64)
 
@@ -125,9 +129,13 @@ architectures, and the build fails if live-build does not report
   entry boot selection) continue to exercise the same signed chain where
   present. The GRUB recovery shell entry uses the same installed signed
   kernel/initramfs and signed GRUB chain; its QEMU boot-selection test runs
-  on amd64 UEFI without Secure Boot enforcement (the signed chain itself is
-  verified separately under enforcement by the Secure Boot jobs) and does not
-  change Secure Boot variables or keys.
+  on amd64 and arm64 UEFI without Secure Boot enforcement (the signed chain
+  itself is verified separately under enforcement by the Secure Boot jobs) and
+  does not change Secure Boot variables or keys. Cycle 11 also verifies
+  architecture-specific signed EFI loader names (`shimx64.efi`/`shimaa64.efi`,
+  `grubx64.efi`/`grubaa64.efi`) and that removing
+  `/etc/grub.d/41_astra_recovery` plus `update-grub` yields a valid grub.cfg
+  without the recovery entry while restoring it yields exactly one.
 
 ## Limitations and residual risks
 
@@ -140,13 +148,13 @@ architectures, and the build fails if live-build does not report
 - No TPM or automatic trusted-unlock mechanism is implemented or claimed; LUKS
   unlock requires the passphrase on the physical console, and Secure Boot does
   not protect the encrypted root contents or the passphrase itself. TPM2
-  automatic unlock was evaluated in Cycle 9 and deliberately left unimplemented
-  and not default-enabled: it needs TPM2 initramfs userspace, a PCR policy tied
-  to Secure Boot/firmware state, recovery passphrase keyslot handling,
-  re-enrollment after firmware/Secure Boot changes, explicit opt-in
+  automatic unlock was evaluated in Cycles 9 and 11 and deliberately left
+  unimplemented and not default-enabled: it needs TPM2 initramfs userspace, a
+  PCR policy tied to Secure Boot/firmware state, recovery passphrase keyslot
+  handling, re-enrollment after firmware/Secure Boot changes, explicit opt-in
   configuration and `swtpm`/AAVMF/OVMF validation. See
-  [SECURITY.md](SECURITY.md) for the full TPM2 evaluation and future opt-in
-  design.
+  [SECURITY.md](SECURITY.md) and [COMPLETENESS-AUDIT.md](COMPLETENESS-AUDIT.md)
+  for the TPM2 evaluation and blockers.
 - No custom signing workflow: custom kernels/GRUB must be signed with a key
   trusted by the firmware/key database to boot under enforcement.
 - Existing `/EFI/debian/grub.cfg` dual-boot fallback is unsigned (see above).

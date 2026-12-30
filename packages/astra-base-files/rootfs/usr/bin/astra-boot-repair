@@ -42,11 +42,17 @@ GRUB_FS_UUID=""
 GRUB_PREFIX="/boot/grub"
 LUKS_CFG_NEEDS_REPAIR=0
 INTERRUPTED=0
+FAILED=0
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo unknown)"
 STORAGE_LVM_CONFIG='devices { use_devicesfile = 0 }'
 
 log() { printf '%s\n' "$*"; }
-die() { printf 'astra-boot-repair: ERROR: %s\n' "$*" >&2; exit 1; }
+die() {
+  FAILED=1
+  printf 'astra-boot-repair: ERROR: %s\n' "$*" >&2
+  printf 'ASTRA-BOOT-REPAIR: FAIL reason=%s\n' "$*"
+  exit 1
+}
 
 backup_boot_file() {
   local path="$1"
@@ -87,6 +93,17 @@ cleanup() {
     done
   fi
   rmdir "$MNT" 2>/dev/null || true
+  if [ "$FAILED" -eq 1 ]; then
+    local fail_mounts=0 fail_luks="inactive" fail_vg="inactive"
+    if mountpoint -q "$MNT" 2>/dev/null; then fail_mounts=1; fi
+    if command -v cryptsetup >/dev/null 2>&1 && cryptsetup status "$LUKS_MAPPING" >/dev/null 2>&1; then fail_luks="active"; fi
+    if [ -n "$VG_DETECTED" ] && command -v lvs >/dev/null 2>&1 \
+        && lvs --config "$STORAGE_LVM_CONFIG" --noheadings -o lv_attr,vg_name 2>/dev/null \
+          | awk -v g="$VG_DETECTED" '$2 == g && substr($1,5,1) == "a" { found = 1 } END { exit !found }'; then
+      fail_vg="active"
+    fi
+    log "ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=$fail_mounts luks=$fail_luks vg=$fail_vg"
+  fi
   if [ "$INTERRUPTED" -eq 1 ]; then
     log "ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete"
   fi

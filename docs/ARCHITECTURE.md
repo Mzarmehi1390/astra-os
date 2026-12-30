@@ -685,6 +685,47 @@ work is delegated to mature Linux tools: `/proc`, `ps`, `kill`, `renice`,
   is refreshed on module entry or explicit `r`; there is no continuous polling
   loop and no new daemon, timer, package or enabled unit.
 
+## Reliability, encrypted backup and parity architecture (Cycle 11)
+
+- **Device readiness convergence:** `storage_refresh_partition_table` in
+  `storage-lib.sh` is the single bounded rescan loop (`partprobe`, `partx -u`,
+  `partx -a`, `udevadm settle --timeout`, numeric on-disk/kernel partition-number
+  comparison and `/dev` node check) used by partition create/delete/resize/
+  flag/type and by `partition verify`. `storage_wait_block` and the installer's
+  `wait_for_partition` settle udev before accepting a node and bound every
+  settle call; installer LVM steps use `run_step_retry 3` for transient device
+  races. A deterministic loop-device stale-kernel-view regression removes the
+  kernel partition view with `partx -d` and requires `partition verify` to
+  converge three times per storage run.
+- **Backup format and encryption:** config/network archives now include a root
+  `astra-backup-manifest.txt` (format/kind/schema/hostname/machine-id/root UUID)
+  and optional AES-256-CBC/PBKDF2 encryption via `openssl enc` with the
+  passphrase supplied on stdin only (never argv) and verified by
+  decrypt-and-compare before publication. Restore detects `Salted__`, decrypts
+  in a private `/run` staging directory, validates the archive allowlist, checks
+  manifest kind/schema/machine-id (refusing foreign systems unless
+  `--allow-foreign`), then creates the pre-restore safety backup before atomic
+  apply and rollback. Destination validation checks directory permissions,
+  supported local filesystem type, read-only mount, free space with reserve and
+  an atomic write probe. Unencrypted remains the default and markers distinguish
+  `encrypted=yes|no`.
+- **Recovery testing architecture:** `astra-boot-repair` now emits
+  `ASTRA-BOOT-REPAIR: FAIL reason=...` and a post-cleanup `FAIL-CLEANUP` state
+  line. The live ISO `boot-repair-negative` action drives one VM boot through
+  wrong target/root, incomplete VG fixture, malformed crypttab repair, wrong
+  key, damaged GRUB config, interrupted repair/retry and unrelated-disk
+  preservation, followed by a host-side boot check of the repaired system.
+  Installer failure injection (`install-failure.sh`) is architecture-neutral
+  and runs on amd64 and arm64 UEFI; GRUB recovery-entry selection/boot runs on
+  both architectures with an added missing-generator normal-boot check.
+- **TUI cancellation and limits:** `JobHandle` cancellation probes the process
+  group with `kill(-pgid, 0)` after the 2-second SIGTERM grace period and sends
+  SIGKILL if any member (including grandchildren that outlive the direct child)
+  remains. `process limit` verifies `/proc/<pid>/limits`, and
+  `process cgroup-set` verifies MemoryMax and normalized CPUQuotaPerSecUSec
+  after applying systemd properties. No daemon, timer or enabled unit was added;
+  `openssl` is the only added package for optional encrypted backups.
+
 ## Architecture support policy
 
 - **amd64**: native Debian architecture; BIOS and UEFI ISO boot; installments
@@ -709,9 +750,10 @@ work is delegated to mature Linux tools: `/proc`, `ps`, `kill`, `renice`,
   RAID persistence/config-corruption/rebuild, and Secure Boot with an encrypted
   `luks-lvm` root (fresh Microsoft-keyed AAVMF NVRAM) are QEMU-verified on
   arm64 (subject to the exact job results recorded in
-  [TESTING.md](TESTING.md)). Installer failure injection matrix and GRUB
-  recovery-entry boot selection are not separately run on arm64; physical
-  hardware and physical Wi-Fi remain unverified.
+  [TESTING.md](TESTING.md)). Installer failure injection/matrix, GRUB
+  recovery-entry boot selection, encrypted backup/restore on separate virtual
+  media and the negative boot-repair scenario suite now run on arm64 as well as
+  amd64; physical hardware and physical Wi-Fi remain unverified.
 
 Compilation, ISO build, boot test, functional test and physical-hardware test
 are distinct levels of evidence and are tracked separately in

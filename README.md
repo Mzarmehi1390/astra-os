@@ -13,7 +13,10 @@ RAID management and persistent boot assembly, encrypted-root installation on
 amd64 and arm64, account-database backup/restore),
 process, systemd service, NetworkManager profile/Wi-Fi and APT/DPKG package
 management with cancellable background TUI jobs and guarded configuration
-backup/restore,
+backup/restore with optional AES-256/PBKDF2 encryption and backup-manifest
+identity checks, failure-focused boot-repair and ARM64 installer failure
+matrices, ARM64 GRUB recovery-entry boot validation, deterministic partition
+table/device convergence for existing storage/installer paths,
 signed Secure Boot live/installed/portable chains for amd64 and arm64 and
 Secure Boot with an encrypted root on amd64 and arm64 (QEMU-verified; physical
 hardware unverified), TPM2 automatic-unlock evaluation (manual passphrase
@@ -185,6 +188,45 @@ and from normal getty logins on `tty2` and above.
   and rollback on failure. No new package, daemon, timer or enabled unit is
   added; TUI/process queries use manual refresh rather than polling.
 
+## Reliability, parity and encrypted recovery (Cycle 11)
+
+- **CI stability:** storage partition operations and installer partition/LVM
+  steps converge the on-disk partition table with kernel/udev block devices
+  using bounded `partprobe`/`partx`/`udevadm settle --timeout` loops; a
+  deterministic loop-device stale-kernel-view regression repeats 3 cycles per
+  storage run. Installer LVM steps retry transient device races, and the
+  install-failure test verifies the injected stage appears in the installer log.
+- **ARM64 completeness:** the full installer failure matrix
+  (`standard`/`lvm`/`luks`/`luks-lvm`, every injected stage plus preflight
+  failures) now runs on arm64 UEFI as well as amd64; ARM64 UEFI GRUB
+  recovery-entry discovery/selection/boot is QEMU-verified (amd64 covers the
+  signed-chain variant); missing recovery-generator configuration is checked
+  without breaking normal boot configuration.
+- **Dedicated negative recovery suite:** a live-ISO QEMU suite exercises wrong
+  target disk, wrong root partition, incomplete VG fixture, malformed crypttab
+  repair with backup, wrong LUKS key/missing encrypted device, damaged GRUB
+  configuration (second attempt after failure), interrupted repair with clean
+  retry, and verifies unrelated disk bytes and bootability after repair.
+  `astra-boot-repair` emits structured `FAIL reason=` and `FAIL-CLEANUP`
+  diagnostics.
+- **Encrypted backups and off-disk recovery:** optional
+  `--encrypt --passphrase-stdin` AES-256-CBC/PBKDF2 encryption for config and
+  network backups (via `openssl`, passphrase stdin-only, verified by
+  decrypt-and-compare), archive manifests (`astra-backup-manifest.txt`) with
+  kind/schema/machine-id identity checks and `--allow-foreign` for
+  disaster-recovery restore onto a new system, destination permission/filesystem/
+  read-only/free-space/writability validation, and a separate-virtual-media QEMU
+  suite. Unencrypted archives remain the default and clearly distinguished
+  (`encrypted=yes|no`).
+- **Process/service hardening:** TUI cancellation now escalates SIGKILL against
+  the whole process group whenever any member survives SIGHUP-free SIGTERM
+  (grandchild regression test), rlimit changes are verified against
+  `/proc/<pid>/limits` (nofile/nproc), and systemd cgroup memory/CPU quota
+  changes are read back and verified (`reason=memory-verify`/`cpu-verify`).
+- **Audit and limits:** [docs/COMPLETENESS-AUDIT.md](docs/COMPLETENESS-AUDIT.md)
+  records the capability matrix. TPM2 remains explicitly unimplemented; manual
+  LUKS2 passphrase unlock is unchanged.
+
 ## Repository layout
 
 ```
@@ -273,10 +315,13 @@ capabilities; process/service/network-profile/package/config-recovery CLI and
 TUI workflows, cancellable background jobs, arm64 and amd64 storage safety/TUI
 destructive workflows, advanced boot repair (all layouts on amd64, `luks-lvm`
 on arm64), RAID persistence/config-corruption/rebuild on both architectures,
-installer failure matrix (amd64), and Secure Boot + encrypted `luks-lvm` on
-amd64 and arm64 are QEMU-verified, while physical hardware, physical Wi-Fi
-association, TPM2/PCR unlock (evaluated, not implemented) and live
-incomplete-VG boot-repair execution remain unverified.
+installer failure matrix on amd64 and arm64 UEFI, ARM64 GRUB recovery-entry
+boot selection, encrypted backup/restore on separate virtual media, negative
+boot-repair scenarios, and Secure Boot + encrypted `luks-lvm` on amd64 and
+arm64 are QEMU-verified, while physical hardware, physical Wi-Fi association,
+TPM2/PCR unlock (evaluated, not implemented) and physical off-disk media remain
+unverified. The structured capability audit is in
+[docs/COMPLETENESS-AUDIT.md](docs/COMPLETENESS-AUDIT.md).
 Measured resource usage and TUI/terminal responsiveness
 are recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 Hardware compatibility evidence levels are documented in

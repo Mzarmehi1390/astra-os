@@ -21,6 +21,14 @@ check_bad system_valid_pid -5
 [ "$(system_valid_signal term)" = "TERM" ] || { echo "FAIL: lowercase signal normalisation" >&2; fail=1; }
 [ "$(system_valid_signal SIGUSR1)" = "USR1" ] || { echo "FAIL: SIG prefix normalisation" >&2; fail=1; }
 check_bad system_valid_signal BOGUS
+[ "$(system_normalize_duration_usec 500ms)" = "500000" ] || { echo "FAIL: 500ms duration normalisation" >&2; fail=1; }
+[ "$(system_normalize_duration_usec 1.5s)" = "1500000" ] || { echo "FAIL: fractional seconds duration normalisation" >&2; fail=1; }
+[ "$(system_normalize_duration_usec 750000)" = "750000" ] || { echo "FAIL: raw usec duration passthrough" >&2; fail=1; }
+check_bad system_normalize_duration_usec infinity
+check_ok system_valid_backup_passphrase 'correct horse battery staple'
+check_bad system_valid_backup_passphrase 'short'
+check_bad system_valid_backup_passphrase $'bad\tpassphrase'
+check_bad system_valid_backup_passphrase "$(printf 'a%.0s' $(seq 1 129))"
 check_ok system_valid_nice -20
 check_ok system_valid_nice 19
 check_bad system_valid_nice 20

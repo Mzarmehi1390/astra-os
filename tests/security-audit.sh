@@ -360,6 +360,64 @@ grep -qF 'SIGKILL' astra-tui/src/jobs.rs || err "TUI job cancellation lacks forc
 grep -qF 'cancel_job' astra-tui/src/app.rs || err "TUI lacks user-initiated job cancellation"
 ok "Cycle 10 process/service/network/package/config-recovery security guards verified"
 
+# Cycle 11: encrypted backups, manifest identity, negative recovery diagnostics
+# and process/service hardening checks.
+grep -qF 'system_valid_backup_passphrase' "$SLIB_SYS" || err "backup passphrase validation missing"
+grep -qF 'system_backup_read_passphrase' "$SLIB_SYS" || err "backup passphrase stdin reader missing"
+grep -qF 'openssl enc' "$SLIB_SYS" || err "encrypted backup implementation lacks openssl"
+grep -qF -- '-pass stdin' "$SLIB_SYS" || err "backup passphrase may be passed to openssl in argv"
+if grep -qE 'openssl[^\n]*-pass (pass|env)' "$SLIB_SYS"; then
+  err "openssl backup encryption passes secret via argv/environment"
+else
+  ok "backup encryption passphrase is supplied to openssl via stdin only"
+fi
+grep -qF 'SYSTEM_BACKUP_PASSPHRASE=""' "$SLIB_SYS" || err "backup passphrase variable is not cleared after use"
+grep -qF 'system_backup_check_identity' "$SLIB_SYS" || err "backup manifest identity check missing"
+grep -qF 'different system' "$SLIB_SYS" || err "backup restore does not reject foreign-system archives"
+grep -qF -- '--allow-foreign' "$SLIB_SYS" || err "backup foreign-system override missing"
+grep -qF 'group/world writable' "$SLIB_SYS" || err "backup destination permission validation missing"
+grep -qF 'read-only mount' "$SLIB_SYS" || err "backup destination read-only validation missing"
+grep -qF 'insufficient free space on backup destination' "$SLIB_SYS" || err "backup destination free-space validation missing"
+grep -qF 'backup destination is not writable' "$SLIB_SYS" || err "backup destination write probe missing"
+grep -qF '.astra-backup-probe.' "$SLIB_SYS" || err "backup destination atomic write probe missing"
+grep -qF 'mktemp -d /run/astra-config-restore-archive' "$SLIB_SYS" || err "encrypted config restore staging not private"
+grep -qF 'mktemp -d /run/astra-network-restore-archive' "$SLIB_SYS" || err "encrypted network restore staging not private"
+grep -qF 'encrypted backup verification failed' "$SLIB_SYS" || err "encrypted backup integrity verification missing"
+grep -qF 'encrypted=yes' tests/qemu/installed-login.py || err "backup QEMU test does not verify encrypted marker"
+grep -qF '/root/astra11-backup.pass' tests/qemu/installed-login.py || err "backup QEMU test does not use a private passphrase file"
+if grep -qE "printf .*'[^']*astra-test-luks-passphrase'[^']*'[^>]*>.*astra11" tests/qemu/installed-login.py; then
+  err "backup QEMU test may echo the passphrase"
+fi
+grep -qF '! sudo -n grep -qF -f /root/astra11-backup.pass /tmp/astra11-*.out' tests/qemu/installed-login.py \
+  || err "backup QEMU test does not verify secrets stay out of output"
+grep -qF 'Salted__' tests/qemu/installed-login.py || err "backup QEMU test does not verify encrypted archive format"
+grep -qF 'head -c 8' tests/qemu/installed-login.py || err "encrypted archive format check missing"
+grep -qF 'openssl' live-build/config/package-lists/astra.list.chroot || err "openssl package missing from image list"
+grep -qF 'ASTRA-BOOT-REPAIR: FAIL reason=' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot-repair failure diagnostics marker missing"
+grep -qF 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot-repair failure cleanup report missing"
+grep -qF 'FAIL-CLEANUP' tests/qemu/boot-repair-negative.sh || err "negative boot-repair test does not require cleanup evidence"
+grep -qF 'unrelated disk bytes changed' tests/qemu/boot-repair-negative.sh || err "negative boot-repair test does not protect unrelated disk"
+grep -qF 'boot-repair-negative' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair action missing"
+grep -qF 'run_boot_repair_negative' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair function missing"
+grep -qF 'incomplete-VG' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks incomplete VG scenario"
+grep -qF 'malformed-crypttab' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks malformed crypttab scenario"
+grep -qF 'interrupted-and-retry' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks interrupted retry scenario"
+grep -qF 'wrong-key-or-missing-encrypted-device' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "negative boot-repair test lacks missing/wrong-key scenario"
+grep -qF 'kill(-(pid as i32), 0)' astra-tui/src/jobs.rs || err "job cancellation does not probe the process group before escalation"
+grep -qF 'job_cancel_escalates_to_kill_stubborn_grandchildren' astra-tui/src/jobs.rs || err "grandchild cancellation regression test missing"
+grep -qF 'reason=cpu-verify' "$SLIB_SYS" || err "cgroup CPU quota verification missing"
+grep -qF 'reason=memory-verify' "$SLIB_SYS" || err "cgroup memory limit verification missing"
+grep -qF 'Max processes' tests/qemu/installed-login.py || err "nproc limit verification missing"
+grep -qF 'run_step_retry' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer LVM retry guard missing"
+grep -qF 'udevadm settle --timeout=' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer device settle timeout missing"
+grep -qF 'storage_refresh_partition_table' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "partition-table convergence guard missing"
+if grep -qE 'udevadm settle([[:space:]]*($|;)|[[:space:]]*>)' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh packages/astra-installer/rootfs/usr/bin/astra-installer; then
+  err "unbounded udevadm settle remains in storage/installer code"
+else
+  ok "storage and installer udevadm settle calls are bounded"
+fi
+ok "Cycle 11 encrypted backup, negative recovery and process/service hardening checks verified"
+
 if [ "$fail" -eq 0 ]; then
   echo "security-audit: PASS"
 else

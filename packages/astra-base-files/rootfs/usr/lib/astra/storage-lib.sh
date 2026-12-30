@@ -221,23 +221,94 @@ storage_blkid_label() {
 storage_wait_block() {
   local dev="$1" want="$2" parent="${3:-}" i
   for i in $(seq 1 48); do
-    if [ "$want" = "present" ] && [ -b "$dev" ]; then
-      return 0
+    if [ "$want" = "present" ]; then
+      if [ -b "$dev" ]; then
+        if command -v udevadm >/dev/null 2>&1; then
+          udevadm settle --timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" >/dev/null 2>&1 || true
+        fi
+        [ -b "$dev" ] && return 0
+      fi
+    else
+      if [ ! -b "$dev" ]; then
+        if command -v udevadm >/dev/null 2>&1; then
+          udevadm settle --timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" >/dev/null 2>&1 || true
+        fi
+        [ ! -b "$dev" ] && return 0
+      fi
     fi
-    if [ "$want" = "absent" ] && [ ! -b "$dev" ]; then
-      return 0
-    fi
-    if [ -n "$parent" ] && [ -b "$parent" ] && command -v partprobe >/dev/null 2>&1; then
-      partprobe "$parent" >/dev/null 2>&1 || true
+    if [ -n "$parent" ] && [ -b "$parent" ]; then
+      if command -v partprobe >/dev/null 2>&1; then
+        partprobe "$parent" >/dev/null 2>&1 || true
+      fi
+      if command -v partx >/dev/null 2>&1; then
+        partx -u "$parent" >/dev/null 2>&1 || true
+        partx -a "$parent" >/dev/null 2>&1 || true
+      fi
     fi
     if command -v udevadm >/dev/null 2>&1; then
-      udevadm settle >/dev/null 2>&1 || true
+      udevadm settle --timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" >/dev/null 2>&1 || true
     fi
     sleep 0.25
   done
   [ "$want" = "present" ] && [ -b "$dev" ] && return 0
   [ "$want" = "absent" ] && [ ! -b "$dev" ] && return 0
   return 1
+}
+
+# Kernel partition numbers for a whole disk (sorted numerically).
+storage_kernel_partition_numbers() {
+  lsblk -nrpo PARTN "$1" 2>/dev/null | awk 'NF { print $1 }' | sort -n | tr '\n' ' '
+}
+
+# Bounded convergence between the on-disk partition table and the kernel view
+# (sysfs partition devices plus their /dev nodes). Stale or partly failed
+# partition rescans after parted operations are repaired with partprobe/partx
+# and udevadm settle rather than failing on a transient discovery race.
+storage_refresh_partition_table() {
+  local disk="$1" attempts="${2:-40}" i settle_timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" num node ok
+  local table_nums kernel_nums
+  for i in $(seq 1 "$attempts"); do
+    if command -v partprobe >/dev/null 2>&1; then
+      partprobe "$disk" >/dev/null 2>&1 || true
+    fi
+    if command -v partx >/dev/null 2>&1; then
+      partx -u "$disk" >/dev/null 2>&1 || true
+      partx -a "$disk" >/dev/null 2>&1 || true
+    fi
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+    fi
+    table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
+    kernel_nums="$(storage_kernel_partition_numbers "$disk")"
+    if [ "$table_nums" = "$kernel_nums" ]; then
+      ok=1
+      for num in $table_nums; do
+        node="$(core_partition_path "$disk" "$num")"
+        if [ ! -b "$node" ]; then
+          ok=0
+          break
+        fi
+      done
+      if [ "$ok" -eq 1 ]; then
+        return 0
+      fi
+      # The kernel knows the partition but the /dev node is missing: ask udev
+      # to re-emit change events for the disk and settle them.
+      if command -v udevadm >/dev/null 2>&1; then
+        udevadm trigger --action=change --sysname-match="$(basename "$disk")*" >/dev/null 2>&1 || true
+        udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
+      fi
+    fi
+    sleep 0.25
+  done
+  table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
+  kernel_nums="$(storage_kernel_partition_numbers "$disk")"
+  [ "$table_nums" = "$kernel_nums" ] || return 1
+  for num in $table_nums; do
+    node="$(core_partition_path "$disk" "$num")"
+    [ -b "$node" ] || return 1
+  done
+  return 0
 }
 
 storage_is_whole_disk_type() {
@@ -270,7 +341,7 @@ storage_ensure_dm() {
       chmod 0600 /dev/mapper/control 2>/dev/null || true
     fi
   fi
-  command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+  command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
 }
 
 # Device-mapper or other block holders stacked on top of a device.
@@ -995,7 +1066,7 @@ storage_cmd_mkfs() {
       out="$(mkswap -L "$label" "$resolved" 2>&1)" || { printf '%s\n' "$out"; echo "ASTRA-MKFS: FAIL device=$resolved mkswap failed"; return 1; }
       ;;
   esac
-  command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+  command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
   actual_type="$(storage_blkid_type "$resolved")"
   actual_label="$(storage_blkid_label "$resolved")"
   expected_label="$label"
@@ -1263,7 +1334,7 @@ storage_wait_partition_size() {
     if [ -n "$actual" ] && awk -v a="$actual" -v e="$expected_bytes" 'BEGIN { d = a - e; if (d < 0) d = -d; exit !(d <= 2 * 1048576) }'; then
       return 0
     fi
-    command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+    command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
     sleep 0.25
   done
   return 1
@@ -1278,6 +1349,7 @@ storage_partition_verify_disk() {
     echo "ASTRA-PARTITION-VERIFY: FAIL disk=$disk reason=no_table"
     return 1
   fi
+  storage_refresh_partition_table "$disk" >/dev/null 2>&1 || true
   out="$(parted -m -s "$disk" unit MiB print 2>&1)" || {
     printf '%s\n' "$out" | sed 's/^/  /'
     echo "ASTRA-PARTITION-VERIFY: FAIL disk=$disk reason=parted_failed"
@@ -1478,8 +1550,7 @@ storage_cmd_partition() {
           return 1
         fi
       fi
-      command -v partprobe >/dev/null 2>&1 && partprobe "$resolved" >/dev/null 2>&1 || true
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      storage_refresh_partition_table "$resolved" >/dev/null 2>&1 || true
       after_nums="$(storage_partition_numbers "$resolved" | tr '\n' ' ')"
       newnum=""
       for i in $after_nums; do
@@ -1503,6 +1574,7 @@ storage_cmd_partition() {
         echo "ASTRA-PARTITION: FAIL action=create disk=$resolved partition=$newpart did_not_appear"
         return 1
       fi
+      storage_refresh_partition_table "$resolved" >/dev/null 2>&1 || true
       actual_bytes="$(lsblk -bdn -o SIZE "$newpart" 2>/dev/null | tr -d '[:space:]')"
       if [ -z "$actual_bytes" ] || [ "$actual_bytes" -lt $(( (size - 2) * 1048576 )) ]; then
         echo "ASTRA-PARTITION: FAIL action=create disk=$resolved partition=$newpart size_verify_failed bytes=$actual_bytes"
@@ -1558,8 +1630,7 @@ storage_cmd_partition() {
         echo "ASTRA-PARTITION: FAIL action=delete partition=$resolved"
         return 1
       fi
-      command -v partprobe >/dev/null 2>&1 && partprobe "$disk" >/dev/null 2>&1 || true
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      storage_refresh_partition_table "$disk" >/dev/null 2>&1 || true
       if ! storage_wait_block "$resolved" absent "$disk"; then
         echo "ASTRA-PARTITION: FAIL action=delete partition=$resolved still_present"
         return 1
@@ -1664,8 +1735,7 @@ storage_cmd_partition() {
         echo "ASTRA-PARTITION: FAIL action=set-flag partition=$resolved flag=$flag state=$state"
         return 1
       fi
-      command -v partprobe >/dev/null 2>&1 && partprobe "$disk" >/dev/null 2>&1 || true
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      storage_refresh_partition_table "$disk" >/dev/null 2>&1 || true
       line="$(storage_partition_info_line "$disk" "$num")"
       old_flags="$(printf '%s\n' "$line" | awk -F: '{print $7}' | sed 's/;//g')"
       if [ "$state" = "on" ]; then
@@ -1728,8 +1798,7 @@ storage_cmd_partition() {
         echo "ASTRA-PARTITION: FAIL action=set-type partition=$resolved type=$code"
         return 1
       fi
-      command -v partprobe >/dev/null 2>&1 && partprobe "$disk" >/dev/null 2>&1 || true
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      storage_refresh_partition_table "$disk" >/dev/null 2>&1 || true
       actual="$(lsblk -no PARTTYPE "$resolved" 2>/dev/null | tr -d '[:space:]' | tr 'A-F' 'a-f')"
       actual="${actual#0x}"
       expected="$(printf '%s' "$code" | tr 'A-F' 'a-f')"
@@ -1879,8 +1948,7 @@ storage_cmd_partition() {
         return 1
       fi
       part_resized=1
-      command -v partprobe >/dev/null 2>&1 && partprobe "$disk" >/dev/null 2>&1 || true
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      storage_refresh_partition_table "$disk" >/dev/null 2>&1 || true
       storage_wait_partition_size "$resolved" "$new_bytes" || true
       actual_bytes="$(lsblk -bdn -o SIZE "$resolved" 2>/dev/null | tr -d '[:space:]')"
       if [ -z "$actual_bytes" ] || ! awk -v a="$actual_bytes" -v e="$new_bytes" 'BEGIN { d = a - e; if (d < 0) d = -d; exit !(d <= 2 * 1048576) }'; then
@@ -2439,7 +2507,7 @@ storage_cmd_lvm() {
         echo "ASTRA-LVM: FAIL action=create-pv device=$resolved"
         return 1
       fi
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
       if ! storage_lvm_pv_is_pv "$resolved"; then
         echo "ASTRA-LVM: FAIL action=create-pv device=$resolved verify_failed"
         return 1
@@ -2686,7 +2754,7 @@ storage_cmd_lvm() {
       fi
       storage_lvm_target_exists "$vg/$name" || { echo "ASTRA-LVM: FAIL action=create-lv lv=$vg/$name verify_failed"; return 1; }
       mapper="$(core_lvm_mapper_path "$vg" "$name")"
-      if command -v udevadm >/dev/null 2>&1; then udevadm settle >/dev/null 2>&1 || true; fi
+      if command -v udevadm >/dev/null 2>&1; then udevadm settle --timeout=10 >/dev/null 2>&1 || true; fi
       if ! storage_wait_block "$mapper" present; then
         echo "ASTRA-LVM: FAIL action=create-lv lv=$vg/$name created=1 mapper=missing recovery=run 'astra-ctl storage lvm activate $vg/$name'"
         return 1
@@ -3159,7 +3227,7 @@ storage_cmd_luks() {
         return 1
       fi
       if [ -n "$out" ]; then printf '%s\n' "$out" | sed 's/^/  /'; fi
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
       actual="$(storage_blkid_type "$resolved")"
       if [ "$actual" != "crypto_LUKS" ]; then
         echo "ASTRA-LUKS: FAIL action=format device=$resolved verify_failed type=$actual"
@@ -3723,7 +3791,7 @@ storage_cmd_luks() {
         echo "ASTRA-LUKS: FAIL action=restore-header device=$resolved file=$file"
         return 1
       fi
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
       if [ "$(storage_luks_uuid "$resolved")" != "$uuid_hdr" ]; then
         echo "ASTRA-LUKS: FAIL action=restore-header device=$resolved file=$file verify_failed uuid_mismatch"
         return 1
@@ -4510,7 +4578,7 @@ storage_cmd_raid() {
         echo "ASTRA-RAID: FAIL action=assemble array=$resolved uuid=$uuid"
         return 1
       fi
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
       if ! storage_raid_is_active "$resolved"; then
         echo "ASTRA-RAID: FAIL action=assemble array=$resolved uuid=$uuid verify_failed"
         return 1
@@ -4601,7 +4669,7 @@ storage_cmd_raid() {
         fi
         return 1
       fi
-      command -v udevadm >/dev/null 2>&1 && udevadm settle >/dev/null 2>&1 || true
+      command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1 || true
       if ! storage_raid_is_active "$resolved"; then
         printf '%s\n' "$out"
         echo "ASTRA-RAID: FAIL action=create array=$resolved verify_failed array_not_active"

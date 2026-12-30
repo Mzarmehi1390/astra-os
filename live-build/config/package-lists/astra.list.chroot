@@ -46,6 +46,7 @@ mdadm
 mtools
 nano
 network-manager
+openssl
 os-prober
 parted
 pciutils

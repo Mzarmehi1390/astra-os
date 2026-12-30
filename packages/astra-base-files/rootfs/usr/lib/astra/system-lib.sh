@@ -10,6 +10,11 @@ SYSTEM_CONFIG_BACKUP_DIR="/var/backups/astra/config"
 SYSTEM_NETWORK_BACKUP_DIR="/var/backups/astra/network"
 SYSTEM_PACKAGE_MIN_FREE_KIB="${SYSTEM_PACKAGE_MIN_FREE_KIB:-51200}"
 SYSTEM_SIGNAL_ALLOWLIST="TERM KILL HUP INT USR1 USR2 CONT STOP"
+SYSTEM_BACKUP_MANIFEST="astra-backup-manifest.txt"
+SYSTEM_BACKUP_CIPHER="aes-256-cbc"
+SYSTEM_BACKUP_PBKDF2_ITER="${SYSTEM_BACKUP_PBKDF2_ITER:-200000}"
+SYSTEM_BACKUP_MIN_FREE_KIB="${SYSTEM_BACKUP_MIN_FREE_KIB:-10240}"
+SYSTEM_BACKUP_PASSPHRASE=""
 
 system_require_root() {
   if [ "$(id -u)" -ne 0 ]; then
@@ -189,6 +194,204 @@ system_backup_destination_valid() {
     fi
   fi
   return 1
+}
+
+# Optional backup encryption passphrase rules (never passed in argv).
+system_valid_backup_passphrase() {
+  local pass="${1:-}"
+  [ "${#pass}" -ge 8 ] && [ "${#pass}" -le 128 ] || return 1
+  case "$pass" in
+    *[[:cntrl:]]*) return 1 ;;
+  esac
+  return 0
+}
+
+# Read one passphrase line from stdin when --passphrase-stdin is used.
+system_backup_read_passphrase() {
+  local pass=""
+  IFS= read -r pass || true
+  pass="${pass%$'\r'}"
+  if ! system_valid_backup_passphrase "$pass"; then
+    echo "backup passphrase on stdin must be 8-128 printable characters" >&2
+    return 1
+  fi
+  SYSTEM_BACKUP_PASSPHRASE="$pass"
+  return 0
+}
+
+system_backup_is_encrypted_file() {
+  local file="$1"
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  [ "$(LC_ALL=C head -c 8 "$file" 2>/dev/null || true)" = "Salted__" ]
+}
+
+system_backup_require_openssl() {
+  command -v openssl >/dev/null 2>&1 || { echo "openssl is required for encrypted backups" >&2; return 1; }
+}
+
+# Encrypt IN to OUT (mode 0600) with a passphrase supplied over stdin only,
+# then decrypt and compare once so a corrupt encrypted archive is never
+# published as a successful backup.
+system_backup_encrypt_file() {
+  local in="$1" out="$2" verify="" rc=0
+  system_backup_require_openssl || return 1
+  [ -n "$SYSTEM_BACKUP_PASSPHRASE" ] || { echo "no backup passphrase loaded" >&2; return 1; }
+  rm -f "$out"
+  if ! printf '%s\n' "$SYSTEM_BACKUP_PASSPHRASE" | openssl enc -"$SYSTEM_BACKUP_CIPHER" \
+      -pbkdf2 -iter "$SYSTEM_BACKUP_PBKDF2_ITER" -salt -in "$in" -out "$out" -pass stdin; then
+    rm -f "$out"
+    return 1
+  fi
+  chmod 0600 "$out" 2>/dev/null || true
+  [ -s "$out" ] || { rm -f "$out"; return 1; }
+  verify="$(mktemp /run/astra-backup-verify.XXXXXX)" || { rm -f "$out"; return 1; }
+  chmod 0600 "$verify"
+  if ! printf '%s\n' "$SYSTEM_BACKUP_PASSPHRASE" | openssl enc -d -"$SYSTEM_BACKUP_CIPHER" \
+      -pbkdf2 -iter "$SYSTEM_BACKUP_PBKDF2_ITER" -in "$out" -out "$verify" -pass stdin; then
+    rc=1
+  elif ! cmp -s "$in" "$verify"; then
+    rc=1
+  fi
+  rm -f "$verify"
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$out"
+    echo "encrypted backup verification failed" >&2
+    return 1
+  fi
+  return 0
+}
+
+system_backup_decrypt_file() {
+  local in="$1" out="$2"
+  system_backup_require_openssl || return 1
+  [ -n "$SYSTEM_BACKUP_PASSPHRASE" ] || { echo "no backup passphrase loaded" >&2; return 1; }
+  rm -f "$out"
+  if ! printf '%s\n' "$SYSTEM_BACKUP_PASSPHRASE" | openssl enc -d -"$SYSTEM_BACKUP_CIPHER" \
+      -pbkdf2 -iter "$SYSTEM_BACKUP_PBKDF2_ITER" -in "$in" -out "$out" -pass stdin; then
+    rm -f "$out"
+    return 1
+  fi
+  chmod 0600 "$out" 2>/dev/null || true
+  [ -s "$out" ]
+}
+
+# Structured metadata inside archives ties a restore to the system that made
+# it (hostname + machine-id) and to the archive kind/schema.
+system_backup_write_manifest() {
+  local dir="$1" kind="$2" machine_id="" host="unknown"
+  [ -r /etc/machine-id ] && machine_id="$(tr -d '[:space:]' < /etc/machine-id 2>/dev/null || true)"
+  [ -r /etc/hostname ] && host="$(tr -d '\r\n' < /etc/hostname 2>/dev/null || true)"
+  [ -n "$host" ] || host="unknown"
+  {
+    printf 'format=astra-%s-backup-v1\n' "$kind"
+    printf 'kind=%s\n' "$kind"
+    printf 'schema=1\n'
+    printf 'hostname=%s\n' "$host"
+    printf 'machine_id=%s\n' "$machine_id"
+    printf 'created_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'root_uuid=%s\n' "$(findmnt -n -o UUID / 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  } > "$dir/$SYSTEM_BACKUP_MANIFEST"
+  chmod 0600 "$dir/$SYSTEM_BACKUP_MANIFEST"
+}
+
+system_backup_manifest_value() {
+  local file="$1" key="$2"
+  [ -n "$key" ] || return 1
+  tar -xOf "$file" "$SYSTEM_BACKUP_MANIFEST" 2>/dev/null | awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'
+}
+
+# Verify archive identity before restore. Legacy archives without a manifest
+# are accepted with a warning; new archives must match kind/schema and, unless
+# --allow-foreign is given, the current machine-id.
+system_backup_check_identity() {
+  local file="$1" kind="$2" allow_foreign="${3:-0}" manifest fmt mkind schema mid current host
+  manifest="$(tar -tf "$file" 2>/dev/null | grep -xF "$SYSTEM_BACKUP_MANIFEST" || true)"
+  if [ -z "$manifest" ]; then
+    echo "WARN backup archive has no manifest (legacy format); system identity was not verified"
+    return 0
+  fi
+  fmt="$(system_backup_manifest_value "$file" format)"
+  mkind="$(system_backup_manifest_value "$file" kind)"
+  schema="$(system_backup_manifest_value "$file" schema)"
+  mid="$(system_backup_manifest_value "$file" machine_id)"
+  host="$(system_backup_manifest_value "$file" hostname)"
+  if [ "$fmt" != "astra-${kind}-backup-v1" ] || [ "$mkind" != "$kind" ] || [ "$schema" != "1" ]; then
+    echo "astra-ctl ${kind} restore: archive manifest format/kind mismatch (format=${fmt:-missing} kind=${mkind:-missing} schema=${schema:-missing})" >&2
+    return 1
+  fi
+  current="$(tr -d '[:space:]' < /etc/machine-id 2>/dev/null || true)"
+  if [ -n "$mid" ] && [ -n "$current" ] && [ "$mid" != "$current" ] && [ "$allow_foreign" != "1" ]; then
+    echo "astra-ctl ${kind} restore: backup was created on a different system (backup hostname=${host:-unknown} machine_id=$mid current_machine_id=$current); pass --allow-foreign for disaster recovery onto a new system" >&2
+    return 2
+  fi
+  if [ -n "$mid" ] && [ -n "$current" ] && [ "$mid" != "$current" ]; then
+    echo "WARN restoring a backup from another system (hostname=${host:-unknown}) with --allow-foreign"
+  fi
+  return 0
+}
+
+# Validate destination media availability, permissions, filesystem type,
+# read-write mount and free space for estimated archive size.
+system_backup_destination_check() {
+  local dest="$1" needed_kib="${2:-0}" mode="" fstype="" opts="" avail="" required probe total
+  [ -d "$dest" ] || { echo "backup destination does not exist: $dest" >&2; return 1; }
+  mode="$(stat -c '%a' "$dest" 2>/dev/null || true)"
+  if [[ "$mode" =~ ^[0-7]{3,4}$ ]]; then
+    total=$(( 8#$mode ))
+    if (( (total & 8#022) != 0 )); then
+      echo "backup destination is group/world writable: $dest (mode $mode; use a private directory such as 0700/0755 root-owned)" >&2
+      return 1
+    fi
+  fi
+  if command -v findmnt >/dev/null 2>&1; then
+    fstype="$(findmnt -rn -o FSTYPE -T "$dest" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+    opts="$(findmnt -rn -o OPTIONS -T "$dest" 2>/dev/null | head -n 1)"
+  fi
+  case "$fstype" in
+    ext2|ext3|ext4|xfs|btrfs|vfat|exfat|ntfs|ntfs3|fuseblk|tmpfs) ;;
+    *) echo "backup destination filesystem is missing or unsupported: $dest (fstype=${fstype:-unknown})" >&2; return 1 ;;
+  esac
+  case ",$opts," in
+    *,ro,*) echo "backup destination is on a read-only mount: $dest" >&2; return 1 ;;
+  esac
+  avail="$(df -Pk "$dest" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+  [[ "$avail" =~ ^[0-9]+$ ]] || avail=0
+  required=$(( needed_kib + SYSTEM_BACKUP_MIN_FREE_KIB ))
+  if [ "$avail" -lt "$required" ]; then
+    echo "insufficient free space on backup destination $dest (available ${avail} KiB, required ${required} KiB including ${SYSTEM_BACKUP_MIN_FREE_KIB} KiB reserve)" >&2
+    return 1
+  fi
+  probe="$(mktemp "$dest/.astra-backup-probe.XXXXXX" 2>/dev/null)" || { echo "backup destination is not writable: $dest" >&2; return 1; }
+  rm -f "$probe"
+  return 0
+}
+
+system_backup_paths_size_kib() {
+  local total=0 path target size
+  for path in "$@"; do
+    case "$path" in
+      /*) target="$path" ;;
+      *) target="/$path" ;;
+    esac
+    [ -e "$target" ] || continue
+    size="$(du -sk "$target" 2>/dev/null | awk 'NR == 1 { print $1 }')"
+    [[ "$size" =~ ^[0-9]+$ ]] || size=0
+    total=$(( total + size ))
+  done
+  printf '%s\n' "$total"
+}
+
+system_backup_media_summary() {
+  local dest="$1" fstype="" src_root="" src_dest="" same="unknown"
+  if command -v findmnt >/dev/null 2>&1; then
+    fstype="$(findmnt -rn -o FSTYPE -T "$dest" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+    src_root="$(findmnt -rn -o SOURCE -T / 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+    src_dest="$(findmnt -rn -o SOURCE -T "$dest" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+    if [ -n "$src_root" ] && [ -n "$src_dest" ]; then
+      if [ "$src_root" = "$src_dest" ]; then same="yes"; else same="no"; fi
+    fi
+  fi
+  printf 'Backup media: filesystem=%s same_filesystem_as_root=%s\n' "${fstype:-unknown}" "$same"
 }
 
 # ---------------------------------------------------------------- processes
@@ -512,8 +715,31 @@ system_process_nice() {
   return 0
 }
 
+system_normalize_duration_usec() {
+  local value="${1:-}"
+  [ -n "$value" ] || return 1
+  awk -v s="$value" 'BEGIN {
+    n = split(s, parts, /[[:space:]]+/)
+    total = 0
+    found = 0
+    for (i = 1; i <= n; i++) {
+      p = parts[i]
+      if (p == "") continue
+      if (p ~ /^[0-9]+(\.[0-9]+)?$/) { total += p; found = 1; continue }
+      if (p ~ /^[0-9]+(\.[0-9]+)?us$/) { sub(/us$/, "", p); total += p; found = 1; continue }
+      if (p ~ /^[0-9]+(\.[0-9]+)?ms$/) { sub(/ms$/, "", p); total += p * 1000; found = 1; continue }
+      if (p ~ /^[0-9]+(\.[0-9]+)?s$/) { sub(/s$/, "", p); total += p * 1000000; found = 1; continue }
+      if (p ~ /^[0-9]+(\.[0-9]+)?min$/) { sub(/min$/, "", p); total += p * 60000000; found = 1; continue }
+      if (p ~ /^[0-9]+(\.[0-9]+)?h$/) { sub(/h$/, "", p); total += p * 3600000000; found = 1; continue }
+      exit 1
+    }
+    if (!found) exit 1
+    printf "%.0f\n", total
+  }'
+}
+
 system_process_limit() {
-  local pid="" nofile="" nproc="" yes=0
+  local pid="" nofile="" nproc="" yes=0 soft
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --yes) yes=1 ;;
@@ -540,13 +766,23 @@ system_process_limit() {
   system_confirm "$yes" "Apply resource limits to PID $pid?" || return 1
   if [ -n "$nofile" ]; then
     if ! prlimit --pid "$pid" --nofile="${nofile}:${nofile}" >/dev/null 2>&1; then
-      echo "ASTRA-PROCESS: FAIL action=limit pid=$pid resource=nofile value=$nofile"
+      echo "ASTRA-PROCESS: FAIL action=limit pid=$pid resource=nofile value=$nofile reason=prlimit-failed"
+      return 1
+    fi
+    soft="$(awk '$1 == "Max" && $2 == "open" && $3 == "files" { print $4; exit }' "/proc/$pid/limits" 2>/dev/null || true)"
+    if [ "$soft" != "$nofile" ]; then
+      echo "ASTRA-PROCESS: FAIL action=limit pid=$pid resource=nofile value=$nofile actual=${soft:-unknown}"
       return 1
     fi
   fi
   if [ -n "$nproc" ]; then
     if ! prlimit --pid "$pid" --nproc="${nproc}:${nproc}" >/dev/null 2>&1; then
-      echo "ASTRA-PROCESS: FAIL action=limit pid=$pid resource=nproc value=$nproc"
+      echo "ASTRA-PROCESS: FAIL action=limit pid=$pid resource=nproc value=$nproc reason=prlimit-failed"
+      return 1
+    fi
+    soft="$(awk '$1 == "Max" && $2 == "processes" { print $4; exit }' "/proc/$pid/limits" 2>/dev/null || true)"
+    if [ "$soft" != "$nproc" ]; then
+      echo "ASTRA-PROCESS: FAIL action=limit pid=$pid resource=nproc value=$nproc actual=${soft:-unknown}"
       return 1
     fi
   fi
@@ -555,7 +791,7 @@ system_process_limit() {
 }
 
 system_process_cgroup_set() {
-  local unit="" memory="" cpu="" yes=0 args=()
+  local unit="" memory="" cpu="" yes=0 args=() actual_mem="" actual_cpu="" actual_cpu_us="" expected
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --yes) yes=1 ;;
@@ -588,8 +824,25 @@ system_process_cgroup_set() {
   if [ -n "$cpu" ]; then args+=("CPUQuota=${cpu}%"); fi
   system_confirm "$yes" "Apply cgroup limits to ${unit} (${args[*]})?" || return 1
   if ! systemctl set-property "$unit" "${args[@]}" >/dev/null 2>&1; then
-    echo "ASTRA-PROCESS: FAIL action=cgroup-set unit=$unit"
+    echo "ASTRA-PROCESS: FAIL action=cgroup-set unit=$unit reason=set-property-failed"
     return 1
+  fi
+  if [ -n "$memory" ]; then
+    expected=$(( memory * 1048576 ))
+    actual_mem="$(systemctl show -p MemoryMax --value "$unit" 2>/dev/null | tr -d '[:space:]')"
+    if [ "$actual_mem" != "$expected" ]; then
+      echo "ASTRA-PROCESS: FAIL action=cgroup-set unit=$unit reason=memory-verify actual=${actual_mem:-unknown} expected=$expected"
+      return 1
+    fi
+  fi
+  if [ -n "$cpu" ]; then
+    expected=$(( cpu * 10000 ))
+    actual_cpu="$(systemctl show -p CPUQuotaPerSecUSec --value "$unit" 2>/dev/null | tr -d '[:space:]')"
+    actual_cpu_us="$(system_normalize_duration_usec "$actual_cpu" || true)"
+    if [ "$actual_cpu_us" != "$expected" ]; then
+      echo "ASTRA-PROCESS: FAIL action=cgroup-set unit=$unit reason=cpu-verify actual=${actual_cpu:-unknown} expected_usec=$expected"
+      return 1
+    fi
   fi
   echo "Cgroup properties:"
   systemctl show -p MemoryMax,CPUQuotaPerSecUSec "$unit" 2>/dev/null | sed 's/^/  /'
@@ -796,8 +1049,10 @@ Usage: astra-ctl network <command> [arguments]
   wifi disconnect [DEV]                 Disconnect the active Wi-Fi device
   wifi forget NAME --yes                Remove a saved Wi-Fi profile (confirmation required)
   connectivity [HOST]                   Ping the default gateway or HOST
-  backup [FILE]                         Back up NetworkManager profiles (mode 0600 archive)
-  restore FILE --yes                    Validate and restore a profile backup with rollback
+  backup [FILE] [--dest DIR] [--encrypt --passphrase-stdin]
+                                        Back up NetworkManager profiles (mode 0600 archive)
+  restore FILE [--passphrase-stdin] [--allow-foreign] --yes
+                                        Validate and restore a profile backup with rollback
 EOF
 }
 
@@ -1202,56 +1457,114 @@ system_network_cli() {
       ;;
     backup)
       system_require_root network || return 1
-      local file="${1:-}" dest="$SYSTEM_NETWORK_BACKUP_DIR" stamp existing
+      local file="" dest="$SYSTEM_NETWORK_BACKUP_DIR" encrypt=0 pass_stdin=0 explicit_dest=0 paths=() path needed=0 rc=0
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --dest) [ "$#" -ge 2 ] || { echo "astra-ctl network backup: --dest requires a directory" >&2; return 2; }; dest="$2"; explicit_dest=1; shift ;;
+          --encrypt) encrypt=1 ;;
+          --passphrase-stdin) pass_stdin=1 ;;
+          -h|--help) system_network_usage; return 0 ;;
+          -*) echo "astra-ctl network backup: unknown option '$1'" >&2; return 2 ;;
+          *) if [ -z "$file" ]; then file="$1"; else echo "astra-ctl network backup: unexpected argument '$1'" >&2; return 2; fi ;;
+        esac
+        shift
+      done
+      if [ "$encrypt" -eq 1 ] && [ "$pass_stdin" -ne 1 ]; then
+        echo "astra-ctl network backup: --encrypt requires --passphrase-stdin (passphrase is never passed in argv)" >&2
+        return 2
+      fi
+      if [ "$pass_stdin" -eq 1 ] && [ "$encrypt" -ne 1 ]; then
+        echo "astra-ctl network backup: --passphrase-stdin requires --encrypt" >&2
+        return 2
+      fi
       if [ -n "$file" ]; then
         case "$file" in /*) ;; *) echo "astra-ctl network backup: destination file must be an absolute path" >&2; return 2 ;; esac
         [ -b "$file" ] && { echo "astra-ctl network backup: refusing block device destination" >&2; return 1; }
         [ -e "$file" ] && { echo "astra-ctl network backup: destination already exists: $file" >&2; return 1; }
         dest="$(dirname -- "$file")"
         system_backup_destination_valid "$dest" || { echo "astra-ctl network backup: unsafe or missing destination directory: $dest" >&2; return 1; }
+      elif [ "$explicit_dest" -eq 1 ]; then
+        system_backup_destination_valid "$dest" || { echo "astra-ctl network backup: unsafe or missing destination directory: $dest" >&2; return 1; }
       else
         install -d -m 0700 "$dest" || return 1
       fi
-      stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-      if [ -z "$file" ]; then
-        file="$dest/network-$stamp.tar"
-        existing="$file"
-        [ -e "$file" ] && file="$dest/network-$stamp-$$.tar"
-      fi
-      local tmp paths=() count=0 path
-      tmp="$(mktemp "$dest/.network-backup.XXXXXX")" || return 1
-      chmod 0600 "$tmp"
       for path in etc/NetworkManager/system-connections etc/NetworkManager/conf.d etc/resolv.conf; do
         [ -e "/$path" ] && paths+=("$path")
       done
       if [ "${#paths[@]}" -eq 0 ]; then
-        rm -f "$tmp"
         echo "astra-ctl network backup: no NetworkManager configuration found" >&2
         return 1
       fi
-      if ! tar -C / -cpf "$tmp" "${paths[@]}"; then
-        rm -f "$tmp"
+      needed="$(system_backup_paths_size_kib "${paths[@]}")"
+      needed=$(( needed + needed / 5 + 1024 ))
+      system_backup_destination_check "$dest" "$needed" || { echo "astra-ctl network backup: backup destination validation failed for $dest" >&2; return 1; }
+      if [ "$encrypt" -eq 1 ]; then
+        system_backup_read_passphrase || return 2
+      fi
+      if [ -z "$file" ]; then
+        local stamp
+        stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+        if [ "$encrypt" -eq 1 ]; then
+          file="$dest/network-$stamp.tar.enc"
+          [ -e "$file" ] && file="$dest/network-$stamp-$$.tar.enc"
+        else
+          file="$dest/network-$stamp.tar"
+          [ -e "$file" ] && file="$dest/network-$stamp-$$.tar"
+        fi
+      fi
+      local tmp_archive tmp_enc tar_tmp manifest_dir count=0 encrypted="no"
+      manifest_dir="$(mktemp -d /run/astra-backup-manifest.XXXXXX)" || { SYSTEM_BACKUP_PASSPHRASE=""; return 1; }
+      chmod 0700 "$manifest_dir"
+      system_backup_write_manifest "$manifest_dir" network || { rm -rf "$manifest_dir"; SYSTEM_BACKUP_PASSPHRASE=""; return 1; }
+      tmp_archive="$(mktemp "$dest/.network-backup.XXXXXX")" || { rm -rf "$manifest_dir"; SYSTEM_BACKUP_PASSPHRASE=""; return 1; }
+      chmod 0600 "$tmp_archive"
+      if ! tar -C / -cpf "$tmp_archive" "${paths[@]}" -C "$manifest_dir" "$SYSTEM_BACKUP_MANIFEST"; then
+        rm -rf "$manifest_dir"; rm -f "$tmp_archive"; SYSTEM_BACKUP_PASSPHRASE=""
         echo "ASTRA-NETWORK-BACKUP: FAIL reason=tar"
         return 1
       fi
-      if ! tar -tf "$tmp" >/dev/null 2>&1; then
-        rm -f "$tmp"
+      rm -rf "$manifest_dir"
+      if ! tar -tf "$tmp_archive" >/dev/null 2>&1; then
+        rm -f "$tmp_archive"; SYSTEM_BACKUP_PASSPHRASE=""
         echo "ASTRA-NETWORK-BACKUP: FAIL reason=archive-verify"
         return 1
       fi
-      count="$(tar -tf "$tmp" | awk 'NF { n++ } END { print n + 0 }')"
-      chmod 0600 "$tmp"
-      mv -n "$tmp" "$file" || { rm -f "$tmp"; echo "astra-ctl network backup: cannot create $file" >&2; return 1; }
+      count="$(tar -tf "$tmp_archive" | awk 'NF { n++ } END { print n + 0 }')"
+      if [ "$encrypt" -eq 1 ]; then
+        tmp_enc="$(mktemp "$dest/.network-backup.enc.XXXXXX")" || { rm -f "$tmp_archive"; SYSTEM_BACKUP_PASSPHRASE=""; return 1; }
+        chmod 0600 "$tmp_enc"
+        if ! system_backup_encrypt_file "$tmp_archive" "$tmp_enc"; then
+          rm -f "$tmp_archive" "$tmp_enc"; SYSTEM_BACKUP_PASSPHRASE=""
+          echo "ASTRA-NETWORK-BACKUP: FAIL reason=encrypt"
+          return 1
+        fi
+        rm -f "$tmp_archive"
+        tar_tmp="$tmp_enc"
+        encrypted="yes"
+      else
+        tar_tmp="$tmp_archive"
+      fi
+      chmod 0600 "$tar_tmp"
+      SYSTEM_BACKUP_PASSPHRASE=""
+      if ! mv -n "$tar_tmp" "$file"; then
+        rm -f "$tar_tmp"
+        echo "astra-ctl network backup: cannot create $file" >&2
+        return 1
+      fi
       [ -e "$file" ] || { echo "astra-ctl network backup: destination appeared concurrently: $file" >&2; return 1; }
-      echo "Backup archive: $file (mode 0600, entries: $count; contains credentials)"
-      echo "ASTRA-NETWORK-BACKUP: PASS file=$file entries=$count"
+      system_backup_media_summary "$dest"
+      echo "Backup archive: $file (mode 0600, encrypted=$encrypted, entries: $count; contains credentials)"
+      echo "ASTRA-NETWORK-BACKUP: PASS file=$file entries=$count encrypted=$encrypted"
       return 0
       ;;
     restore)
-      local file="" yes=0
+      local file="" yes=0 pass_stdin=0 allow_foreign=0
       while [ "$#" -gt 0 ]; do
         case "$1" in
           --yes) yes=1 ;;
+          --passphrase-stdin) pass_stdin=1 ;;
+          --allow-foreign) allow_foreign=1 ;;
+          -h|--help) system_network_usage; return 0 ;;
           -*) echo "astra-ctl network restore: unknown option '$1'" >&2; return 2 ;;
           *) if [ -z "$file" ]; then file="$1"; else echo "astra-ctl network restore: unexpected argument '$1'" >&2; return 2; fi ;;
         esac
@@ -1259,7 +1572,7 @@ system_network_cli() {
       done
       system_require_root network || return 1
       command -v nmcli >/dev/null 2>&1 || { echo "astra-ctl network restore: nmcli is required" >&2; return 1; }
-      system_network_restore_file "$file" "$yes"
+      system_network_restore_file "$file" "$yes" "$pass_stdin" "$allow_foreign"
       return $?
       ;;
     -h|--help|help) system_network_usage ;;
@@ -1276,7 +1589,7 @@ system_network_archive_valid() {
     [ -n "$entry" ] || continue
     case "$entry" in
       /*|*..*|*$'\n'*) return 1 ;;
-      etc/NetworkManager/system-connections|etc/NetworkManager/system-connections/*|etc/NetworkManager/conf.d|etc/NetworkManager/conf.d/*|etc/resolv.conf) ;;
+      "$SYSTEM_BACKUP_MANIFEST"|etc/NetworkManager/system-connections|etc/NetworkManager/system-connections/*|etc/NetworkManager/conf.d|etc/NetworkManager/conf.d/*|etc/resolv.conf) ;;
       *) return 1 ;;
     esac
   done <<<"$entries"
@@ -1322,17 +1635,58 @@ system_network_restore_apply() {
 }
 
 system_network_restore_file() {
-  local file="$1" yes="${2:-0}" safety="" old_ok=0
-  if ! system_network_archive_valid "$file"; then
+  local file="$1" yes="${2:-0}" pass_stdin="${3:-0}" allow_foreign="${4:-0}" safety="" old_ok=0
+  local tmpdir="" archive="" encrypted="no" identity_rc=0
+  tmpdir="$(mktemp -d /run/astra-network-restore-archive.XXXXXX)" || return 1
+  chmod 0700 "$tmpdir"
+  archive="$file"
+  if system_backup_is_encrypted_file "$file"; then
+    encrypted="yes"
+    if [ "$pass_stdin" -ne 1 ]; then
+      echo "astra-ctl network restore: encrypted backup archive requires --passphrase-stdin" >&2
+      echo "ASTRA-NETWORK-RESTORE: FAIL reason=encrypted"
+      rm -rf "$tmpdir"
+      return 1
+    fi
+    if ! system_backup_read_passphrase; then
+      echo "ASTRA-NETWORK-RESTORE: FAIL reason=passphrase"
+      rm -rf "$tmpdir"
+      return 1
+    fi
+    archive="$tmpdir/archive.tar"
+    if ! system_backup_decrypt_file "$file" "$archive"; then
+      echo "astra-ctl network restore: cannot decrypt $file (wrong passphrase or corrupt archive)" >&2
+      echo "ASTRA-NETWORK-RESTORE: FAIL reason=decrypt"
+      SYSTEM_BACKUP_PASSPHRASE=""
+      rm -rf "$tmpdir"
+      return 1
+    fi
+  elif [ "$pass_stdin" -eq 1 ]; then
+    echo "astra-ctl network restore: archive is not encrypted; --passphrase-stdin ignored" >&2
+  fi
+  if ! system_network_archive_valid "$archive"; then
     echo "astra-ctl network restore: invalid or unsafe backup archive: $file" >&2
     echo "ASTRA-NETWORK-RESTORE: FAIL reason=validation"
+    SYSTEM_BACKUP_PASSPHRASE=""
+    rm -rf "$tmpdir"
     return 1
   fi
-  system_confirm "$yes" "Restore NetworkManager configuration from $file? Current profiles are backed up first." || return 1
-  install -d -m 0700 "$SYSTEM_NETWORK_BACKUP_DIR" || return 1
+  system_backup_check_identity "$archive" network "$allow_foreign" || identity_rc=$?
+  if [ "$identity_rc" -ne 0 ]; then
+    if [ "$identity_rc" -eq 2 ]; then
+      echo "ASTRA-NETWORK-RESTORE: FAIL reason=foreign-system"
+    else
+      echo "ASTRA-NETWORK-RESTORE: FAIL reason=manifest"
+    fi
+    SYSTEM_BACKUP_PASSPHRASE=""
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  system_confirm "$yes" "Restore NetworkManager configuration from $file? Current profiles are backed up first." || { SYSTEM_BACKUP_PASSPHRASE=""; rm -rf "$tmpdir"; return 1; }
+  install -d -m 0700 "$SYSTEM_NETWORK_BACKUP_DIR" || { SYSTEM_BACKUP_PASSPHRASE=""; rm -rf "$tmpdir"; return 1; }
   safety="$SYSTEM_NETWORK_BACKUP_DIR/pre-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$.tar"
   local tmp_safety
-  tmp_safety="$(mktemp "$SYSTEM_NETWORK_BACKUP_DIR/.pre-restore.XXXXXX")" || return 1
+  tmp_safety="$(mktemp "$SYSTEM_NETWORK_BACKUP_DIR/.pre-restore.XXXXXX")" || { SYSTEM_BACKUP_PASSPHRASE=""; rm -rf "$tmpdir"; return 1; }
   chmod 0600 "$tmp_safety"
   local paths=() path
   for path in etc/NetworkManager/system-connections etc/NetworkManager/conf.d etc/resolv.conf; do
@@ -1341,16 +1695,23 @@ system_network_restore_file() {
   if [ "${#paths[@]}" -gt 0 ]; then
     if ! tar -C / -cpf "$tmp_safety" "${paths[@]}"; then
       rm -f "$tmp_safety"
+      SYSTEM_BACKUP_PASSPHRASE=""
+      rm -rf "$tmpdir"
       echo "ASTRA-NETWORK-RESTORE: FAIL reason=safety-backup"
       return 1
     fi
-    mv -n "$tmp_safety" "$safety" || { rm -f "$tmp_safety"; echo "astra-ctl network restore: cannot store safety backup" >&2; return 1; }
+    mv -n "$tmp_safety" "$safety" || { rm -f "$tmp_safety"; echo "astra-ctl network restore: cannot store safety backup" >&2; SYSTEM_BACKUP_PASSPHRASE=""; rm -rf "$tmpdir"; return 1; }
   else
     rm -f "$tmp_safety"
     safety=""
   fi
-  if ! system_network_restore_apply "$file"; then
-    echo "ASTRA-NETWORK-RESTORE: FAIL reason=apply safety_backup=${safety:-none}"
+  if ! system_network_restore_apply "$archive"; then
+    if [ -n "$safety" ]; then
+      system_network_restore_apply "$safety" >/dev/null 2>&1 || true
+    fi
+    echo "ASTRA-NETWORK-RESTORE: FAIL reason=apply rolled_back=$([ -n "$safety" ] && echo yes || echo no) safety_backup=${safety:-none} encrypted=$encrypted"
+    SYSTEM_BACKUP_PASSPHRASE=""
+    rm -rf "$tmpdir"
     return 1
   fi
   systemctl restart NetworkManager.service >/dev/null 2>&1 || true
@@ -1366,11 +1727,15 @@ system_network_restore_file() {
         systemctl restart NetworkManager.service >/dev/null 2>&1 || true
       fi
     fi
-    echo "ASTRA-NETWORK-RESTORE: FAIL reason=NetworkManager-inactive rolled_back=$([ -n "$safety" ] && echo yes || echo no)" >&2
+    echo "ASTRA-NETWORK-RESTORE: FAIL reason=NetworkManager-inactive rolled_back=$([ -n "$safety" ] && echo yes || echo no) encrypted=$encrypted" >&2
+    SYSTEM_BACKUP_PASSPHRASE=""
+    rm -rf "$tmpdir"
     return 1
   fi
+  SYSTEM_BACKUP_PASSPHRASE=""
+  rm -rf "$tmpdir"
   echo "NetworkManager is active; saved profiles: $(nmcli -t -f NAME connection show 2>/dev/null | wc -l | tr -d ' ')"
-  echo "ASTRA-NETWORK-RESTORE: PASS file=$file safety_backup=${safety:-none}"
+  echo "ASTRA-NETWORK-RESTORE: PASS file=$file safety_backup=${safety:-none} encrypted=$encrypted"
   return 0
 }
 
@@ -1872,8 +2237,12 @@ system_config_usage() {
   cat <<'EOF'
 Usage: astra-ctl config <command> [arguments]
   verify                         Detect incomplete system configuration
-  backup [--dest DIR] --yes      Back up critical configuration to a mode-0600 archive
-  restore FILE --yes             Validate and restore a configuration archive with rollback
+  backup [--dest DIR] [--encrypt --passphrase-stdin] --yes
+                                 Back up critical configuration to a mode-0600 archive
+                                 (optional AES-256/PBKDF2 encryption; passphrase via stdin only)
+  restore FILE [--passphrase-stdin] [--allow-foreign] --yes
+                                 Validate and restore a configuration archive with rollback
+                                 (manifest machine-id check unless --allow-foreign)
 EOF
 }
 
@@ -1896,7 +2265,7 @@ system_config_archive_valid() {
     [ -n "$entry" ] || continue
     case "$entry" in
       /*|*..*|*$'\n'*) return 1 ;;
-      etc/fstab|etc/crypttab|etc/default/grub|etc/hostname|etc/hosts|etc/apt/sources.list|\
+      "$SYSTEM_BACKUP_MANIFEST"|etc/fstab|etc/crypttab|etc/default/grub|etc/hostname|etc/hosts|etc/apt/sources.list|\
       etc/apt/sources.list.d|etc/apt/sources.list.d/*|\
       etc/NetworkManager/system-connections|etc/NetworkManager/system-connections/*|\
       etc/NetworkManager/conf.d|etc/NetworkManager/conf.d/*|\
@@ -1911,32 +2280,66 @@ system_config_archive_valid() {
 }
 
 system_config_backup_to() {
-  local dest="$1" label="${2:-config}" stamp file paths=() path count=0 tmp
+  local dest="$1" label="${2:-config}" encrypt="${3:-0}" stamp file tar_tmp manifest_dir count=0 tmp_archive tmp_enc encrypted="no"
+  local paths=() path
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  file="$dest/astra-$label-$stamp.tar"
-  [ -e "$file" ] && file="$dest/astra-$label-$stamp-$$.tar"
+  if [ "$encrypt" -eq 1 ]; then
+    file="$dest/astra-$label-$stamp.tar.enc"
+    [ -e "$file" ] && file="$dest/astra-$label-$stamp-$$.tar.enc"
+  else
+    file="$dest/astra-$label-$stamp.tar"
+    [ -e "$file" ] && file="$dest/astra-$label-$stamp-$$.tar"
+  fi
   while IFS= read -r path; do [ -n "$path" ] && paths+=("$path"); done < <(system_config_collect_paths)
   if [ "${#paths[@]}" -eq 0 ]; then
     echo "astra-ctl config backup: no configuration files found" >&2
     return 1
   fi
-  tmp="$(mktemp "$dest/.astra-config-backup.XXXXXX")" || return 1
-  chmod 0600 "$tmp"
-  if ! tar -C / -cpf "$tmp" "${paths[@]}"; then
-    rm -f "$tmp"
+  manifest_dir="$(mktemp -d /run/astra-backup-manifest.XXXXXX)" || return 1
+  chmod 0700 "$manifest_dir"
+  if ! system_backup_write_manifest "$manifest_dir" config; then
+    rm -rf "$manifest_dir"
+    return 1
+  fi
+  tmp_archive="$(mktemp "$dest/.astra-config-backup.XXXXXX")" || { rm -rf "$manifest_dir"; return 1; }
+  chmod 0600 "$tmp_archive"
+  if ! tar -C / -cpf "$tmp_archive" "${paths[@]}" -C "$manifest_dir" "$SYSTEM_BACKUP_MANIFEST"; then
+    rm -rf "$manifest_dir"
+    rm -f "$tmp_archive"
     echo "ASTRA-CONFIG-BACKUP: FAIL reason=tar"
     return 1
   fi
-  if ! tar -tf "$tmp" >/dev/null 2>&1; then
-    rm -f "$tmp"
+  rm -rf "$manifest_dir"
+  if ! tar -tf "$tmp_archive" >/dev/null 2>&1; then
+    rm -f "$tmp_archive"
     echo "ASTRA-CONFIG-BACKUP: FAIL reason=archive-verify"
     return 1
   fi
-  count="$(tar -tf "$tmp" | awk 'NF { n++ } END { print n + 0 }')"
-  chmod 0600 "$tmp"
-  mv -n "$tmp" "$file" || { rm -f "$tmp"; echo "astra-ctl config backup: cannot create $file" >&2; return 1; }
-  echo "Configuration backup: $file (mode 0600, entries: $count; may contain credentials)"
-  echo "ASTRA-CONFIG-BACKUP: PASS file=$file entries=$count"
+  count="$(tar -tf "$tmp_archive" | awk 'NF { n++ } END { print n + 0 }')"
+  if [ "$encrypt" -eq 1 ]; then
+    tmp_enc="$(mktemp "$dest/.astra-config-backup.enc.XXXXXX")" || { rm -f "$tmp_archive"; return 1; }
+    chmod 0600 "$tmp_enc"
+    if ! system_backup_encrypt_file "$tmp_archive" "$tmp_enc"; then
+      rm -f "$tmp_archive" "$tmp_enc"
+      echo "ASTRA-CONFIG-BACKUP: FAIL reason=encrypt"
+      return 1
+    fi
+    rm -f "$tmp_archive"
+    tar_tmp="$tmp_enc"
+    encrypted="yes"
+  else
+    tar_tmp="$tmp_archive"
+  fi
+  chmod 0600 "$tar_tmp"
+  if ! mv -n "$tar_tmp" "$file"; then
+    rm -f "$tar_tmp"
+    echo "astra-ctl config backup: cannot create $file" >&2
+    return 1
+  fi
+  [ -e "$file" ] || { echo "astra-ctl config backup: backup file missing after move: $file" >&2; return 1; }
+  system_backup_media_summary "$dest"
+  echo "Configuration backup: $file (mode 0600, encrypted=$encrypted, entries: $count; may contain credentials)"
+  echo "ASTRA-CONFIG-BACKUP: PASS file=$file entries=$count encrypted=$encrypted"
   return 0
 }
 
@@ -2054,31 +2457,52 @@ system_config_cli() {
       return 1
       ;;
     backup)
-      local dest="$SYSTEM_CONFIG_BACKUP_DIR" yes=0 explicit=0
+      local dest="$SYSTEM_CONFIG_BACKUP_DIR" yes=0 explicit=0 encrypt=0 pass_stdin=0 paths=() path needed=0 rc=0
       while [ "$#" -gt 0 ]; do
         case "$1" in
           --dest) [ "$#" -ge 2 ] || { echo "astra-ctl config backup: --dest requires a directory" >&2; return 2; }; dest="$2"; explicit=1; shift ;;
+          --encrypt) encrypt=1 ;;
+          --passphrase-stdin) pass_stdin=1 ;;
           --yes) yes=1 ;;
           -h|--help) system_config_usage; return 0 ;;
           *) echo "astra-ctl config backup: unknown argument '$1'" >&2; return 2 ;;
         esac
         shift
       done
+      if [ "$encrypt" -eq 1 ] && [ "$pass_stdin" -ne 1 ]; then
+        echo "astra-ctl config backup: --encrypt requires --passphrase-stdin (passphrase is never passed in argv)" >&2
+        return 2
+      fi
+      if [ "$pass_stdin" -eq 1 ] && [ "$encrypt" -ne 1 ]; then
+        echo "astra-ctl config backup: --passphrase-stdin requires --encrypt" >&2
+        return 2
+      fi
       system_require_root config || return 1
-      system_confirm "$yes" "Back up critical system configuration to $dest?" || return 1
       if [ "$explicit" -eq 1 ]; then
         system_backup_destination_valid "$dest" || { echo "astra-ctl config backup: unsafe backup destination (use a directory under /mnt, /media or /run/media, or another mounted filesystem)" >&2; return 1; }
       else
         install -d -m 0700 "$dest" || return 1
       fi
-      system_config_backup_to "$dest" config
-      return $?
+      while IFS= read -r path; do [ -n "$path" ] && paths+=("$path"); done < <(system_config_collect_paths)
+      [ "${#paths[@]}" -gt 0 ] || { echo "astra-ctl config backup: no configuration files found" >&2; return 1; }
+      needed="$(system_backup_paths_size_kib "${paths[@]}")"
+      needed=$(( needed + needed / 5 + 1024 ))
+      system_backup_destination_check "$dest" "$needed" || { echo "astra-ctl config backup: backup destination validation failed for $dest" >&2; return 1; }
+      system_confirm "$yes" "Back up critical system configuration to $dest?" || return 1
+      if [ "$encrypt" -eq 1 ]; then
+        system_backup_read_passphrase || return 2
+      fi
+      system_config_backup_to "$dest" config "$encrypt" || rc=$?
+      SYSTEM_BACKUP_PASSPHRASE=""
+      return "$rc"
       ;;
     restore)
-      local file="" yes=0 safety=""
+      local file="" yes=0 safety="" pass_stdin=0 allow_foreign=0 tmpdir="" archive="" encrypted="no" identity_rc=0
       while [ "$#" -gt 0 ]; do
         case "$1" in
           --yes) yes=1 ;;
+          --passphrase-stdin) pass_stdin=1 ;;
+          --allow-foreign) allow_foreign=1 ;;
           -h|--help) system_config_usage; return 0 ;;
           -*) echo "astra-ctl config restore: unknown option '$1'" >&2; return 2 ;;
           *) if [ -z "$file" ]; then file="$1"; else echo "astra-ctl config restore: unexpected argument '$1'" >&2; return 2; fi ;;
@@ -2086,30 +2510,77 @@ system_config_cli() {
         shift
       done
       system_require_root config || return 1
-      if ! system_config_archive_valid "$file"; then
+      [ -n "$file" ] || { echo "astra-ctl config restore: FILE required" >&2; return 2; }
+      tmpdir="$(mktemp -d /run/astra-config-restore-archive.XXXXXX)" || return 1
+      chmod 0700 "$tmpdir"
+      archive="$file"
+      if system_backup_is_encrypted_file "$file"; then
+        encrypted="yes"
+        if [ "$pass_stdin" -ne 1 ]; then
+          echo "astra-ctl config restore: encrypted backup archive requires --passphrase-stdin" >&2
+          echo "ASTRA-CONFIG-RESTORE: FAIL reason=encrypted"
+          rm -rf "$tmpdir"
+          return 1
+        fi
+        if ! system_backup_read_passphrase; then
+          echo "ASTRA-CONFIG-RESTORE: FAIL reason=passphrase"
+          rm -rf "$tmpdir"
+          return 1
+        fi
+        archive="$tmpdir/archive.tar"
+        if ! system_backup_decrypt_file "$file" "$archive"; then
+          echo "astra-ctl config restore: cannot decrypt $file (wrong passphrase or corrupt archive)" >&2
+          echo "ASTRA-CONFIG-RESTORE: FAIL reason=decrypt"
+          SYSTEM_BACKUP_PASSPHRASE=""
+          rm -rf "$tmpdir"
+          return 1
+        fi
+      elif [ "$pass_stdin" -eq 1 ]; then
+        echo "astra-ctl config restore: archive is not encrypted; --passphrase-stdin ignored" >&2
+      fi
+      if ! system_config_archive_valid "$archive"; then
         echo "astra-ctl config restore: invalid or unsafe configuration archive: $file" >&2
         echo "ASTRA-CONFIG-RESTORE: FAIL reason=validation"
+        SYSTEM_BACKUP_PASSPHRASE=""
+        rm -rf "$tmpdir"
         return 1
       fi
-      system_confirm "$yes" "Restore configuration from $file? Current configuration is backed up first." || return 1
-      install -d -m 0700 "$SYSTEM_CONFIG_BACKUP_DIR" || return 1
+      system_backup_check_identity "$archive" config "$allow_foreign" || identity_rc=$?
+      if [ "$identity_rc" -ne 0 ]; then
+        if [ "$identity_rc" -eq 2 ]; then
+          echo "ASTRA-CONFIG-RESTORE: FAIL reason=foreign-system"
+        else
+          echo "ASTRA-CONFIG-RESTORE: FAIL reason=manifest"
+        fi
+        SYSTEM_BACKUP_PASSPHRASE=""
+        rm -rf "$tmpdir"
+        return 1
+      fi
+      system_confirm "$yes" "Restore configuration from $file? Current configuration is backed up first." || { SYSTEM_BACKUP_PASSPHRASE=""; rm -rf "$tmpdir"; return 1; }
+      install -d -m 0700 "$SYSTEM_CONFIG_BACKUP_DIR" || { SYSTEM_BACKUP_PASSPHRASE=""; rm -rf "$tmpdir"; return 1; }
       local before_file
       before_file="$(system_config_backup_to "$SYSTEM_CONFIG_BACKUP_DIR" pre-restore | awk '/^ASTRA-CONFIG-BACKUP: PASS file=/ { sub(/^.*file=/, ""); sub(/ entries=.*/, ""); print; exit }')"
       if [ -z "$before_file" ] || [ ! -s "$before_file" ]; then
         echo "ASTRA-CONFIG-RESTORE: FAIL reason=safety-backup"
+        SYSTEM_BACKUP_PASSPHRASE=""
+        rm -rf "$tmpdir"
         return 1
       fi
       safety="$before_file"
-      if ! system_config_restore_apply "$file"; then
+      if ! system_config_restore_apply "$archive"; then
         if system_config_restore_apply "$safety" >/dev/null 2>&1; then
-          echo "ASTRA-CONFIG-RESTORE: FAIL reason=apply rolled_back=yes safety_backup=$safety"
+          echo "ASTRA-CONFIG-RESTORE: FAIL reason=apply rolled_back=yes safety_backup=$safety encrypted=$encrypted"
         else
-          echo "ASTRA-CONFIG-RESTORE: FAIL reason=apply rolled_back=no safety_backup=$safety"
+          echo "ASTRA-CONFIG-RESTORE: FAIL reason=apply rolled_back=no safety_backup=$safety encrypted=$encrypted"
         fi
+        SYSTEM_BACKUP_PASSPHRASE=""
+        rm -rf "$tmpdir"
         return 1
       fi
-      echo "Restored configuration from $file (safety backup: $safety)."
-      echo "ASTRA-CONFIG-RESTORE: PASS file=$file safety_backup=$safety"
+      SYSTEM_BACKUP_PASSPHRASE=""
+      rm -rf "$tmpdir"
+      echo "Restored configuration from $file (safety backup: $safety, encrypted=$encrypted)."
+      echo "ASTRA-CONFIG-RESTORE: PASS file=$file safety_backup=$safety encrypted=$encrypted"
       return 0
       ;;
     -h|--help|help) system_config_usage ;;

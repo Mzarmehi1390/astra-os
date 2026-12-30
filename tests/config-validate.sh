@@ -54,7 +54,9 @@ for f in \
   tests/qemu/storage.sh \
   tests/qemu/storage-guest.sh \
   tests/qemu/encrypted-root.sh \
-  tests/qemu/grub-recovery.sh; do
+  tests/qemu/grub-recovery.sh \
+  tests/qemu/backup-media.sh \
+  tests/qemu/boot-repair-negative.sh; do
   [ -s "$f" ] || err "missing required file: $f"
 done
 
@@ -66,7 +68,7 @@ if grep -Eq '^(xserver|xorg|wayland|weston|gnome|kde|plasma|xfce|lxqt|lxde|mate-
 else
   ok "package list is free of X11/Wayland desktop packages"
 fi
-for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo firmware-mediatek lvm2 cryptsetup-bin cryptsetup-initramfs mdadm xfsprogs btrfs-progs; do
+for pkg in bash apt dpkg systemd systemd-sysv network-manager wpasupplicant live-boot live-config live-config-systemd grub2-common efibootmgr parted gdisk rsync whiptail sudo firmware-mediatek lvm2 cryptsetup-bin cryptsetup-initramfs mdadm xfsprogs btrfs-progs openssl; do
   grep -q "^${pkg}$" "$PKG_LIST" || err "essential package missing from package list: $pkg"
 done
 dups="$(grep -vE '^\s*(#|$)' "$PKG_LIST" | sort | uniq -d)"
@@ -392,8 +394,50 @@ grep -q 'SYSTEM_MANAGEMENT_TESTS' tests/qemu/install.sh || err "QEMU install har
 grep -q 'ASTRA-SYSTEM-MANAGEMENT: PASS' tests/qemu/installed-login.py || err "system management QEMU test lacks completion marker"
 grep -q 'ASTRA-TUI-SYSTEM-SAFETY: PASS' tests/qemu/installed-login.py || err "TUI system QEMU test lacks completion marker"
 
+# Cycle 11: CI stability, arm64 parity, GRUB recovery, negative recovery,
+# encrypted backups, process/service hardening and completeness audit.
+grep -q 'storage_refresh_partition_table' packages/astra-base-files/rootfs/usr/lib/astra/storage-lib.sh || err "storage partition-table convergence helper missing"
+grep -q 'stale partition-table convergence regression OK' tests/qemu/storage-guest.sh || err "delayed partition discovery regression test missing"
+grep -q 'stale partition-table convergence regression OK' tests/qemu/storage.sh || err "storage test does not require delayed discovery regression evidence"
+grep -q 'udevadm settle --timeout=' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer partition waits lack udevadm settle timeout"
+grep -q 'run_step_retry' packages/astra-installer/rootfs/usr/bin/astra-installer || err "installer LVM steps lack bounded retry"
+grep -q 'installer_stage_mismatch=1' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "install-fail autotest does not verify the injected stage log"
+grep -q 'install-failure.sh arm64 luks-lvm' .github/workflows/ci.yml || err "CI lacks arm64 installer failure injection job"
+grep -q 'install-failure.sh arm64 ${{ matrix.layout }}' .github/workflows/ci.yml || err "CI lacks arm64 installer failure matrix"
+grep -q 'grub-recovery.sh arm64' .github/workflows/ci.yml || err "CI lacks arm64 GRUB recovery entry boot test"
+grep -q 'recovery-entry-arm64' .github/workflows/ci.yml || err "CI lacks recovery-entry-arm64 job"
+grep -q 'shimaa64.efi' tests/qemu/installed-login.py || err "GRUB recovery setup does not verify the arm64 signed chain"
+grep -q '41_astra_recovery.bak' tests/qemu/installed-login.py || err "GRUB recovery setup lacks missing-generator configuration check"
+grep -q 'boot-repair-negative' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks negative boot-repair action"
+grep -q 'ASTRA-BOOT-REPAIR-NEGATIVE: PASS cases=' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks negative boot-repair completion marker"
+grep -q 'ASTRA-BOOT-REPAIR: FAIL reason=' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot-repair lacks failure diagnostics marker"
+grep -q 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=' packages/astra-base-files/rootfs/usr/bin/astra-boot-repair || err "boot-repair lacks failure cleanup state marker"
+grep -q 'run_boot_repair_negative' packages/astra-base-files/rootfs/usr/bin/astra-autotest || err "autotest lacks negative boot-repair function"
+grep -q 'boot-repair-negative.sh amd64' .github/workflows/ci.yml || err "CI lacks amd64 negative boot-repair job"
+grep -q 'boot-repair-negative.sh arm64' .github/workflows/ci.yml || err "CI lacks arm64 negative boot-repair job"
+grep -q 'system_backup_encrypt_file' "$SLIB_SYS" || err "encrypted backup implementation missing"
+grep -q 'system_backup_check_identity' "$SLIB_SYS" || err "backup manifest identity check missing"
+grep -q 'system_backup_destination_check' "$SLIB_SYS" || err "backup destination availability/permission/space check missing"
+grep -q -- '--passphrase-stdin' "$SLIB_SYS" || err "backup passphrase stdin option missing"
+grep -q -- '--allow-foreign' "$SLIB_SYS" || err "backup foreign-system restore option missing"
+grep -q 'encrypted=yes' "$SLIB_SYS" || err "encrypted backup marker missing"
+grep -q 'Salted__' "$SLIB_SYS" || err "encrypted backup format detection missing"
+grep -q 'astra-backup-manifest.txt' "$SLIB_SYS" || err "backup manifest filename missing"
+grep -q 'ASTRA-BACKUP-MEDIA: PASS' tests/qemu/installed-login.py || err "backup media QEMU test lacks completion marker"
+grep -q 'same_filesystem_as_root=no' tests/qemu/installed-login.py || err "backup media test does not verify separate media"
+grep -q 'BACKUP_MEDIA_TESTS' tests/qemu/backup-media.sh || err "backup media harness does not enable guest tests"
+grep -q 'backup-media.sh amd64' .github/workflows/ci.yml || err "CI lacks amd64 encrypted backup media job"
+grep -q 'backup-media.sh arm64' .github/workflows/ci.yml || err "CI lacks arm64 encrypted backup media job"
+grep -q 'job_cancel_escalates_to_kill_stubborn_grandchildren' astra-tui/src/jobs.rs || err "job cancellation grandchild escalation test missing"
+grep -q 'kill(-(pid as i32), 0)' astra-tui/src/jobs.rs || err "job cancellation does not probe the process group"
+grep -q 'system_normalize_duration_usec' "$SLIB_SYS" || err "cgroup CPU quota verification helper missing"
+grep -q 'reason=memory-verify' "$SLIB_SYS" || err "cgroup memory limit verification missing"
+grep -q 'reason=cpu-verify' "$SLIB_SYS" || err "cgroup CPU quota verification missing"
+grep -q 'Max processes' tests/qemu/installed-login.py || err "process nproc limit verification missing from QEMU tests"
+grep -q 'CPUQuotaPerSecUSec' tests/qemu/installed-login.py || err "cgroup CPU quota verification missing from QEMU tests"
+
 # Docs that define done-ness.
-for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/HARDWARE-TESTING.md docs/SECURE-BOOT.md docs/RELEASING.md; do
+for doc in README.md docs/USER-GUIDE.md docs/ARCHITECTURE.md docs/TESTING.md docs/PERFORMANCE.md docs/SECURITY.md docs/HARDWARE.md docs/HARDWARE-TESTING.md docs/SECURE-BOOT.md docs/RELEASING.md docs/COMPLETENESS-AUDIT.md; do
   [ -s "$doc" ] || err "missing documentation file: $doc"
 done
 

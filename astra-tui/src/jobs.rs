@@ -21,7 +21,6 @@ pub enum JobEvent {
 #[derive(Clone, Debug)]
 pub struct JobHandle {
     cancelled: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
     pid: Arc<AtomicI32>,
 }
 
@@ -30,22 +29,29 @@ impl JobHandle {
         if self.cancelled.swap(true, Ordering::SeqCst) {
             return;
         }
-        let pid = self.pid.load(Ordering::SeqCst);
-        if pid > 0 {
+        let pid_arc = Arc::clone(&self.pid);
+        thread::spawn(move || {
+            let mut pid = pid_arc.load(Ordering::SeqCst);
+            let mut waited = 0;
+            while pid <= 0 && waited < 200 {
+                thread::sleep(Duration::from_millis(5));
+                pid = pid_arc.load(Ordering::SeqCst);
+                waited += 1;
+            }
+            if pid <= 0 {
+                return;
+            }
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGTERM);
             }
-        }
-        let finished = Arc::clone(&self.finished);
-        let pid_arc = Arc::clone(&self.pid);
-        thread::spawn(move || {
             thread::sleep(Duration::from_millis(2000));
-            if !finished.load(Ordering::SeqCst) {
-                let pid = pid_arc.load(Ordering::SeqCst);
-                if pid > 0 {
-                    unsafe {
-                        libc::kill(-(pid as i32), libc::SIGKILL);
-                    }
+            // Kill the whole process group after the grace period whenever any
+            // member is still alive: the direct child may have exited while a
+            // grandchild that ignores SIGTERM keeps the group alive.
+            let group_alive = unsafe { libc::kill(-(pid as i32), 0) } == 0;
+            if group_alive {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
                 }
             }
         });
@@ -59,7 +65,6 @@ impl JobHandle {
     pub fn test_handle() -> Self {
         JobHandle {
             cancelled: Arc::new(AtomicBool::new(false)),
-            finished: Arc::new(AtomicBool::new(true)),
             pid: Arc::new(AtomicI32::new(-1)),
         }
     }
@@ -152,11 +157,9 @@ pub fn spawn_job(spec: JobSpec) -> Result<(Receiver<JobEvent>, JobHandle), Strin
     }
 
     let cancelled = Arc::new(AtomicBool::new(false));
-    let finished = Arc::new(AtomicBool::new(false));
     let pid_arc = Arc::new(AtomicI32::new(-1));
     let handle = JobHandle {
         cancelled: Arc::clone(&cancelled),
-        finished: Arc::clone(&finished),
         pid: Arc::clone(&pid_arc),
     };
     let (tx, rx) = mpsc::channel();
@@ -185,7 +188,6 @@ pub fn spawn_job(spec: JobSpec) -> Result<(Receiver<JobEvent>, JobHandle), Strin
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                finished.store(true, Ordering::SeqCst);
                 let _ = tx.send(JobEvent::Finished(Err(format!("cannot start {}: {e}", spec.program))));
                 return;
             }
@@ -235,7 +237,6 @@ pub fn spawn_job(spec: JobSpec) -> Result<(Receiver<JobEvent>, JobHandle), Strin
             }
             Err(e) => Err(format!("failed waiting for {}: {e}", spec.program)),
         };
-        finished.store(true, Ordering::SeqCst);
 
         for reader in readers {
             let _ = reader.join();
@@ -299,7 +300,11 @@ mod tests {
     fn job_cancel_terminates_process_group() {
         let spec = JobSpec::new("Cancel test", "sh -c sleep", "sh", &["-c", "sleep 30"], false);
         let (rx, handle) = spawn_job(spec).unwrap();
-        thread::sleep(Duration::from_millis(150));
+        // Wait for the worker to publish the process-group leader pid.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while handle.pid.load(Ordering::SeqCst) <= 0 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         handle.cancel();
         assert!(handle.is_cancelled());
         let mut finished = None;
@@ -311,6 +316,58 @@ mod tests {
         }
         let result = finished.expect("cancelled job did not finish promptly");
         assert!(result.as_ref().err().map(|e| e.contains("Cancelled")).unwrap_or(false), "result: {result:?}");
+    }
+
+    #[test]
+    fn job_cancel_escalates_to_kill_stubborn_grandchildren() {
+        // The direct child exits on SIGTERM, but its grandchild ignores TERM
+        // and inherits stdout. The group escalation must SIGKILL it after the
+        // 2s grace period and let the job finish as cancelled.
+        let spec = JobSpec::new(
+            "Cancel grandchild test",
+            "sh -c spawn grandchild",
+            "sh",
+            &[
+                "-c",
+                "sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo GRANDCHILD:$!; trap 'exit 0' TERM; wait",
+            ],
+            false,
+        );
+        let (rx, handle) = spawn_job(spec).unwrap();
+        let mut grandchild: i32 = -1;
+        let mut cancel_sent = false;
+        let mut finished = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline && finished.is_none() {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(JobEvent::Line(line)) => {
+                    if let Some(rest) = line.strip_prefix("GRANDCHILD:") {
+                        grandchild = rest.trim().parse().unwrap_or(-1);
+                        if grandchild > 0 && !cancel_sent {
+                            cancel_sent = true;
+                            handle.cancel();
+                        }
+                    }
+                }
+                Ok(JobEvent::Finished(r)) => finished = Some(r),
+                Err(_) => {}
+            }
+        }
+        assert!(grandchild > 0, "grandchild pid was not reported");
+        assert!(handle.is_cancelled());
+        let result = finished.expect("grandchild cancel job did not finish");
+        assert!(result.as_ref().err().map(|e| e.contains("Cancelled")).unwrap_or(false), "result: {result:?}");
+        let mut gone = false;
+        for _ in 0..40 {
+            let stat = std::fs::read_to_string(format!("/proc/{grandchild}/stat")).unwrap_or_default();
+            let state = stat.rsplit(')').next().and_then(|s| s.split_whitespace().next()).unwrap_or("");
+            if stat.is_empty() || state == "Z" || state == "X" {
+                gone = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(gone, "grandchild process group member survived cancellation");
     }
 
     #[test]

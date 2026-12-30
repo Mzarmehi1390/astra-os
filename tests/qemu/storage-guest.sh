@@ -780,6 +780,19 @@ check_out /tmp/astra-loop-create.txt "ASTRA-PARTITION: PASS action=create disk=$
 run_out /tmp/astra-loop-mkfs.txt astra-ctl storage mkfs "${loop_dev}p1" --fstype ext4 --label LOOPFS --yes
 check_out /tmp/astra-loop-mkfs.txt 'ASTRA-MKFS: PASS'
 [ "$(blkid -p -s TYPE -o value "${loop_dev}p1")" = "ext4" ] || fail "loop partition filesystem verify failed"
+# Delayed block-device discovery regression: remove the kernel partition view
+# while the on-disk table keeps its partition, then require partition verify to
+# converge the kernel devices/nodes within its bounded rescan loop.
+for delayed_cycle in 1 2 3; do
+  partx -d "$loop_dev" >/dev/null 2>&1 || fail "partx -d failed in stale-view regression cycle $delayed_cycle"
+  udevadm settle --timeout=10 >/dev/null 2>&1 || true
+  [ -z "$(lsblk -nrpo PARTN "$loop_dev" 2>/dev/null | tr -d '[:space:]')" ] || fail "kernel partition view was not cleared in stale-view regression cycle $delayed_cycle"
+  run_out /tmp/astra-loop-stale-verify.txt astra-ctl storage partition verify "$loop_dev"
+  check_out /tmp/astra-loop-stale-verify.txt "ASTRA-PARTITION-VERIFY: PASS disk=$loop_dev"
+  [ -b "${loop_dev}p1" ] || fail "partition node was not restored in stale-view regression cycle $delayed_cycle"
+  [ "$(lsblk -no PARTN "${loop_dev}p1" 2>/dev/null | tr -d '[:space:]')" = "1" ] || fail "kernel partition number was not restored in stale-view regression cycle $delayed_cycle"
+done
+say "stale partition-table convergence regression OK (3 cycles)"
 udevadm settle 2>/dev/null || true
 run losetup -d "$loop_dev"
 for _ in $(seq 1 40); do

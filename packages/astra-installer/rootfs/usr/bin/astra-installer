@@ -245,6 +245,29 @@ run_step() {
   fi
 }
 
+# Retry a step that depends on freshly created kernel/udev/LVM device nodes.
+run_step_retry() {
+  local attempts="$1" desc="$2"
+  shift 2
+  local try rc
+  for try in $(seq 1 "$attempts"); do
+    log "==> $desc (attempt $try/$attempts)"
+    if "$@" >> "$LOG" 2>&1; then
+      return 0
+    fi
+    rc=$?
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm settle --timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" >/dev/null 2>&1 || true
+    fi
+    sleep 1
+  done
+  INSTALL_FAILED=1
+  log "ERROR: $desc failed after $attempts attempts (exit $rc)"
+  [ -n "$FAILURE_STAGE" ] || FAILURE_STAGE="step_failed"
+  tail -n 30 "$LOG" 2>/dev/null | sed 's/^/  | /' >&2 || true
+  exit "$rc"
+}
+
 in_target() {
   chroot "$MNT" /usr/bin/env -i \
     HOME=/root TERM="${TERM:-linux}" LANG=C \
@@ -540,17 +563,32 @@ disk_partition_numbers() {
 
 wait_for_partition() {
   local part="$1" disk="${2:-}" i parent
-  for i in $(seq 1 40); do
-    [ -b "$part" ] && return 0
+  for i in $(seq 1 80); do
+    if [ -b "$part" ]; then
+      if command -v udevadm >/dev/null 2>&1; then
+        udevadm settle --timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" >/dev/null 2>&1 || true
+      fi
+      [ -b "$part" ] && return 0
+    fi
     if [ -n "$disk" ]; then
       partprobe "$disk" >/dev/null 2>&1 || true
-      partx -u "$disk" >/dev/null 2>&1 || true
-      partx -a "$disk" >/dev/null 2>&1 || true
+      if command -v partx >/dev/null 2>&1; then
+        partx -u "$disk" >/dev/null 2>&1 || true
+        partx -a "$disk" >/dev/null 2>&1 || true
+      fi
     else
       parent="$(lsblk -no PKNAME "$part" 2>/dev/null | head -n 1 || true)"
-      [ -n "$parent" ] && partprobe "/dev/$parent" >/dev/null 2>&1 || true
+      if [ -n "$parent" ]; then
+        partprobe "/dev/$parent" >/dev/null 2>&1 || true
+        if command -v partx >/dev/null 2>&1; then
+          partx -u "/dev/$parent" >/dev/null 2>&1 || true
+          partx -a "/dev/$parent" >/dev/null 2>&1 || true
+        fi
+      fi
     fi
-    udevadm settle >/dev/null 2>&1 || true
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm settle --timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" >/dev/null 2>&1 || true
+    fi
     sleep 0.5
   done
   return 1
@@ -1053,7 +1091,7 @@ partition_and_format() {
         DATA_PART="$ROOT_PART"
       fi
     fi
-    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+    run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
     wait_for_partition "$ROOT_PART" "$DISK" || die "root/data partition $ROOT_PART did not appear"
     if [ -n "$BOOT_PART" ]; then
       wait_for_partition "$BOOT_PART" "$DISK" || die "boot partition $BOOT_PART did not appear"
@@ -1079,7 +1117,7 @@ partition_and_format() {
         run_step "Creating /boot partition in free space (${free_start_int}-${boot_end_mib} MiB)" \
           parted -s "$DISK" mkpart primary ext4 "${free_start_int}MiB" "${boot_end_mib}MiB"
       fi
-      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
       new_part_num=""
       for n in $(disk_partition_numbers "$DISK"); do
         case " $before_parts " in
@@ -1102,7 +1140,7 @@ partition_and_format() {
         run_step "Creating $STORAGE_LAYOUT partition in free space (${boot_end_mib}-${FREE_END} MiB)" \
           parted -s "$DISK" mkpart primary ext4 "${boot_end_mib}MiB" "$end_arg"
       fi
-      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
       new_part_num=""
       for n in $(disk_partition_numbers "$DISK"); do
         case " $after_boot_parts " in
@@ -1130,7 +1168,7 @@ partition_and_format() {
         run_step "Creating root partition in free space (${FREE_START}-${FREE_END} MiB)" \
           parted -s "$DISK" mkpart primary ext4 "${FREE_START}MiB" "$end_arg"
       fi
-      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
+      run_step "Re-reading partition table" bash -c 'partprobe "$1" >/dev/null 2>&1 || true; udevadm settle --timeout=10 >/dev/null 2>&1 || true; partx -u "$1" >/dev/null 2>&1 || true; partx -a "$1" >/dev/null 2>&1 || true' _ "$DISK"
       new_part_num=""
       for n in $(disk_partition_numbers "$DISK"); do
         case " $before_parts " in
@@ -1175,13 +1213,13 @@ partition_and_format() {
       ' _ "$ROOT_PART"
       ;;
     lvm)
-      run_step "Creating LVM physical volume on $DATA_PART" bash -c '
+      run_step_retry 3 "Creating LVM physical volume on $DATA_PART" bash -c '
         set -e
         wipefs -a "$1" >/dev/null 2>&1 || true
         pvcreate --config "devices { use_devicesfile = 0 }" -ff -y "$1"
       ' _ "$DATA_PART"
-      run_step "Creating LVM volume group $VG_NAME" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "$DATA_PART"
-      run_step "Creating LVM logical volume $VG_NAME/root" lvcreate --config 'devices { use_devicesfile = 0 }' -y -l 100%FREE -n root "$VG_NAME"
+      run_step_retry 3 "Creating LVM volume group $VG_NAME" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "$DATA_PART"
+      run_step_retry 3 "Creating LVM logical volume $VG_NAME/root" lvcreate --config 'devices { use_devicesfile = 0 }' -y -l 100%FREE -n root "$VG_NAME"
       TARGET_VG_CREATED=1
       ROOT_PART="/dev/mapper/${VG_NAME}-root"
       wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART did not appear"
@@ -1208,13 +1246,13 @@ partition_and_format() {
       wait_for_partition "/dev/mapper/$LUKS_MAPPING" || die "LUKS mapping /dev/mapper/$LUKS_MAPPING did not appear"
       maybe_fail_stage luks_open
       if [ "$STORAGE_LAYOUT" = "luks-lvm" ]; then
-        run_step "Creating LVM physical volume on /dev/mapper/$LUKS_MAPPING" bash -c '
+        run_step_retry 3 "Creating LVM physical volume on /dev/mapper/$LUKS_MAPPING" bash -c '
           set -e
           wipefs -a "$1" >/dev/null 2>&1 || true
           pvcreate --config "devices { use_devicesfile = 0 }" -ff -y "$1"
         ' _ "/dev/mapper/$LUKS_MAPPING"
-        run_step "Creating LVM volume group $VG_NAME inside LUKS" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "/dev/mapper/$LUKS_MAPPING"
-        run_step "Creating LVM logical volume $VG_NAME/root inside LUKS" lvcreate --config 'devices { use_devicesfile = 0 }' -y -l 100%FREE -n root "$VG_NAME"
+        run_step_retry 3 "Creating LVM volume group $VG_NAME inside LUKS" vgcreate --config 'devices { use_devicesfile = 0 }' "$VG_NAME" "/dev/mapper/$LUKS_MAPPING"
+        run_step_retry 3 "Creating LVM logical volume $VG_NAME/root inside LUKS" lvcreate --config 'devices { use_devicesfile = 0 }' -y -l 100%FREE -n root "$VG_NAME"
         TARGET_VG_CREATED=1
         ROOT_PART="/dev/mapper/${VG_NAME}-root"
         wait_for_partition "$ROOT_PART" || die "LVM root logical volume $ROOT_PART (inside LUKS) did not appear"

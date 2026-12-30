@@ -9,12 +9,54 @@ code). Cycle 8 measurements were recorded in the green Cycle 8 CI validation
 run for product-code commit `c4d220c`; Cycle 9 re-measured the same unchanged
 package set and binaries in the Cycle 9 validation run for commit `6815dcb`;
 Cycle 10 re-measured the same package set, enabled units and changed `astra-tui`
-binary in the Cycle 10 validation run for commit `2a12872` (see "Cycle 10
-measured results" below). Nothing is estimated or hard-coded in
+binary in the Cycle 10 validation run for commit `2a12872`; Cycle 11 changes
+the package list by adding `openssl` and changes `astra-tui` job cancellation
+code, and its measured results are recorded in "Cycle 11 measured results"
+below once the Cycle 11 validation run completes (see "Cycle 10 measured
+results" for the previous baseline). Nothing is estimated or hard-coded in
 the product; `astra-bench` reads `/proc`,
 `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui` binary.
 
-## Cycle 10 changes
+## Cycle 11 changes
+
+Cycle 11 adds **no daemon, no timer, no enabled service unit and no background
+poller**. The changes are:
+
+- Package list: `openssl` is added to the common package list so encrypted
+  backup archives can use mature AES-256-CBC/PBKDF2 encryption without new
+  Rust/Go tooling. The package count/size is re-measured in the Cycle 11
+  benchmark run (expected +1 package per architecture if it was not already
+  pulled in as a dependency; installed `dpkg` size increases by the `openssl`
+  package footprint). Enabled units, running services and failed-unit state are
+  expected to be unchanged; there is no new service unit, timer or daemon.
+- `astra-tui/src/jobs.rs` keeps the existing background-job architecture and
+  changes cancellation to a single watcher that probes the process group with
+  `kill(-pid, 0)` after SIGTERM and sends SIGKILL only when a group member
+  remains (grandchildren that outlive the direct child). The binary size and
+  startup/render/terminal timings are re-measured by the same benchmark jobs.
+- `system-lib.sh` adds shell helpers for backup encryption/manifest/destination
+  validation and duration normalization; they run only on demand from
+  `astra-ctl` and add no boot-path work. `storage-lib.sh` and the installer add
+  bounded partition-table convergence (`partprobe`/`partx`/`udevadm settle
+  --timeout`) and retry logic, which affects only storage/install operations,
+  not idle boot or runtime services.
+- `astra-boot-repair` adds explicit failure/cleanup markers, and
+  `astra-autotest` adds test-only actions; neither adds shipped-system runtime
+  processes. The new QEMU jobs (arm64 installer failure matrix, arm64 GRUB
+  recovery entry, separate-media encrypted backup, negative boot-repair) run
+  only in CI on disposable disks.
+
+### Cycle 11 measured results
+
+The Cycle 11 validation run for the code/test commit records the same
+standardized `astra-bench` metrics as Cycle 10 in the installed QEMU systems
+(amd64 BIOS/UEFI and arm64 UEFI, 2 vCPUs, 2048 MiB, TCG). The expected
+package-count delta is the single `openssl` package entry in the common list;
+the exact installed package counts/`dpkg` size, root usage, memory, idle CPU,
+boot time, TUI binary size and timings from the Cycle 11 run are recorded here
+after the run (no values are estimated).
+
+### Cycle 10 changes
 
 Cycle 10 adds **no package, no daemon, no timer, no enabled service unit and no
 new runtime dependency**. It adds shell command code in
@@ -586,6 +628,10 @@ itself is ~1.51 GiB (amd64).
 - Storage operation latency (partition/fstab/fsck/LUKS/LVM) is not a native
   performance claim: CI verifies correctness on QEMU TCG disposable disks;
   physical NVMe/SATA/USB timing and controller behavior remain unmeasured.
+- Backup encryption (AES-256-CBC with PBKDF2 200000 iterations via `openssl`)
+  is an on-demand CPU/disk cost during explicit backups/restores; no native
+  hardware-crypto performance claim is made, and backups remain unencrypted by
+  default.
 
 ## Reproducing
 

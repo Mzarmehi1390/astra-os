@@ -1,17 +1,19 @@
 #!/bin/bash
-# GRUB single-user recovery entry validation (amd64 UEFI):
+# GRUB single-user recovery entry validation (amd64/arm64 UEFI):
 #   1. installs Astra OS once on /dev/vda
 #   2. boots normally and verifies systemd, /proc/cmdline, installed kernel and
-#      initramfs, GRUB recovery entry and signed EFI chain; checks the recovery
-#      generator skips cleanly when prerequisites (initramfs/fstab) are missing;
-#      selects the recovery entry for the next boot with grub-reboot
+#      initramfs, GRUB recovery entry and signed/standard EFI chain; checks the
+#      recovery generator skips cleanly when prerequisites (initramfs/fstab) are
+#      missing and that removing the generator produces a valid normal boot
+#      config without recovery entries; selects the recovery entry with
+#      grub-reboot
 #   3. boots the installed system with fresh UEFI NVRAM; GRUB must select the
 #      recovery entry once, yielding a bash (init=/bin/bash) single-user shell;
 #      verifies /proc/cmdline, ext4 root mounted rw, installed kernel/initramfs,
 #      writes a persistence marker and powers off
 #   4. boots normally again and verifies the marker persisted, systemd is PID 1,
 #      normal cmdline/root state are restored and next_entry was consumed.
-# Usage: tests/qemu/grub-recovery.sh [amd64]
+# Usage: tests/qemu/grub-recovery.sh [amd64|arm64]
 set -euo pipefail
 export LC_ALL=C
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,12 +22,20 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 . "$SCRIPT_DIR/common.sh"
 
 ARCH="${1:-amd64}"
-[ "$ARCH" = "amd64" ] || die "grub-recovery.sh validates amd64 UEFI only"
+case "$ARCH" in amd64|arm64) ;; *) die "grub-recovery.sh supports amd64 and arm64 UEFI" ;; esac
 FIRMWARE="uefi"
 QEMU_ARCH="$ARCH"
 ISO="$(find_iso "$ARCH")"
-require_tools xorriso python3 qemu-system-x86_64
+QEMU_BIN="qemu-system-$([ "$ARCH" = amd64 ] && echo x86_64 || echo aarch64)"
+require_tools xorriso python3 "$QEMU_BIN"
 python3 -c 'import pexpect' 2>/dev/null || die "python3-pexpect is required"
+if [ "$ARCH" = "arm64" ]; then
+  DEFAULT_INSTALL_TIMEOUT=2700
+  DEFAULT_RECOVERY_BOOT_TIMEOUT=900
+else
+  DEFAULT_INSTALL_TIMEOUT=1800
+  DEFAULT_RECOVERY_BOOT_TIMEOUT=600
+fi
 
 WORK="$(mktemp -d)"
 PID=""
@@ -53,7 +63,7 @@ log "Installing Astra OS once as the GRUB recovery test baseline"
 "${QEMU[@]}" >"$WORK/install.out" 2>"$WORK/install.err" &
 PID=$!
 set +e
-wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-1800}"
+wait_for_guest_marker "$PID" "$SERIAL" 'ASTRA-INSTALL-TEST: PASS' 'ASTRA-INSTALL-TEST: FAIL' "${INSTALL_TIMEOUT:-$DEFAULT_INSTALL_TIMEOUT}"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
@@ -70,7 +80,7 @@ build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
 add_disk_args "$DISK" raw hd0 QEMU
 log "Normal boot: verifying recovery entry prerequisites and arming grub-reboot"
 if ! env GRUB_RECOVERY_SETUP=1 LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
-  BOOT_TIMEOUT="${RECOVERY_BOOT_TIMEOUT:-600}" STEP_TIMEOUT=120 \
+  BOOT_TIMEOUT="${RECOVERY_BOOT_TIMEOUT:-$DEFAULT_RECOVERY_BOOT_TIMEOUT}" STEP_TIMEOUT=180 \
   python3 "$SCRIPT_DIR/installed-login.py" "$WORK/setup.serial" -- "${QEMU[@]}"; then
   [ -f "$WORK/setup.serial" ] && tail -n 200 "$WORK/setup.serial" >&2
   die "normal boot setup failed"
@@ -83,7 +93,7 @@ UEFI_VARS_WORK="$WORK/vars-recovery.fd"
 build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
 add_disk_args "$DISK" raw hd0 QEMU
 log "Booting installed system; GRUB should select the recovery shell entry once"
-if ! env BOOT_TIMEOUT="${RECOVERY_BOOT_TIMEOUT:-600}" STEP_TIMEOUT=120 \
+if ! env BOOT_TIMEOUT="${RECOVERY_BOOT_TIMEOUT:-$DEFAULT_RECOVERY_BOOT_TIMEOUT}" STEP_TIMEOUT=180 \
   python3 "$SCRIPT_DIR/grub-recovery-boot.py" "$WORK/recovery.serial" -- "${QEMU[@]}"; then
   show_serial_tail "$WORK/recovery.serial" 200
   die "recovery entry boot failed"
@@ -106,7 +116,7 @@ build_qemu_args "$ARCH" "$FIRMWARE" "stdio" QEMU
 add_disk_args "$DISK" raw hd0 QEMU
 log "Normal boot after recovery: verifying persisted marker, systemd PID 1 and one-shot consumption"
 if ! env GRUB_RECOVERY_VERIFY=1 LOGIN_HOSTNAME=astra-test LOGIN_USER=astra LOGIN_PASSWORD=astra-test \
-  BOOT_TIMEOUT="${RECOVERY_BOOT_TIMEOUT:-600}" STEP_TIMEOUT=120 \
+  BOOT_TIMEOUT="${RECOVERY_BOOT_TIMEOUT:-$DEFAULT_RECOVERY_BOOT_TIMEOUT}" STEP_TIMEOUT=180 \
   python3 "$SCRIPT_DIR/installed-login.py" "$WORK/verify.serial" -- "${QEMU[@]}"; then
   [ -f "$WORK/verify.serial" ] && tail -n 200 "$WORK/verify.serial" >&2
   die "normal boot verification after recovery failed"

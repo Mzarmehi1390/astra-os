@@ -30,6 +30,7 @@ expect_secure_boot = os.environ.get("EXPECT_SECURE_BOOT") == "1"
 boot_check_only = os.environ.get("BOOT_CHECK_ONLY") == "1"
 kernel_reinstall = os.environ.get("KERNEL_REINSTALL") == "1"
 storage_only = os.environ.get("STORAGE_ONLY") == "1"
+backup_media_tests = os.environ.get("BACKUP_MEDIA_TESTS") == "1"
 system_management_tests = os.environ.get("SYSTEM_MANAGEMENT_TESTS") == "1"
 storage_test_timeout = float(os.environ.get("STORAGE_TEST_TIMEOUT", "1800"))
 tui_storage_safety = os.environ.get("TUI_STORAGE_SAFETY") == "1"
@@ -883,8 +884,19 @@ def run_grub_recovery_setup(child):
     sh(child, "sudo -n grep -q \"Astra OS (recovery shell - single user, no password)\" /boot/grub/grub.cfg")
     sh(child, "sudo -n grep -q 'init=/bin/bash' /boot/grub/grub.cfg")
     sh(child, "sudo -n grep -q 'root=UUID=' /boot/grub/grub.cfg")
-    sh(child, "sudo -n test -s /boot/efi/EFI/astra/shimx64.efi")
-    sh(child, "sudo -n test -s /boot/efi/EFI/astra/grubx64.efi")
+    sh(child, "sudo -n sh -c 'test -s /boot/efi/EFI/astra/shimx64.efi || test -s /boot/efi/EFI/astra/shimaa64.efi'")
+    sh(child, "sudo -n sh -c 'test -s /boot/efi/EFI/astra/grubx64.efi || test -s /boot/efi/EFI/astra/grubaa64.efi'")
+    # Missing recovery configuration: without the generator update-grub must
+    # still produce a valid normal boot menu with no recovery entry; restoring
+    # the generator must bring back exactly one recovery entry.
+    sh(child, "sudo -n mv /etc/grub.d/41_astra_recovery /tmp/astra-41_astra_recovery.bak")
+    sh(child, "sudo -n update-grub")
+    sh(child, "sudo -n test -s /boot/grub/grub.cfg")
+    sh(child, "if sudo -n grep -q 'Astra OS (recovery shell' /boot/grub/grub.cfg; then false; fi")
+    sh(child, "sudo -n mv /tmp/astra-41_astra_recovery.bak /etc/grub.d/41_astra_recovery")
+    sh(child, "sudo -n chmod 0755 /etc/grub.d/41_astra_recovery")
+    sh(child, "sudo -n update-grub")
+    sh(child, "test \"$(sudo -n grep -c 'menuentry .Astra OS (recovery shell - single user, no password)' /boot/grub/grub.cfg)\" = 1")
     # Recovery entry prerequisites: absent initramfs or fstab must skip cleanly.
     sh(child, "rm -rf /tmp/astra-grub-fake && mkdir -p /tmp/astra-grub-fake/etc/default /tmp/astra-grub-fake/boot")
     sh(child, "printf 'UUID=11111111-2222-3333-4444-555555555555 / ext4 defaults 0 1\\n' > /tmp/astra-grub-fake/etc/fstab")
@@ -1016,8 +1028,11 @@ def run_system_management_tests(child):
     sh(child, "astra-ctl process orphans", expect_output=r"ASTRA-PROCESS: PASS action=orphans")
     if sh_rc(child, "astra-ctl process nice $(cat /tmp/astra-cycle10.pid) 6 --yes >/dev/null 2>&1") == 0:
         fail("non-root process nice unexpectedly succeeded")
-    sh(child, "sudo -n astra-ctl process limit $(cat /tmp/astra-cycle10.pid) --nofile 512 --yes", expect_output=r"ASTRA-PROCESS: PASS action=limit")
+    sh(child, "sudo -n astra-ctl process limit $(cat /tmp/astra-cycle10.pid) --nofile 512 --nproc 256 --yes", expect_output=r"ASTRA-PROCESS: PASS action=limit")
     sh(child, "grep -qE 'Max open files[[:space:]]+512' /proc/$(cat /tmp/astra-cycle10.pid)/limits")
+    sh(child, "grep -qE 'Max processes[[:space:]]+256' /proc/$(cat /tmp/astra-cycle10.pid)/limits")
+    if sh_rc(child, "sudo -n astra-ctl process limit $(cat /tmp/astra-cycle10.pid) --nofile -1 --yes >/dev/null 2>&1") == 0:
+        fail("negative rlimit value was not refused")
     sh(child, "sudo -n astra-ctl process nice $(cat /tmp/astra-cycle10.pid) 5 --yes", expect_output=r"ASTRA-PROCESS: PASS action=nice")
     sh(child, "test \"$(ps -o nice= -p $(cat /tmp/astra-cycle10.pid) | tr -d ' ')\" = 5")
     if sh_rc(child, "sudo -n astra-ctl process nice 1 5 --yes >/dev/null 2>&1") == 0:
@@ -1059,8 +1074,11 @@ def run_system_management_tests(child):
     sh(child, "sudo -n astra-ctl service deps astra-cycle10-test.service", expect_output=r"ASTRA-SERVICE: PASS action=deps")
     sh(child, "sudo -n astra-ctl service journal astra-cycle10-test.service 20", expect_output=r"ASTRA-SERVICE: PASS action=journal")
     sh(child, "sudo -n astra-ctl service reload astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=reload")
-    sh(child, "sudo -n astra-ctl process cgroup-set astra-cycle10-test.service --memory-mib 128 --yes", expect_output=r"ASTRA-PROCESS: PASS action=cgroup-set")
+    sh(child, "sudo -n astra-ctl process cgroup-set astra-cycle10-test.service --memory-mib 128 --cpu-quota-percent 50 --yes", expect_output=r"ASTRA-PROCESS: PASS action=cgroup-set")
     sh(child, "test \"$(systemctl show -p MemoryMax --value astra-cycle10-test.service)\" = 134217728")
+    sh(child, "systemctl show -p CPUQuotaPerSecUSec --value astra-cycle10-test.service | tr -d '[:space:]' | grep -qE '^(500ms|0\\.5s|500000)$'")
+    if sh_rc(child, "sudo -n astra-ctl process cgroup-set astra-cycle10-test.service --cpu-quota-percent 0 --yes >/dev/null 2>&1") == 0:
+        fail("invalid cgroup CPU quota was not refused")
     sh(child, "sudo -n astra-ctl service stop astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=stop")
     sh(child, "for i in $(seq 1 50); do s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ] && break; sleep 0.2; done; s=$(systemctl is-active astra-cycle10-test.service || true); [ \"$s\" != active ]")
     sh(child, "sudo -n astra-ctl service mask astra-cycle10-test.service --yes", expect_output=r"ASTRA-SERVICE: PASS action=mask")
@@ -1372,6 +1390,124 @@ def tui_wait_screen(child, text, timeout=step_timeout, gone=False):
             fail(f"TUI screen did not {'lose' if gone else 'show'} {text!r}\n--- screen ---\n{snapshot[-3000:]}")
         if not tui_pump(child, 0.2):
             time.sleep(0.05)
+
+
+def run_backup_media_tests(child):
+    """Encrypted/unencrypted backup and restore on separate virtual backup media."""
+    cache_sudo(child)
+    sh(child, "stty rows 24 cols 80")
+    sh(child, "sudo -n mkfs.ext4 -F -q -L ASTRA_BACKUP /dev/vdb")
+    sh(child, "sudo -n mkdir -p /mnt/astra-backup")
+    sh(child, "sudo -n mount /dev/vdb /mnt/astra-backup")
+    sh(child, "sudo -n chown root:root /mnt/astra-backup && sudo -n chmod 0755 /mnt/astra-backup")
+    sh(child, "sudo -n sh -c 'dd if=/dev/urandom of=/dev/vdc bs=4096 count=1 status=none'")
+    sh(child, "sudo -n dd if=/dev/vdc bs=4096 count=1 status=none | sha256sum > /tmp/astra11-vdc.before")
+    sh(child, "sudo -n sh -c 'head -c 24 /dev/urandom | base64 > /root/astra11-backup.pass; chmod 600 /root/astra11-backup.pass'")
+    sh(child, "sudo -n test -s /root/astra11-backup.pass")
+
+    # Unencrypted backup/restore on the separate backup medium.
+    sh(child, "sudo -n astra-ctl config backup --dest /mnt/astra-backup --yes > /tmp/astra11-config-plain.out")
+    sh(child, "grep -q 'ASTRA-CONFIG-BACKUP: PASS file=/mnt/astra-backup/astra-config-.*\\.tar entries=.* encrypted=no' /tmp/astra11-config-plain.out")
+    sh(child, "grep -q 'filesystem=ext4 same_filesystem_as_root=no' /tmp/astra11-config-plain.out")
+    capture_marker_path(child, "/tmp/astra11-config-plain.out", "/tmp/astra11-config-plain.path", "file")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra11-config-plain.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra11-config-plain.path)\")\" = 600")
+    sh(child, "if sudo -n head -c 8 \"$(cat /tmp/astra11-config-plain.path)\" | grep -q '^Salted__$'; then false; fi")
+    sh(child, "sudo -n astra-ctl config restore \"$(cat /tmp/astra11-config-plain.path)\" --yes > /tmp/astra11-config-plain-restore.out 2>&1")
+    sh(child, "grep -q 'ASTRA-CONFIG-RESTORE: PASS file=.* encrypted=no' /tmp/astra11-config-plain-restore.out")
+
+    # Encrypted config backup: marker in /etc/hosts must be restored and must
+    # not appear in plaintext in the encrypted archive or output.
+    sh(child, "printf '127.0.0.99 astra-cycle11-backup-marker\\n' | sudo -n tee -a /etc/hosts >/dev/null")
+    sh(child, "sudo -n cat /root/astra11-backup.pass | sudo -n astra-ctl config backup --dest /mnt/astra-backup --encrypt --passphrase-stdin --yes > /tmp/astra11-config-enc.out")
+    sh(child, "grep -q 'ASTRA-CONFIG-BACKUP: PASS file=/mnt/astra-backup/astra-config-.*\\.tar\\.enc entries=.* encrypted=yes' /tmp/astra11-config-enc.out")
+    capture_marker_path(child, "/tmp/astra11-config-enc.out", "/tmp/astra11-config-enc.path", "file")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra11-config-enc.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra11-config-enc.path)\")\" = 600")
+    sh(child, "test \"$(sudo -n head -c 8 \"$(cat /tmp/astra11-config-enc.path)\")\" = Salted__")
+    sh(child, "! sudo -n grep -aq 'astra-cycle11-backup-marker' \"$(cat /tmp/astra11-config-enc.path)\"")
+    sh(child, "! sudo -n grep -qF -f /root/astra11-backup.pass /tmp/astra11-config-enc.out")
+    sh(child, "sudo -n sed -i '/astra-cycle11-backup-marker/d' /etc/hosts")
+    sh(child, "sudo -n cat /root/astra11-backup.pass | sudo -n astra-ctl config restore \"$(cat /tmp/astra11-config-enc.path)\" --passphrase-stdin --yes > /tmp/astra11-config-restore.out 2>&1")
+    sh(child, "grep -q 'ASTRA-CONFIG-RESTORE: PASS file=.* encrypted=yes' /tmp/astra11-config-restore.out")
+    sh(child, "grep -q astra-cycle11-backup-marker /etc/hosts")
+    sh(child, "tr ' ' '\\n' < /tmp/astra11-config-restore.out | sed -n 's/^safety_backup=//p' | head -n 1 > /tmp/astra11-safety.path")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra11-safety.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra11-safety.path)\")\" = 600")
+    sh(child, "sudo -n sed -i '/astra-cycle11-backup-marker/d' /etc/hosts")
+
+    # Encrypted restore must fail cleanly without passphrase or with a wrong one.
+    expect_cli_failure(child, "sudo -n astra-ctl config restore \"$(cat /tmp/astra11-config-enc.path)\" --yes", "/tmp/astra11-nopass.out", "ASTRA-CONFIG-RESTORE: FAIL reason=encrypted")
+    expect_cli_failure(child, "printf 'wrong-passphrase-123\\n' | sudo -n astra-ctl config restore \"$(cat /tmp/astra11-config-enc.path)\" --passphrase-stdin --yes", "/tmp/astra11-wrongpass.out", "ASTRA-CONFIG-RESTORE: FAIL reason=decrypt")
+    sh(child, "! grep -q astra-cycle11-backup-marker /etc/hosts")
+
+    # Foreign-system and wrong-kind manifest checks.
+    sh(child, "rm -rf /tmp/astra11-foreign && mkdir -p /tmp/astra11-foreign/etc && cp /etc/hostname /tmp/astra11-foreign/etc/hostname")
+    guest_write_file(
+        child,
+        "/tmp/astra11-foreign/astra-backup-manifest.txt",
+        "format=astra-config-backup-v1\nkind=config\nschema=1\nhostname=other-system\n"
+        "machine_id=11111111111111111111111111111111\ncreated_utc=2026-01-01T00:00:00Z\n",
+    )
+    sh(child, "tar -C /tmp/astra11-foreign -cf /tmp/astra11-foreign.tar etc/hostname astra-backup-manifest.txt")
+    sh(child, "sudo -n cp /tmp/astra11-foreign.tar /mnt/astra-backup/foreign.tar")
+    if sh_rc(child, "sudo -n astra-ctl config restore /mnt/astra-backup/foreign.tar --yes > /tmp/astra11-foreign.out 2>&1") == 0:
+        fail("foreign-system backup restore unexpectedly succeeded without --allow-foreign")
+    sh(child, "grep -q 'ASTRA-CONFIG-RESTORE: FAIL reason=foreign-system' /tmp/astra11-foreign.out")
+    sh(child, "grep -q 'different system' /tmp/astra11-foreign.out")
+    sh(child, "sudo -n astra-ctl config restore /mnt/astra-backup/foreign.tar --allow-foreign --yes > /tmp/astra11-foreign-allow.out 2>&1")
+    sh(child, "grep -q 'ASTRA-CONFIG-RESTORE: PASS file=/mnt/astra-backup/foreign.tar' /tmp/astra11-foreign-allow.out")
+    sh(child, "grep -q 'WARN restoring a backup from another system' /tmp/astra11-foreign-allow.out")
+    guest_write_file(
+        child,
+        "/tmp/astra11-foreign/astra-backup-manifest.txt",
+        "format=astra-config-backup-v1\nkind=network\nschema=1\nhostname=astra-test\n"
+        "machine_id=00000000000000000000000000000000\ncreated_utc=2026-01-01T00:00:00Z\n",
+    )
+    sh(child, "tar -C /tmp/astra11-foreign -cf /tmp/astra11-foreign-kind.tar etc/hostname astra-backup-manifest.txt")
+    sh(child, "sudo -n cp /tmp/astra11-foreign-kind.tar /mnt/astra-backup/wrongkind.tar")
+    expect_cli_failure(child, "sudo -n astra-ctl config restore /mnt/astra-backup/wrongkind.tar --yes", "/tmp/astra11-wrongkind.out", "ASTRA-CONFIG-RESTORE: FAIL reason=manifest")
+
+    # Destination validation: world-writable directory, tiny filesystem and ro mount.
+    sh(child, "sudo -n mkdir -p /mnt/astra-backup/world && sudo -n chmod 0777 /mnt/astra-backup/world")
+    expect_cli_failure(child, "sudo -n astra-ctl config backup --dest /mnt/astra-backup/world --yes", "/tmp/astra11-world.out", "group/world writable")
+    sh(child, "sudo -n mkdir -p /mnt/astra11-tiny && sudo -n mount -t tmpfs -o size=1024k tmpfs /mnt/astra11-tiny && sudo -n chmod 0755 /mnt/astra11-tiny")
+    expect_cli_failure(child, "sudo -n astra-ctl config backup --dest /mnt/astra11-tiny --yes", "/tmp/astra11-tiny.out", "insufficient free space")
+    sh(child, "sudo -n umount /mnt/astra11-tiny && sudo -n rmdir /mnt/astra11-tiny")
+    sh(child, "sudo -n mkdir -p /mnt/astra11-ro && sudo -n mount -t tmpfs -o size=16m tmpfs /mnt/astra11-ro && sudo -n chmod 0755 /mnt/astra11-ro && sudo -n mount -o remount,ro /mnt/astra11-ro")
+    expect_cli_failure(child, "sudo -n astra-ctl config backup --dest /mnt/astra11-ro --yes", "/tmp/astra11-ro.out", "read-only mount")
+    sh(child, "sudo -n umount /mnt/astra11-ro && sudo -n rmdir /mnt/astra11-ro")
+
+    # Encrypted network profile backup/restore with the same secret hygiene.
+    sh(child, "sudo -n cat /root/astra11-backup.pass | sudo -n astra-ctl network backup --dest /mnt/astra-backup --encrypt --passphrase-stdin > /tmp/astra11-net-enc.out")
+    sh(child, "grep -q 'ASTRA-NETWORK-BACKUP: PASS file=/mnt/astra-backup/network-.*\\.tar\\.enc entries=.* encrypted=yes' /tmp/astra11-net-enc.out")
+    capture_marker_path(child, "/tmp/astra11-net-enc.out", "/tmp/astra11-net-enc.path", "file")
+    sh(child, "sudo -n test -s \"$(cat /tmp/astra11-net-enc.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra11-net-enc.path)\")\" = 600")
+    sh(child, "test \"$(sudo -n head -c 8 \"$(cat /tmp/astra11-net-enc.path)\")\" = Salted__")
+    sh(child, "! sudo -n grep -qF -f /root/astra11-backup.pass /tmp/astra11-net-enc.out")
+    expect_cli_failure(child, "printf 'wrong-passphrase-123\\n' | sudo -n astra-ctl network restore \"$(cat /tmp/astra11-net-enc.path)\" --passphrase-stdin --yes", "/tmp/astra11-net-wrong.out", "ASTRA-NETWORK-RESTORE: FAIL reason=decrypt")
+    sh(child, "sudo -n cat /root/astra11-backup.pass | sudo -n astra-ctl network restore \"$(cat /tmp/astra11-net-enc.path)\" --passphrase-stdin --yes > /tmp/astra11-net-restore.out 2>&1", timeout=max(step_timeout, 180))
+    sh(child, "grep -q 'ASTRA-NETWORK-RESTORE: PASS file=.* encrypted=yes' /tmp/astra11-net-restore.out")
+    sh(child, "sudo -n systemctl is-active --quiet NetworkManager.service")
+    sh(child, "mkdir -p /tmp/astra11-net-foreign")
+    guest_write_file(
+        child,
+        "/tmp/astra11-net-foreign/astra-backup-manifest.txt",
+        "format=astra-network-backup-v1\nkind=network\nschema=1\nhostname=other-system\n"
+        "machine_id=22222222222222222222222222222222\ncreated_utc=2026-01-01T00:00:00Z\n",
+    )
+    sh(child, "mkdir -p /tmp/astra11-net-foreign/etc/NetworkManager/system-connections")
+    sh(child, "tar -C /tmp/astra11-net-foreign -cf /tmp/astra11-net-foreign.tar etc/NetworkManager/system-connections astra-backup-manifest.txt")
+    sh(child, "sudo -n cp /tmp/astra11-net-foreign.tar /mnt/astra-backup/net-foreign.tar")
+    expect_cli_failure(child, "sudo -n astra-ctl network restore /mnt/astra-backup/net-foreign.tar --yes", "/tmp/astra11-net-foreign.out", "ASTRA-NETWORK-RESTORE: FAIL reason=foreign-system")
+
+    # No backup secret may appear in any captured output or plaintext archive.
+    sh(child, "! sudo -n grep -qF -f /root/astra11-backup.pass /tmp/astra11-*.out")
+    sh(child, "sudo -n dd if=/dev/vdc bs=4096 count=1 status=none | sha256sum > /tmp/astra11-vdc.after")
+    sh(child, "cmp -s /tmp/astra11-vdc.before /tmp/astra11-vdc.after")
+    sh(child, "sudo -n umount /mnt/astra-backup && sudo -n rmdir /mnt/astra-backup")
+    sh(child, "sudo -n rm -f /root/astra11-backup.pass")
+    sh(child, "rm -rf /tmp/astra11-foreign /tmp/astra11-net-foreign /tmp/astra11-*.out /tmp/astra11-*.path /tmp/astra11-*.tar /tmp/astra11-vdc.before /tmp/astra11-vdc.after")
+    sh(child, "sudo -n sh -c 'if grep -q astra-cycle11-backup-marker /etc/hosts; then sed -i \"/astra-cycle11-backup-marker/d\" /etc/hosts; fi'")
+    sh(child, "echo ASTRA-BACKUP-MEDIA: PASS")
+    print("installed-login: encrypted/unencrypted config and network backups, manifest identity, destination validation and separate-media restore passed", flush=True)
 
 
 def tui_open_child(child):
@@ -1710,6 +1846,17 @@ def main():
                     child.close(force=True)
                     fail("guest did not power off after storage tests")
                 print("installed-login: storage-only PASS", flush=True)
+                return
+
+            if backup_media_tests:
+                run_backup_media_tests(child)
+                send_line(child, "sudo -n poweroff")
+                try:
+                    child.expect(pexpect.EOF, timeout=max(step_timeout, 300))
+                except pexpect.TIMEOUT:
+                    child.close(force=True)
+                    fail("guest did not power off after backup media tests")
+                print("installed-login: backup-media-only PASS", flush=True)
                 return
 
             if grub_recovery_setup:

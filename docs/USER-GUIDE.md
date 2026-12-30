@@ -735,8 +735,8 @@ astra-ctl network wifi list [--rescan yes|no]
 sudo astra-ctl network wifi connect SSID [--ifname DEV] [--password-stdin]
 sudo astra-ctl network wifi disconnect [DEV] | wifi forget NAME --yes
 sudo astra-ctl network diag
-sudo astra-ctl network backup [FILE]
-sudo astra-ctl network restore FILE --yes
+sudo astra-ctl network backup [FILE] [--dest DIR] [--encrypt --passphrase-stdin]
+sudo astra-ctl network restore FILE [--passphrase-stdin] [--allow-foreign] --yes
 astra-ctl network connectivity [HOST]
 
 astra-ctl package list [--filter TEXT] | search TEXT | show PKG | deps PKG
@@ -749,8 +749,8 @@ sudo astra-ctl package check | repair
 astra-ctl package repos | validate-repos | signature | cache info | history [COUNT]
 
 sudo astra-ctl config verify
-sudo astra-ctl config backup [--dest DIR] --yes
-sudo astra-ctl config restore FILE --yes
+sudo astra-ctl config backup [--dest DIR] [--encrypt --passphrase-stdin] --yes
+sudo astra-ctl config restore FILE [--passphrase-stdin] [--allow-foreign] --yes
 ```
 
 - Process mutations require root, refuse PID 1 and the calling `astra-ctl`
@@ -787,16 +787,69 @@ sudo astra-ctl config restore FILE --yes
   accepts only a directory under `/mnt`, `/media`, `/run/media` or another
   mounted filesystem (never `/`, `/proc`, `/sys`, `/dev`, `/boot`, `/etc` or
   `/usr`), allowing off-disk backups without ever formatting or overwriting a
-  device. `config restore` validates archive paths and entry types, creates a
+  device. Destination validation checks directory permissions (group/world
+  writable refused), mounted filesystem type, read-only mounts, free space with
+  reserve and an actual atomic write probe. Archives include an
+  `astra-backup-manifest.txt` (kind/schema/hostname/machine-id) and restore
+  rejects a backup from another system unless `--allow-foreign` is supplied.
+  `--encrypt --passphrase-stdin` writes a `.tar.enc` AES-256-CBC/PBKDF2 archive
+  (unencrypted remains the default and markers report `encrypted=yes|no`). The
+  passphrase is read only from stdin, never argv/logs; encrypted archives are
+  decrypt-and-compared at creation and require `--passphrase-stdin` on restore.
+  `config restore` validates archive paths and entry types, creates a
   pre-restore safety backup, stages each file atomically and rolls back on
   failure.
 - Background TUI jobs run in their own process group. `Esc` or `Ctrl+C` during
-  a job sends SIGTERM to the group, follows with SIGKILL after 2 seconds if
-  still running, shows a cancelled result and returns to the TUI. Both QEMU
+  a job sends SIGTERM to the group, follows with SIGKILL after 2 seconds while
+  any group member is still alive (including grandchildren that outlive the
+  direct child), shows a cancelled result and returns to the TUI. `prlimit`
+  changes are verified against `/proc/<pid>/limits`; cgroup memory/CPU limits
+  are read back and verified against the requested values. Both QEMU
   `install.sh` runs (amd64 BIOS/UEFI and arm64 UEFI) execute the CLI subsystem
   tests and serial-driven TUI process/service/network/package/maintenance/
   cancellation workflows; Wi-Fi association hardware and physical NICs remain
   unverified.
+
+### Encrypted backups and recovery when the system disk is gone (Cycle 11)
+
+Keep at least one backup off the system disk (`--dest /mnt/...` or
+`/media/...` on a separate filesystem) and preferably encrypted:
+
+```sh
+# passphrase is read from stdin only; use a private file or hidden prompt
+sudo astra-ctl config backup --dest /mnt/backup --encrypt --passphrase-stdin --yes < /root/pass
+sudo astra-ctl network backup --dest /mnt/backup --encrypt --passphrase-stdin < /root/pass
+sudo astra-ctl config restore /mnt/backup/astra-config-*.tar.enc --passphrase-stdin --yes < /root/pass
+```
+
+`openssl` provides AES-256-CBC with PBKDF2 (200000 iterations); archives start
+with `Salted__` and report `encrypted=yes`. A wrong or missing passphrase fails
+before any file is changed (`reason=decrypt`/`reason=encrypted`), and the
+pre-restore safety backup is always created mode 0600.
+
+If the original system disk is completely unavailable:
+
+1. Boot the Astra live ISO and attach the backup medium (an ext4/other
+   supported filesystem mounted under `/mnt`, `/media` or `/run/media`).
+2. Install a fresh Astra OS if needed, then verify the backup archive on the
+   live system or on the new install:
+   `sudo astra-ctl config restore /mnt/backup/astra-config-*.tar[.enc] --allow-foreign --passphrase-stdin --yes`
+   (`--allow-foreign` acknowledges that the machine-id differs from the backup
+   manifest; without it restore refuses foreign archives). The manifest records
+   the original hostname/machine-id for audit.
+3. Restore NetworkManager profiles separately with
+   `sudo astra-ctl network restore /mnt/backup/network-*.tar[.enc] --allow-foreign [--passphrase-stdin] --yes`,
+   then verify `systemctl is-active NetworkManager` and reconnect networking.
+4. Review `sudo astra-ctl config verify` and reboot; package contents, users
+   and encrypted-root headers are not part of the configuration archive — keep
+   separate account-database, LUKS header and package-state backups where
+   needed.
+
+The archive manifest prevents silently restoring another system's configuration
+onto the wrong machine; `--allow-foreign` is explicit and printed as a warning.
+Unencrypted archives are still accepted and clearly marked `encrypted=no`. The
+separate-media workflow is QEMU-verified on disposable virtual disks; physical
+USB/off-disk media remains to be validated on hardware.
 
 ### Bootloader repair (`astra-boot-repair`)
 
@@ -839,19 +892,28 @@ NVRAM entry and removable fallback loader, writes the early signed config for
 the boot filesystem UUID/prefix, and verifies grub.cfg, kernel/initramfs
 references and EFI files before reporting
 `ASTRA-BOOT-REPAIR: PASS ... firmware=... chain=... layout=... initramfs=verified`.
-`--root PART` verifies that the partition is an Astra OS root and fails safely
-otherwise; ambiguous, cross-disk or incomplete layouts are rejected; only the
-selected disk's devices are opened/activated and cleanup closes what it opened.
-The live ISO includes automated `boot-repair`, `boot-repair-root`,
-`boot-repair-luks` and `boot-repair-stress` actions used by CI to recover
-missing grub.cfg, invalid root UUID, broken initramfs reference, missing
-kernel/initramfs, missing EFI loaders, incomplete bootloader installs, BIOS
-GRUB boot code, damaged separate `/boot` on LVM/LUKS/LUKS+LVM layouts, missing
-or invalid crypttab on `luks-lvm`, and interrupted/repeated LVM repair. Layout
-recovery is QEMU-verified on amd64 UEFI for `lvm`, `luks` and `luks-lvm` and on
-arm64 UEFI for the representative `luks-lvm` layout; physical hardware remains
-unverified. Backups stay on the target disk, so keep off-disk copies of
-critical boot configuration when possible.
+Failures emit `ASTRA-BOOT-REPAIR: FAIL reason=<cause>` plus a post-cleanup
+`FAIL-CLEANUP mounts=0 luks=inactive vg=inactive` report so recovery state is
+diagnosable. `--root PART` verifies that the partition is an Astra OS root and
+fails safely otherwise; ambiguous, cross-disk or incomplete layouts are
+rejected; only the selected disk's devices are opened/activated and cleanup
+closes what it opened. The live ISO includes automated `boot-repair`,
+`boot-repair-root`, `boot-repair-luks`, `boot-repair-stress` and
+`boot-repair-negative` actions used by CI to recover missing grub.cfg, invalid
+root UUID, broken initramfs reference, missing kernel/initramfs, missing EFI
+loaders, incomplete bootloader installs, BIOS GRUB boot code, damaged separate
+`/boot` on LVM/LUKS/LUKS+LVM layouts, missing or invalid crypttab on
+`luks-lvm`, and interrupted/repeated LVM repair. The dedicated negative suite
+covers wrong target disk, wrong root partition, incomplete VG fixture,
+malformed crypttab repair with backup, wrong LUKS key/missing encrypted device,
+damaged GRUB configuration (second attempt after failure), interrupted repair
+with a clean retry, unrelated-disk byte preservation and a final repaired boot
+on amd64 and arm64 UEFI. GRUB single-user recovery-entry selection/boot is
+QEMU-verified on amd64 and arm64 UEFI; layout recovery is QEMU-verified on
+amd64 UEFI for `lvm`, `luks` and `luks-lvm` and on arm64 UEFI for the
+representative `luks-lvm` layout; physical hardware remains unverified.
+Backups stay on the target disk, so keep off-disk copies of critical boot
+configuration when possible.
 
 Bootloader recovery notes:
 
@@ -961,17 +1023,17 @@ the initramfs at every boot; losing it makes the encrypted root inaccessible
 
 #### TPM2 automatic unlock (evaluated, not implemented)
 
-TPM2 automatic unlock is **evaluated but not implemented** in Cycles 1–10; no
+TPM2 automatic unlock is **evaluated but not implemented** in Cycles 1–11; no
 TPM2 keyslot is enrolled by the installer and no `tpm2-tools` dependency is
 added. The LUKS2 passphrase prompt remains the only supported unlock path.
-Debian `systemd-cryptenroll`/TPM2 would require a TPM 2.0 device, TPM2 TSS
-userspace in the initramfs, a PCR policy tied to Secure Boot/firmware state, a
-retained recovery passphrase keyslot and re-enrollment after firmware or Secure
-Boot changes. It was not enabled by default because QEMU/AAVMF/OVMF TPM2
+Debian `systemd-cryptenroll`/TPM2 would require a TPM 2.0 device, validated
+TPM2 userspace in the initramfs, a PCR policy tied to Secure Boot/firmware
+state, a retained recovery passphrase keyslot and re-enrollment after firmware
+or Secure Boot changes. It remains unimplemented because QEMU/AAVMF/OVMF TPM2
 (`swtpm`) is not yet in the validation harness, firmware/TPM lifecycle behavior
 is not physically tested, and automatic unlock without a PIN changes the
-security model. See [SECURITY.md](SECURITY.md) for the full evaluation and
-planned opt-in design.
+security model. See [SECURITY.md](SECURITY.md) and
+[COMPLETENESS-AUDIT.md](COMPLETENESS-AUDIT.md) for the blockers and design.
 
 ## 4. Live persistence
 

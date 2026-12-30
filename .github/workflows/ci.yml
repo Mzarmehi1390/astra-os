@@ -455,6 +455,26 @@ jobs:
         timeout-minutes: 80
         run: bash tests/qemu/grub-recovery.sh amd64
 
+  recovery-entry-arm64:
+    name: GRUB recovery entry boot selection (arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Boot GRUB recovery entry via grub-reboot, verify recovery environment, persist marker, confirm normal boot
+        timeout-minutes: 170
+        run: bash tests/qemu/grub-recovery.sh arm64
+
   encrypted-root-amd64:
     name: Encrypted/LVM root installation and boot (amd64 UEFI)
     needs: build-amd64
@@ -578,6 +598,130 @@ jobs:
       - name: Inject failures for ${{ matrix.layout }} at each applicable stage and verify clean rollback
         timeout-minutes: 145
         run: SKIP_PREFLIGHT=1 bash tests/qemu/install-failure.sh amd64 ${{ matrix.layout }}
+
+  install-failure-arm64:
+    name: Installer failure injection and rollback (arm64 UEFI, luks-lvm)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Inject failures for LUKS+LVM at each stage, verify clean rollback and preflight failures
+        timeout-minutes: 230
+        run: bash tests/qemu/install-failure.sh arm64 luks-lvm
+
+  install-failure-matrix-arm64:
+    name: Installer failure matrix (${{ matrix.layout }}, arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [standard, lvm, luks]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Inject failures for ${{ matrix.layout }} at each applicable stage and verify clean rollback
+        timeout-minutes: 230
+        run: SKIP_PREFLIGHT=1 bash tests/qemu/install-failure.sh arm64 ${{ matrix.layout }}
+
+  backup-media-amd64:
+    name: Encrypted backup and off-disk recovery (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Verify encrypted/unencrypted config and network backup/restore on separate backup media
+        timeout-minutes: 110
+        run: bash tests/qemu/backup-media.sh amd64
+
+  backup-media-arm64:
+    name: Encrypted backup and off-disk recovery (arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Verify encrypted/unencrypted config and network backup/restore on separate backup media
+        timeout-minutes: 170
+        run: bash tests/qemu/backup-media.sh arm64
+
+  boot-repair-negative-amd64:
+    name: Negative boot-repair integration (amd64 UEFI)
+    needs: build-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-amd64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Run failure-focused boot-repair scenarios, verify cleanup and boot repaired system
+        timeout-minutes: 140
+        run: bash tests/qemu/boot-repair-negative.sh amd64
+
+  boot-repair-negative-arm64:
+    name: Negative boot-repair integration (arm64 UEFI)
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: astra-os-arm64
+          path: dist
+      - name: Install QEMU and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-arm qemu-efi-aarch64 qemu-utils xorriso e2fsprogs dosfstools parted python3-pexpect
+      - name: Run failure-focused boot-repair scenarios, verify cleanup and boot repaired system
+        timeout-minutes: 230
+        run: bash tests/qemu/boot-repair-negative.sh arm64
 
   recovery-storage-amd64:
     name: Advanced storage boot repair (amd64 UEFI)

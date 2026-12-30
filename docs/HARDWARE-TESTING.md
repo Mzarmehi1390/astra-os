@@ -5,7 +5,7 @@ a human tester with real hardware. **No physical-hardware result is claimed
 until it is recorded in the results template below or in a linked report.**
 Cycle 4 added the required diagnostic fields and machine-readable output; no
 physical machine was available in the build environment; all automatic results
-in this repository (Cycles 1–10) come from QEMU.
+in this repository (Cycles 1–11) come from QEMU.
 
 ## Evidence levels
 
@@ -243,10 +243,23 @@ input. Record driver binding, firmware messages and an actual functional test.
       read-only `sudo astra-ctl storage fsck DEVICE` before considering
       `--repair --yes`. Check `sudo astra-ctl user backup` and
       `sudo astra-ctl user backups` create a root-only validated account backup.
+- [ ] On a disposable system with a separate backup disk or mounted removable
+      filesystem, exercise config and network backup/restore
+      (`astra-ctl config backup FILE --dest DIR [--encrypt --passphrase-stdin]`
+      and `astra-ctl network backup --dest DIR [--encrypt
+      --passphrase-stdin]`, then `restore` with `--passphrase-stdin` and
+      `--allow-foreign` only when crossing machines). Confirm the passphrase is
+      read from stdin (not argv/logs), destination permission/filesystem/free
+      space checks, wrong-passphrase and wrong-system/kind rejection, the
+      pre-restore safety backup and that unrelated disks are untouched.
+      Archives are unencrypted by default; record physical media behavior.
 - [ ] Boot the GRUB recovery shell entry (`init=/bin/bash`) once and confirm
       `cat /proc/cmdline`, `findmnt -o FSTYPE,OPTIONS /` (ext4 rw), installed
       kernel/initramfs, and a normal boot afterwards; set a GRUB/firmware
-      password if physical console access must be restricted.
+      password if physical console access must be restricted. Also check the
+      entry is present exactly once and that removing
+      `/etc/grub.d/41_astra_recovery` + `update-grub` does not break normal
+      boot (restore the generator afterwards).
 - [ ] Record any unsupported controller or partition layout under "Known
       incompatible / problematic hardware".
 
@@ -276,7 +289,13 @@ input. Record driver binding, firmware messages and an actual functional test.
       missing crypttab and initramfs verification; an interactive `y`/`N`
       confirmation must leave the target unchanged on cancel; `--root /dev/sdX2`
       must reject a partition that is not an Astra root and must refuse an ESP
-      that belongs to a different disk.
+      that belongs to a different disk. Also test one failure path (for example
+      a missing LUKS key or wrong `--root`) and confirm the explicit
+      `ASTRA-BOOT-REPAIR: FAIL`/`FAIL-CLEANUP` diagnostics, cleanup (no stray
+      mounts/active LUKS/VG) and preserved unrelated partitions; QEMU covers
+      wrong target/root, incomplete VG, malformed crypttab, wrong key/missing
+      encrypted device, damaged config and interrupted/retry on disposable
+      disks.
 - [ ] Verify firmware boot menu entries after installation (Astra entry and
       other OS entries preserved).
 - [ ] If booting fails: record the exact firmware message, whether GRUB
@@ -360,9 +379,11 @@ Portable USB (second machine if tested): PASS / FAIL / N/A — notes:
 Networking: wired DHCP/DNS/route/static PASS/FAIL; Wi-Fi PASS/FAIL/N/A — notes:
 Storage compatibility: PASS / FAIL / PARTIAL — notes:
 RAID persistence/recovery (config save/validate/backup restoration, incomplete member guard, boot assembly, degraded data, rebuild, missing/restored member): PASS / FAIL / N/A — notes:
+Encrypted/off-disk backup and restore (separate media, passphrase stdin, destination/manifest checks): PASS / FAIL / N/A — notes:
+Backup media (physical USB/disk, filesystem, free space, encryption passphrase handling): PASS / FAIL / N/A — notes:
+Installer failure/rollback observation (stage, cleanup state, recovery guidance): PASS / FAIL / N/A — notes:
 Secure Boot encrypted root (QEMU-verified on amd64 and arm64 for luks-lvm; physical firmware unverified): PASS / FAIL / N/A — notes:
 TPM2 automatic unlock (not implemented/evaluated only): N/A / manual passphrase PASS / FAIL — notes:
-Installer failure/rollback observation (stage, cleanup state, recovery guidance): PASS / FAIL / N/A — notes:
 Disk health command (if run):
 Recovery test (BIOS/UEFI, scenario, chain=signed): PASS / FAIL / N/A — notes:
 Listening sockets / services observed:
@@ -374,4 +395,4 @@ Report files attached (human + machine hwinfo, report):
 ## Known incompatible / problematic hardware
 
 _None recorded yet; add entries only with concrete evidence. No physical
-hardware tests have been performed in Cycles 1–10._
+hardware tests have been performed in Cycles 1–11._

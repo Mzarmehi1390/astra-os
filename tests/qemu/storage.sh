@@ -134,6 +134,7 @@ for marker in \
   'RAID create, members, stop, explicit assemble and degraded diagnostics OK' \
   'storage recovery diagnostics and failure guidance OK' \
   'account database backup validation and guarded recovery OK' \
+  'stale partition-table convergence regression OK (3 cycles)' \
   'msdos partition create, loop filesystem and device disappearance handling OK'; do
   grep -aqF -- "$marker" "$WORK/storage.serial" || die "storage guest evidence missing from transcript: $marker"
 done

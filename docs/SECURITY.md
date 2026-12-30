@@ -769,6 +769,39 @@ daemon.
   documentation, and QEMU `swtpm` tests on amd64 and arm64. Until then the
   documented unlock path remains the initramfs passphrase prompt.
 
+## Cycle 11 security review notes
+
+- **Encrypted backups:** `config backup`/`network backup` accept
+  `--encrypt --passphrase-stdin` (AES-256-CBC with PBKDF2 200000 iterations via
+  `openssl`). The passphrase is read from stdin only, passed to `openssl` via
+  `-pass stdin`, never placed in argv or output, cleared after use, and
+  archives are decrypt-and-compared before being published; the QEMU backup
+  test checks the passphrase file is root-only and that no captured output
+  contains the secret. Archives remain **unencrypted by default** and report
+  `encrypted=yes|no`; plaintext archives contain config/credentials and must be
+  protected by file mode 0600 and media custody.
+- **Backup identity and destination checks:** archives carry a manifest
+  (format/kind/schema/hostname/machine-id/root UUID). Restore refuses archives
+  from another machine-id unless `--allow-foreign` is given (disaster recovery
+  onto a new install prints a warning), preventing accidental wrong-system
+  restores. Destination validation refuses group/world-writable directories,
+  unsupported or missing filesystem types, read-only mounts and insufficient
+  free space (with reserve), and performs an atomic write probe before creating
+  archives. Pre-restore safety backups, archive path/type validation and
+  rollback remain in place.
+- **Recovery diagnostics and cleanup:** boot-repair failures print structured
+  `FAIL reason=` and `FAIL-CLEANUP` state; the negative suite verifies
+  wrong-disk/root, incomplete VG, malformed crypttab, wrong LUKS key, damaged
+  GRUB config, interrupted repair/retry and unrelated disk preservation, and
+  confirms no LUKS mappings/mounts/VG activations remain.
+- **Process/service hardening:** cancellation SIGKILL escalation now probes the
+  process group (grandchildren cannot escape), rlimit changes are read back
+  from `/proc/<pid>/limits`, and cgroup memory/CPU limits are verified after
+  application. No new privilege path, daemon or enabled unit was added.
+- **Remaining residual risks:** backups are not encrypted unless requested;
+  `--allow-foreign` deliberately allows cross-system restore; physical backup
+  media, TPM2/PCR policies and physical firmware security remain unverified.
+
 ## Known limitations
 
 - Physical hardware and firmware security (Secure Boot acceptance on real
@@ -804,9 +837,10 @@ daemon.
   Btrfs subvolume/LVM thin/snapshot management and physical storage/controller/
   NVMe/USB/LUKS/RAID behavior remain unverified. `astra-boot-repair` supports
   standard, separate `/boot`, LVM, LUKS and LUKS+LVM layouts in amd64 UEFI QEMU
-  tests and `luks-lvm` on arm64; incomplete-VG/missing-LUKS-device negative
-  branches are unit/static-audited rather than each having a dedicated live
-  QEMU scenario. Destructive storage operations are QEMU-verified on amd64 and
+  tests and `luks-lvm` on arm64; the Cycle 11 negative suite now exercises
+  incomplete-VG, wrong-key/missing-encrypted-device, malformed-crypttab,
+  damaged-boot-config, interrupted/retry and wrong-target scenarios in live
+  QEMU without weakening the earlier static/unit audits. Destructive storage operations are QEMU-verified on amd64 and
   arm64 with disposable disk/loop images. Native tools can lose data on
   repair/format/partition/LV/LUKS-header/RAID changes; backups are the
   operator's responsibility. `storage recover` is read-only guidance and never
