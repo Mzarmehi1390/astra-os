@@ -642,14 +642,79 @@ The following are exercised automatically in CI/QEMU:
   guest from a base64 string so the plaintext secret never appears in the serial
   transcript, and both the guest and host harness assert its absence; the TUI
   still passes only `--key-file PATH`, never key contents in argv or UI state.
-  Residual limitation: once a background job starts, TUI keys are ignored until
-  it finishes and there is no in-UI cancel/kill for a running storage command;
-  the confirmation cancel occurs before job launch and runs as root for
+  Residual limitation: once a background job starts, it can now be cancelled
+  from the TUI with Esc/Ctrl+C (the job process group receives SIGTERM, then
+  SIGKILL after 2 seconds), but the systemd unit or package manager operation
+  may still complete or need recovery after the client is cancelled; the
+  confirmation cancel occurs before job launch and runs as root for
   `%astra-tui` members (the existing coarse TUI privilege boundary).
 - **ARM64 parity:** storage, advanced boot repair, RAID persistence and Secure
   Boot encrypted-root jobs are now wired for arm64 QEMU (see
   [TESTING.md](TESTING.md) for the exact job evidence). QEMU/AAVMF evidence is
   not physical-hardware or physical-firmware evidence.
+
+## Cycle 10 security review notes
+
+- **Privilege boundaries and process execution:** `astra-ctl process|service|
+  package|config` and extended `network` mutations require root; read-only
+  diagnostics run unprivileged. Process mutations refuse PID 1 and the calling
+  `astra-ctl` process, require explicit confirmation (`--yes` or terminal),
+  validate allowlisted signals and niceness ranges, verify `renice`/`prlimit`
+  results and use argv execution without shell interpolation of user input.
+  Service/unit, package, connection, SSID, IPv4/IPv6-CIDR, gateway, route and
+  DNS/host values are validated before use. Existing sudoers remains limited to
+  `/usr/bin/astra-tui` and `/usr/bin/astra-firstboot`; no new NOPASSWD command
+  or daemon was introduced.
+- **cgroup and resource limits:** `cgroup-set` applies only to loaded
+  `.service`, `.scope` or `.slice` units via `systemctl set-property` with
+  validated memory/CPU bounds and confirmation; it does not create scopes or
+  alter PID 1. `limit` uses `prlimit` on a validated, non-PID-1 process and
+  verifies via `/proc`. Physical resource isolation depends on systemd/cgroup
+  delegation and is not a security sandbox.
+- **Network secrets and profile handling:** Wi-Fi passwords are read from stdin
+  (`--password-stdin`), piped once to `nmcli --ask` without shell interpolation
+  or argv expansion, and the variable is unset afterwards. Connection details
+  and diagnostics never request secret fields (`-s`/`--show-secrets`) and
+  explicitly filter wireless PSK/password property lines. Compound shell
+  invocations are avoided; `nmcli` receives argv arrays. Existing NetworkManager
+  profiles remain root-only files; no secret is stored in TUI state or logs.
+- **Backups and restore rollback:** network and configuration backups are tar
+  archives written atomically (temporary file in the destination, mode 0600,
+  root-only `/var/backups/astra/network` / `config` directories) and contain
+  credentials. Off-disk destinations are restricted to existing writable
+  directories under `/mnt`, `/media`, `/run/media` or an actual mounted target
+  (never `/`, `/proc`, `/sys`, `/dev`, `/boot`, `/etc` or `/usr`), and backup
+  creation never formats or overwrites a block device. Restore validates every
+  archive entry against an allowlist, rejects absolute paths, `..`, symlinks,
+  hardlinks, devices and unexpected paths, extracts into a private `/run`
+  directory, takes a mode-0600 pre-restore safety backup and rolls back on
+  failure (NetworkManager restore also restarts/verifies the service and rolls
+  back if it does not become active). Residual risk: archives are not encrypted,
+  so store off-disk copies on trusted media; backups live on the same disk by
+  default and are lost with it.
+- **Package operations:** install/remove/purge/update/upgrade/full-upgrade/
+  autoremove/hold/unhold refuse to run when any dpkg/apt lock file is held,
+  check free space on `/`, require root confirmation, never bypass APT/DPKG,
+  verify installed/removed/hold state and support installing a root-provided
+  local `.deb` (apt-get with `dpkg -i` fallback when offline). Repository
+  listing redacts URL credentials; validation verifies source syntax and
+  signature diagnostics inspect keyrings/Signed-By/APT verification settings.
+  Residual risk: APT's own dependency and hook execution remains privileged; a
+  malicious repository key or local `.deb` is trusted as root, and interrupted
+  operations may still require `astra-ctl repair`.
+- **Recovery and job cancellation:** TUI jobs run in a dedicated process group;
+  Esc/Ctrl+C sends SIGTERM to the group and a delayed SIGKILL if the worker has
+  not reaped the child after 2 seconds. Cancelling a client does not undo work
+  systemd/dpkg/apt may already have started; recovery uses existing repair,
+  backup/restore and unit diagnostics. Configuration verify is read-only and
+  reports incomplete first-boot/package/boot/fstab/source state. No new secret
+  handling or temporary file with broader permissions was introduced.
+- **Residual limitations:** physical Wi-Fi association/credential storage on real
+  hardware, encrypted off-disk backups, malicious local package/repository
+  content, and the coarse root TUI privilege boundary remain operator trust
+  decisions. Process/cgroup commands run as root and can affect system stability
+  (PID 1 and self are protected from termination/signal/nice/limit, but not from
+  all possible unit-level cgroup changes).
 
 ## TPM2 automatic unlock evaluation (Cycle 9)
 

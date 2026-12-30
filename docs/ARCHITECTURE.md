@@ -626,9 +626,64 @@ a separately configured GRUB/firmware password (see SECURITY.md).
   LVM PV/deactivation previews with confirm/cancel, invalid input, Esc cancel,
   failed-job display and return to the UI, streamed read-only recovery output,
   actual device-state verification, transcript secret absence and unchanged
-  disk state after cancel, in addition to Rust unit/render tests. Once a TUI
-  background job starts, keys are ignored until it completes (no in-UI cancel
-  for a running command).
+  disk state after cancel, in addition to Rust unit/render tests. Background
+  TUI jobs run in their own process group; Esc or Ctrl+C cancels a running job
+  (SIGTERM to the group, SIGKILL fallback after 2 seconds), shows a cancelled
+  result and returns to a responsive UI.
+- Installed-system validation also runs the Cycle 10 system-management tests in
+  `install.sh` runs (amd64 BIOS/UEFI and arm64 UEFI): process listing/tree/
+  details/limits/nice/signals/terminate/diagnostics, disposable systemd service
+  lifecycle/journal/deps/boot-info/failed diagnostics/cgroup limits, package
+  install/show/preview/hold/unhold/purge/repos/validate/signature/cache/history/
+  check/repair/lock guards, NetworkManager profile create/modify/rename/delete/
+  static IPv4/DHCP/IPv6/DNS/routes/Wi-Fi profile/diagnostics/backup/restore and
+  rollback, configuration verify/incomplete detection/backup/restore with
+  off-disk destination validation, plus serial-driven TUI process, service,
+  network-profile, package, maintenance-backup and job-cancellation workflows.
+
+## System management architecture (Cycle 10)
+
+`packages/astra-base-files/rootfs/usr/lib/astra/system-lib.sh` implements the
+operational subsystems behind `astra-ctl process|service|package|config` and the
+extended `astra-ctl network` subcommands; `astra-ctl` remains a thin dispatcher
+and the existing `storage`/`user` implementation is unchanged. All low-level
+work is delegated to mature Linux tools: `/proc`, `ps`, `kill`, `renice`,
+`prlimit`, `systemctl`/`journalctl`, `nmcli`/`ip`/`ping`, `apt-get`/`dpkg`/
+`apt-mark`/`apt-cache`/`apt-config`, and `tar`.
+
+- **Input and privilege boundaries:** unit names, package names, connection
+  profile names, SSIDs, IPv4/IPv6 addresses and CIDRs, gateways, DNS lists,
+  routes, ping hosts, signals, niceness ranges and process/unit/package IDs are
+  validated before use. Read-only queries work for normal users; mutations
+  require root (`system_require_root`), disruptive actions require `--yes` or
+  an interactive confirmation (`system_confirm`), and process mutations refuse
+  PID 1 and the calling `astra-ctl` process. Commands execute via argv arrays,
+  never shell interpolation of user input.
+- **Secrets:** Wi-Fi passwords are read from stdin, passed once through
+  `nmcli --ask` via a pipeline (no argv expansion) and unset afterwards.
+  `nmcli` is never asked for secret fields in diagnostics or connection details.
+  Network and configuration backup archives are root-only mode-0600 tar files
+  containing credentials; restore validates every archive path against an
+  allowlist (no absolute paths, `..`, links, devices or unexpected files),
+  takes a pre-restore safety backup, replaces files atomically and rolls back
+  when NetworkManager fails to become active.
+- **Package and network safety:** package mutations check all dpkg/apt lock
+  files using the shared `core_lock_file_busy` helper and require free space on
+  `/`; install verifies `dpkg-query` state and supports local `.deb` packages
+  (apt-get with a `dpkg -i` fallback when offline). Network profile modification
+  only reactivates a profile that is currently active; archive restore and
+  configuration restore leave unrelated files and disk partitions untouched.
+- **TUI integration and responsiveness:** `astra-tui` adds saved-connection and
+  process-tree/filter views, process details/niceties/signals/diagnostics,
+  service reload/mask/unmask/boot-info/dependencies/journal/failed workflows,
+  package purge/hold/unhold/full-upgrade/preview/repair/repos/validation/
+  signature/cache/history/dependency workflows and maintenance configuration
+  backups. Jobs spawn in a dedicated process group and expose a `JobHandle`
+  cancellation API; `Mode::Job` accepts Esc/Ctrl+C, terminates the group with
+  SIGTERM then SIGKILL fallback, records the cancelled outcome and reloads the
+  module. Expensive system data (process list, services, packages, network)
+  is refreshed on module entry or explicit `r`; there is no continuous polling
+  loop and no new daemon, timer, package or enabled unit.
 
 ## Architecture support policy
 
@@ -638,20 +693,25 @@ a separately configured GRUB/firmware password (see SECURITY.md).
   `luks`, `luks-lvm`), installer failure injection/rollback across all four
   layouts, advanced boot repair per layout (including interrupted/repeated LVM
   repair stress and backups), RAID boot persistence/config-corruption/rebuild,
-  Secure Boot with an encrypted `luks-lvm` root, and the GRUB recovery-entry
-  boot-selection QEMU tests are amd64-UEFI-verified.
+  process/service/network-profile/package/configuration CLI and TUI system
+  management workflows with job cancellation, Secure Boot with an encrypted
+  `luks-lvm` root, and the GRUB recovery-entry boot-selection QEMU tests are
+  amd64-UEFI-verified (installed-system management tests run on both BIOS and
+  UEFI in `install.sh`).
 - **arm64**: separate target built by foreign bootstrap; UEFI-only boot with
   GRUB `arm64-efi`, generic arm64 kernel and Debian firmware packages. Not
   every ARM64 device is supported: device-tree/board-specific firmware and
   boot flows are outside the generic UEFI image. Verification is performed in
   QEMU with AAVMF/UEFI firmware; standard ext4 and `lvm`/`luks`/`luks-lvm`
-  install+boot, destructive CLI storage and TUI workflows, representative
-  advanced boot repair (`luks-lvm`), RAID persistence/config-corruption/rebuild,
-  and Secure Boot with an encrypted `luks-lvm` root (fresh Microsoft-keyed
-  AAVMF NVRAM) are QEMU-verified on arm64 (subject to the exact job results
-  recorded in [TESTING.md](TESTING.md)). Installer failure injection matrix and
-  GRUB recovery-entry boot selection are not separately run on arm64; physical
-  hardware remains unverified.
+  install+boot, destructive CLI storage and TUI workflows, process/service/
+  network-profile/package/configuration CLI and TUI system management workflows
+  with job cancellation, representative advanced boot repair (`luks-lvm`),
+  RAID persistence/config-corruption/rebuild, and Secure Boot with an encrypted
+  `luks-lvm` root (fresh Microsoft-keyed AAVMF NVRAM) are QEMU-verified on
+  arm64 (subject to the exact job results recorded in
+  [TESTING.md](TESTING.md)). Installer failure injection matrix and GRUB
+  recovery-entry boot selection are not separately run on arm64; physical
+  hardware and physical Wi-Fi remain unverified.
 
 Compilation, ISO build, boot test, functional test and physical-hardware test
 are distinct levels of evidence and are tracked separately in

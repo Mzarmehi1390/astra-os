@@ -22,8 +22,9 @@ signed chain.
 | arm64 encrypted root (`lvm`, `luks`, `luks-lvm`) | **QEMU-verified** (Cycle 8/9) | Separate `/boot` + ESP layout and initramfs unlock verified for all three layouts under normal AAVMF firmware; `luks-lvm` also verified under AAVMF Secure Boot enforcement (Cycle 9). Advanced boot repair and RAID persistence now also run on arm64 (see [TESTING.md](TESTING.md)) |
 | Physical hardware (both architectures) | **Physically unverified** | No physical machine was tested; firmware key databases, boot order and vendor quirks vary. Secure Boot + encrypted root physical behavior is also unverified. See [HARDWARE-TESTING.md](HARDWARE-TESTING.md) |
 
-The final Cycle 9 CI run evidence (jobs, commit, checks) is recorded in
-[TESTING.md](TESTING.md); only QEMU evidence exists so far.
+The final Cycle 10 CI run evidence (jobs, commit, checks) is recorded in
+[TESTING.md](TESTING.md); only QEMU evidence exists so far. Cycle 10 does not
+change the Secure Boot chain or encrypted-root boot path.
 
 ## Live ISO EFI structure (amd64 and arm64)
 

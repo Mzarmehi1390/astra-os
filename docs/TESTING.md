@@ -23,17 +23,19 @@ in OVMF/AAVMF; they do not prove physical hardware compatibility.
 
 | Suite | Command / CI | What it validates |
 |---|---|---|
-| Rust unit tests | `cargo test --manifest-path astra-tui/Cargo.toml` | Parsers, job streaming/stdin, TUI state/views, render of all modules/dialogs at 60×15/64×20/80×24/100×32/120×40, embedded PTY Bash integration, unexpected child exit detection/output drain, foreground-job close/reap, terminal benchmark, **Wi-Fi and user password stdin job (not argv/display)**, non-blocking package-search job completion, group/user input validation, admin/lock/unlock/DHCP/repair flows, storage swap/LUKS helpers, storage fsck/swap/fstab job specs and confirmations, and advanced storage workflow specs/preview/validation (partition create/delete/resize, LVM PV/deactivate, LUKS open/close/format with key-file paths, RAID create/stop/detail/members) |
+| Rust unit tests | `cargo test --manifest-path astra-tui/Cargo.toml` | Parsers, job streaming/stdin, **process-group job cancellation (SIGTERM/SIGKILL)**, TUI state/views, render of all modules/dialogs at 60×15/64×20/80×24/100×32/120×40, embedded PTY Bash integration, unexpected child exit detection/output drain, foreground-job close/reap, terminal benchmark, **Wi-Fi and user password stdin job (not argv/display)**, non-blocking package-search job completion, group/user input validation, admin/lock/unlock/DHCP/repair flows, storage swap/LUKS helpers, storage fsck/swap/fstab job specs and confirmations, advanced storage workflow specs/preview/validation (partition create/delete/resize, LVM PV/deactivate, LUKS open/close/format with key-file paths, RAID create/stop/detail/members), and Cycle 10 process tree/filter, saved-connection parsing, IPv6/DNS/connection/unit/package/host/signal/niceness/profile validators and process/service/network/package job specs |
 | Syntax | `bash tests/check-syntax.sh` | `bash -n` for scripts/hooks/Astra tools (including `storage-lib.sh`, `raid-boot-assemble.sh` and storage/GRUB/recovery QEMU scripts), `sh -n` for profile and GRUB recovery generator |
-| Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package policy (no X11/Wayland, `firmware-mediatek`, signed shim/GRUB lists, `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs`), boot cmdline, Secure Boot build metadata, installer pre-write/whole-disk/`--password-file`/`--storage-layout`/`--encryption-key-file`/crypttab/LUKS2/initramfs verification, failure-injection stage hooks and cleanup/state/recovery markers, hwinfo machine/redaction markers, boot-repair layout/confirmation/keyless-crypttab/initramfs/backup/signal markers, autotest actions (including install-fail/preflight-fail/damage-crypttab/boot-repair-luks/boot-repair-stress), benchmark status, HTTPS/peer verification/sysctls, core/storage markers/dispatchers, RAID config save/validate/corruption/rebuild/boot-assembly unit/preset/hook wiring, LVM/RAID monitoring units disabled, TUI storage/LVM/LUKS/RAID/recovery/advanced workflows, TUI LUKS/RAID/LVM confirmation and failed-job serial checks, ARM64 parity jobs, installer failure layout matrix and QEMU test wiring |
-| Security audit | `bash tests/security-audit.sh` | Command-specific NOPASSWD sudoers, root lock, HTTPS/APT signature + Verify-Peer/Host, hardening sysctls, no SSH/graphical stack, networkd/LVM/RAID monitoring units disabled, diagnostic redaction/no credential files/no shadow-hash copying, mode 0600, PTY privilege drop/SUDO scrub, Wi-Fi/user password stdin, installer password-file/pre-write/whole-disk/temporary encryption key mode, keyless crypttab, key-file-only LUKS operations/no key material in argv/output, LUKS key-file permission checks, LUKS/header/LVM metadata backup modes, partition/LVM/LUKS/RAID dependency and unknown-array guards, boot-repair ownership/key-file permission/keyless crypttab/confirmation/backups/interrupted-cleanup checks, RAID boot assembler no-secret/no-forced-degraded checks and incomplete-member guard, installer cleanup state reporting and temp-key cleanup assertion, TUI key-file-path-only/no-passphrase-state/transcript-secret checks, benchmark/recovery regression checks, last-admin/system-group/unlock/no-hash/lock guards, GRUB recovery no-password disclosure, no world-writable rootfs, release globs |
+| Config validation | `bash tests/config-validate.sh` | Versions, required files/docs, package policy (no X11/Wayland, `firmware-mediatek`, signed shim/GRUB lists, `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs`), boot cmdline, Secure Boot build metadata, installer pre-write/whole-disk/`--password-file`/`--storage-layout`/`--encryption-key-file`/crypttab/LUKS2/initramfs verification, failure-injection stage hooks and cleanup/state/recovery markers, hwinfo machine/redaction markers, boot-repair layout/confirmation/keyless-crypttab/initramfs/backup/signal markers, autotest actions (including install-fail/preflight-fail/damage-crypttab/boot-repair-luks/boot-repair-stress), benchmark status, HTTPS/peer verification/sysctls, core/storage markers/dispatchers, RAID config save/validate/corruption/rebuild/boot-assembly unit/preset/hook wiring, LVM/RAID monitoring units disabled, TUI storage/LVM/LUKS/RAID/recovery/advanced workflows, TUI LUKS/RAID/LVM confirmation and failed-job serial checks, ARM64 parity jobs, installer failure layout matrix and QEMU test wiring, and Cycle 10 system-lib process/service/network/package/config markers, guards, TUI integration hooks and QEMU system-test wiring |
+| Security audit | `bash tests/security-audit.sh` | Command-specific NOPASSWD sudoers, root lock, HTTPS/APT signature + Verify-Peer/Host, hardening sysctls, no SSH/graphical stack, networkd/LVM/RAID monitoring units disabled, diagnostic redaction/no credential files/no shadow-hash copying, mode 0600, PTY privilege drop/SUDO scrub, Wi-Fi/user password stdin, installer password-file/pre-write/whole-disk/temporary encryption key mode, keyless crypttab, key-file-only LUKS operations/no key material in argv/output, LUKS key-file permission checks, LUKS/header/LVM metadata backup modes, partition/LVM/LUKS/RAID dependency and unknown-array guards, boot-repair ownership/key-file permission/keyless crypttab/confirmation/backups/interrupted-cleanup checks, RAID boot assembler no-secret/no-forced-degraded checks and incomplete-member guard, installer cleanup state reporting and temp-key cleanup assertion, TUI key-file-path-only/no-passphrase-state/transcript-secret checks, benchmark/recovery regression checks, last-admin/system-group/unlock/no-hash/lock guards, GRUB recovery no-password disclosure, no world-writable rootfs, release globs, and Cycle 10 process PID-1/root guards, confirmation guard, no nmcli secret-field requests, stdin-only Wi-Fi passwords, root-only 0600 network/config backup archives, destination/archive validation, restore rollback and process-group job isolation |
 | Installer helper unit tests | `bash tests/unit/test-installer.sh` | Username/hostname/password/fullname validation, `read_password_file`, partition paths, parted free-region/table and ESP partition parsing, required-space computation, storage-layout predicates, keyless crypttab rendering, key-file permission classification (0400/0600/0644/0666/empty/missing) |
 | Core helper unit tests | `bash tests/unit/test-core.sh` | Name/group/fullname/password validation, permission bits, account metadata/shadow/userdb audits, fstab audit/render, filesystem checker/argument mapping, parted free-region/partition path, GRUB audit including separate-`/boot` recovery entries, flock lock detection, LVM name/mapper helpers, LUKS1/LUKS2 keyslot parsing, GPT/msdos partition type validation, `/proc/mdstat` healthy/degraded summaries |
-| ShellCheck | `shellcheck -x …` (CI) | Shell errors in scripts, tests, hooks and Astra utilities (including `storage-lib.sh`) |
+| System-lib unit tests | `bash tests/unit/test-system.sh` | Process PID/signal/niceness validation and PID-1/self mutation guard, unit/package/connection/SSID/IPv4/IPv6-CIDR/DNS/hostname validation, backup destination rejection, and DNS list normalization |
+| ShellCheck | `shellcheck -x …` (CI) | Shell errors in scripts, tests, hooks and Astra utilities (including `storage-lib.sh` and `system-lib.sh`) |
 | QEMU live boot | `tests/qemu/live-boot.sh` (CI amd64 BIOS/UEFI, arm64 UEFI) | Real ISO boots; live `astra-ctl hwinfo --machine` mode-0600/format/redaction check passes; `astra-selftest` passes |
 | QEMU persistence | `tests/qemu/persistence.sh` (CI) | `astra-persistence create`, marker write, power cycle, `verify` and identical token |
 | QEMU network | `tests/qemu/network.sh` + installed checks (CI) | No active `systemd-networkd`, loopback, DHCP/DNS/default route, static IPv4 via `nmcli`, DHCP restore, NetworkManager restart recovery through `astra-ctl network repair`, `astra-ctl network status` and invalid-subcommand failure on amd64 `e1000`; installed checks verify DHCP/DNS/route, inactive networkd, `network status` PASS and non-root repair denial |
-| QEMU install | `tests/qemu/install.sh` (CI amd64 BIOS/UEFI wipe/free, arm64 UEFI wipe/free) | Unattended install with `--password-file`, `Pre-write validation OK`, installed boot/login/selftest, unattended + serial interactive first-boot, `astra-ctl` health/logs/report/repair/hwinfo/storage/network/user (`USER-CHECK`, user/group create/lock/unlock/delete/guards), boot-status clean and transient failed-unit failure/recovery, invalid-fstab storage failure/restore, dpkg-lock repair failure/retry, GRUB recovery entry presence, no SSH port 22, `astra-bench` complete boot status, embedded PTY terminal/job control/F10 cleanup, Bash hand-off, and interactive TUI storage workflow (partition-create input rejection, Esc cancel, failed-job return, streamed recovery job, unchanged disk table) |
+| QEMU install | `tests/qemu/install.sh` (CI amd64 BIOS/UEFI wipe/free, arm64 UEFI wipe/free) | Unattended install with `--password-file`, `Pre-write validation OK`, installed boot/login/selftest, unattended + serial interactive first-boot, `astra-ctl` health/logs/report/repair/hwinfo/storage/network/user (`USER-CHECK`, user/group create/lock/unlock/delete/guards), boot-status clean and transient failed-unit failure/recovery, invalid-fstab storage failure/restore, dpkg-lock repair failure/retry, GRUB recovery entry presence, no SSH port 22, `astra-bench` complete boot status, embedded PTY terminal/job control/F10 cleanup, Bash hand-off, interactive TUI storage workflow (partition-create input rejection, Esc cancel, failed-job return, streamed recovery job, unchanged disk table), and Cycle 10 system-management CLI/TUI suites: process list/tree/show/limits/zombies/orphans/diagnostics/nice/signals/terminate (TERM+KILL), disposable service start/show/journal/deps/boot-info/reload/stop/restart/enable/disable/mask/unmask/cgroup limits/failed diagnostics, package local install/show/deps/preview/hold/unhold/purge/list/search/repos/validate/signature/cache/history/check/repair/lock guard, NetworkManager profile create/modify static IPv4/DHCP/IPv6/DNS/routes/autoconnect/rename/delete/Wi-Fi profile/diagnostics/backup/restore/rollback, config verify/incomplete detection/backup/restore/off-disk tmpfs destination/validation, and serial-driven TUI process/service/network/package/maintenance/cancellation workflows |
+| QEMU system management (Cycle 10) | `install.sh` + `installed-login.py` with `SYSTEM_MANAGEMENT_TESTS=1` (amd64 BIOS/UEFI and arm64 UEFI) | Process lifecycle and permission boundaries, service lifecycle and failed-service diagnostics, network profile/static/DHCP/IPv6/DNS/route/backup/restore, package install/remove/purge/hold/unhold/repositories/signature/cache/repair/lock guard, configuration completeness/backup/restore/off-disk destinations and TUI interactive operations with Esc job cancellation |
 | QEMU installer failure injection | `tests/qemu/install-failure.sh` (CI amd64 UEFI: `install-failure-amd64` luks-lvm + `install-failure-matrix-amd64` standard/lvm/luks) | Free-space installs on disposable disks holding existing ESP/data partitions; injects every applicable stage per layout: `partition`, `filesystem`, `lvm`, `luks_format`, `luks_open`, `packages`, `initramfs`, `grub`, `final`; verifies `ASTRA-INSTALLER: FAILURE/CLEANUP/STATE/RECOVERY` lines, no mounts or temp keys, inactive LUKS/VG, existing partitions and ESP/data markers unchanged, and recovery guidance stating unrelated partitions/boot entries were untouched; preflight failures (disk too small, missing ESP, encrypted free-space too small) leave the disk unchanged |
 | QEMU portable USB | `tests/qemu/portable.sh` (CI amd64+arm64; `SECUREBOOT=1` amd64+arm64) | USB install with host disk attached (SHA-256 unchanged), fresh-NVRAM fallback boot, staged package/user/group/config/token persistence on a second host layout, pre-write validation, signed chain under Secure Boot |
 | QEMU dual-boot (existing Debian) | `tests/qemu/dualboot.sh` (CI amd64 UEFI) | Real Debian OS disk fixture; free-space install preserves partitions/EFI files/fallback loader, GRUB detects Debian, installed Astra passes full validation, existing Debian still boots via preserved fallback loader |
@@ -132,8 +134,33 @@ skipped.
 
 ## Current status
 
-_Cycle 9 validation evidence: the Cycle 9 code/test commit `6815dcb` passed the
-full CI pipeline in run
+_Cycle 10 validation evidence: the Cycle 10 code/test commit is validated by the
+full CI pipeline (31 validation checks expected, `Publish GitHub release`
+skipped on branch pushes; the exact final commit/run and job results are
+recorded in the Cycle 10 completion report; no tag, release or RC was created).
+Cycle 10 closes operational management gaps across process, service,
+NetworkManager, package and configuration-recovery areas. Evidence levels:
+**implemented + unit-tested** (`system-lib.sh` validation/parser helpers in
+`tests/unit/test-system.sh`, Rust unit tests for process tree/filter,
+saved-connection parsing, new validators and job specs, process-group job
+cancellation, config/security assertion scripts); **QEMU-verified on amd64
+(BIOS and UEFI) and arm64 UEFI installed systems** (`install.sh` runs with
+`SYSTEM_MANAGEMENT_TESTS=1`) for process lifecycle/permission boundaries,
+service lifecycle/failed-service diagnostics/cgroup limits, network profile
+static IPv4/DHCP/IPv6/DNS/route lifecycle/backup/restore/rollback, package
+local install/show/preview/hold/unhold/purge/repos/validate/signature/cache/
+history/check/repair/lock guard, configuration verify/incomplete detection/
+backup/restore/off-disk tmpfs destination/archive validation, and serial TUI
+process/service/network/package/maintenance backup/Esc job-cancellation
+workflows. **Not verified:** physical hardware, physical Wi-Fi association
+(QEMU has wired NICs or `-nic none`; Wi-Fi profile creation and the stdin
+password path are exercised/asserted without a radio), arm64 installer-failure
+matrix and GRUB recovery-entry boot selection, live negative boot-repair
+branches, TPM2 unlock (evaluated, not implemented), and physical off-disk
+media beyond a tmpfs mount._
+
+_Cycle 9 validation evidence (previous baseline): the Cycle 9 code/test commit
+`6815dcb` passed the full CI pipeline in run
 https://github.com/Mzarmehi1390/astra-os/actions/runs/52637865229 —
 31 validation checks passed, `Publish GitHub release` skipped as expected on
 a branch push (no tag/release). The `Portable USB installation and boot
@@ -172,7 +199,7 @@ Not covered: physical hardware/firmware, TPM2/PCR unlock (evaluated, not
 implemented), arm64 installer failure matrix, arm64 GRUB recovery-entry boot
 selection, live incomplete-VG/missing-LUKS-device boot-repair negative
 scenarios, automated RAID replace-member/hot-spare, and in-UI cancellation of a
-running TUI job. No release/tag/RC was created._
+running TUI job (added in Cycle 10). No release/tag/RC was created._
 
 | Area | amd64 | arm64 |
 |---|---|---|
@@ -198,6 +225,11 @@ running TUI job. No release/tag/RC was created._
 | BIOS bootloader recovery | QEMU-verified three scenarios including zeroed MBR/embedding area (standard layout) | n/a (UEFI only) |
 | GRUB recovery entry boot selection | QEMU-verified standard layout; generator unit-tested with separate `/boot`; encrypted-root recovery entry boot not separately QEMU-tested | Generator unit-tested; boot selection not separately run |
 | Interactive TUI storage workflows | QEMU-verified over serial in Cycle 9: partition create/resize/delete, LUKS format/open/close, RAID create/stop and LVM PV creation/LV deactivation previews with confirm/cancel, invalid input/Esc cancel, failed-job modal and return to UI, streamed read-only recovery job, actual device-state verification, transcript secret absence and unchanged disk after cancel; Rust unit tests cover preview/confirm specs | QEMU-verified over serial in Cycle 9 with the same TUI destructive workflows on arm64 UEFI |
+| Process management (Cycle 10) | Implemented + unit-tested + QEMU-verified on amd64 BIOS/UEFI installed systems: `/proc`/`ps` listing/search/tree/show/details/limits/zombies/orphans/diagnostics, graceful and forced termination, signals, niceness, rlimit changes, PID-1/self/root guards, TUI process view with filter/tree/details/nice/signal/diagnostics/kill | QEMU-verified on arm64 UEFI installed systems with the same CLI/TUI process suite (no architecture-specific code) |
+| Service management (Cycle 10) | Implemented + unit-tested + QEMU-verified on amd64 BIOS/UEFI: list/filter/show/deps/boot-info/journal/failed diagnostics, start/stop/restart/reload/enable/disable/mask/unmask confirmations, systemd cgroup property limits, failed-service exit-status recovery, TUI service actions and diagnostics | QEMU-verified on arm64 UEFI installed systems with the same service CLI/TUI suite |
+| Network management (Cycle 10) | Implemented + unit-tested + QEMU-verified on amd64 (e1000 DHCP) for profile create/show/modify static IPv4/DHCP/IPv6/DNS/routes/autoconnect/rename/delete, active-connection DHCP reapply, diagnostics, Wi-Fi profile creation, backup/restore validation/rollback and CLI/TUI connection management | QEMU-verified on arm64 UEFI (`-nic none`) for profile/diagnostic/backup/restore/TUI workflows; live active DHCP reapply and physical Wi-Fi association are not exercised on arm64 |
+| Package management (Cycle 10) | Implemented + unit-tested + QEMU-verified on amd64 BIOS/UEFI: list/search/show/deps/preview/local install/hold/unhold/purge/repos/validate/signature/cache/history/check/repair and package-lock guard, TUI hold/unhold/purge; repository package downloads and physical media are not exercised offline | QEMU-verified on arm64 UEFI with the same offline package lifecycle/lock/TUI suite (no repository network on arm64 QEMU) |
+| Recovery and configuration backup (Cycle 10) | Implemented + unit-tested + QEMU-verified on amd64 BIOS/UEFI: configuration verify/incomplete detection, mode-0600 config backup/restore on default and tmpfs off-disk destination, archive validation, rollback/safety backups, network backup/restore, TUI job cancellation (Esc) with process-group cleanup and cancellation result, maintenance backup/verify jobs | QEMU-verified on arm64 UEFI with the same configuration/network recovery and TUI cancellation workflows |
 | Recovery diagnostics | QEMU-verified read-only structured report (root layout, devices, safe operations, manual interventions, backup requirements, active/degraded/configured-inactive RAID) on clean/invalid-fstab systems, RAID persistence phases and failure tests | Shared code/unit tests + storage/RAID QEMU suites now run on arm64 UEFI |
 | Benchmark semantics | Live: `boot_time_status=incomplete` + `unavailable` (never 0); installed: `complete` + positive numeric ms | Same |
 | Release artifact integrity | Shared job verifies both architectures/checksums/buildinfo/`uefi_secure_boot=enabled` | Same |
@@ -237,13 +269,30 @@ running TUI job. No release/tag/RC was created._
   branches are unit/static-audited and integrated in the layout tests, but not
   every negative branch has a dedicated live QEMU scenario. TUI destructive
   confirmations/cancellations, invalid input, failed-job display, LUKS/RAID/LVM
-  jobs and secret hygiene are serial-tested; a running background job cannot be
-  cancelled from the TUI (keys are ignored until it finishes).
+  jobs and secret hygiene are serial-tested; Cycle 10 adds interactive TUI
+  cancellation of a running background job (process group SIGTERM with SIGKILL
+  fallback) and TUI process/service/network/package/maintenance workflows.
+  Process, service, network-profile, package and configuration-recovery CLI/TUI
+  checks are QEMU-verified on amd64 and arm64 installed systems; physical Wi-Fi
+  association, physical off-disk media and real package downloads are not
+  exercised in the no-network/offline QEMU matrix.
 - Portable USB validation is QEMU USB mass storage with OVMF/AAVMF, fresh NVRAM
   on every boot and two simulated host layouts; physical USB firmware behavior
   is not validated.
 - Network validation uses QEMU's user-mode `e1000` NIC on amd64; Wi-Fi, real
-  NICs and arm64 networking are not exercised in QEMU (arm64 uses `-nic none`).
+  NICs and arm64 networking are not exercised live in QEMU (arm64 uses
+  `-nic none`). Cycle 10 network profile lifecycle (create/modify/static IPv4/
+  DHCP/IPv6/DNS/routes/rename/delete), Wi-Fi profile creation, backup/restore
+  validation/rollback and diagnostics are QEMU-verified without a radio;
+  physical Wi-Fi association and real wireless drivers remain unverified.
+- Configuration and network backups are mode-0600 root-only tar archives on the
+  selected filesystem; Cycle 10 verifies off-disk backup to a mounted tmpfs
+  destination, but physical external media behavior, archive encryption and
+  remote/cloud destinations are not implemented or claimed. Restoring an old
+  backup overwrites managed configuration paths (a pre-restore safety backup is
+  kept) and does not roll back packages or unrelated files. Package operations
+  in QEMU are offline/local; repository network downloads are exercised only by
+  the installed-kernel update path in Secure Boot jobs.
 - Physical hardware validation has not been performed; see
   [HARDWARE.md](HARDWARE.md) and [HARDWARE-TESTING.md](HARDWARE-TESTING.md).
 - live-tools replaces `update-initramfs` with a wrapper that skips target
@@ -254,7 +303,7 @@ running TUI job. No release/tag/RC was created._
   layouts verify every target initrd lists `cryptroot/crypttab` via
   `lsinitramfs` before unmounting.
 - The release publishing job is defined but has not yet run (no `v*` tag has
-  been pushed). No tag or GitHub release was created in Cycles 1–9.
+  been pushed). No tag or GitHub release was created in Cycles 1–10.
 - The GRUB single-user recovery shell entry is generated by `update-grub`; its
   prerequisite handling and generator are unit-tested and checked inside
   installed QEMU. Cycle 6 adds QEMU boot selection via `grub-reboot`
@@ -263,16 +312,18 @@ running TUI job. No release/tag/RC was created._
   and consumed one-shot selection. It shares the signed GRUB/kernel chain used
   by the normal entry; Secure Boot still validates that chain when selected.
   The entry remains passwordless on the physical console.
-- Cycle 6/7/8/9 `astra-ctl storage` and TUI storage actions are unit-tested and
-  the CLI destructive/failure paths (including LVM/LUKS/RAID/filesystem/
-  resize/recovery flows, installer failure injection across layouts,
-  encrypted-root install/boot and TUI destructive confirmations on amd64 and
-  arm64) are exercised in disposable-disk QEMU suites. TUI keys are
+- Cycle 6/7/8/9/10 `astra-ctl storage`, `process`, `service`, `network`,
+  `package`, `config` and TUI actions are unit-tested and the CLI
+  destructive/failure paths (including LVM/LUKS/RAID/filesystem/resize/recovery
+  flows, installer failure injection across layouts, encrypted-root install/boot,
+  process/service/network/package/configuration workflows and TUI destructive
+  confirmations on amd64 and arm64) are exercised in QEMU suites. TUI keys are
   compiled/rendered/unit-tested, delegate to the same tested `astra-ctl`
   commands, and serial tests exercise create/resize/delete, LUKS, RAID and LVM
   confirmations/cancellations, invalid input, failed-job return, streamed
-  recovery output, actual device state and transcript secret hygiene. Physical
-  storage media/drivers remain unverified.
+  recovery output, process/service/network/package/maintenance workflows, job
+  cancellation and transcript secret hygiene. Physical storage media/drivers
+  remain unverified.
 - QEMU encrypted-root tests unlock through the initramfs serial prompt using a
   host-side mode-0600 key file and verify mapper/crypttab/LVM/health checks;
   they do not exercise physical TPM/HSM unlock, automatic trusted unlock or

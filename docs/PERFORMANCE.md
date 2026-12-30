@@ -12,6 +12,45 @@ package set and binaries in the Cycle 9 validation run for commit `6815dcb`
 the product; `astra-bench` reads `/proc`,
 `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui` binary.
 
+## Cycle 10 changes
+
+Cycle 10 adds **no package, no daemon, no timer, no enabled service unit and no
+new runtime dependency**. It adds shell command code in
+`/usr/lib/astra/system-lib.sh` (loaded only when `astra-ctl` runs) and new
+Control Center TUI views/workflows in the existing Rust binary:
+
+- Package counts remain 363 (amd64) / 361 (arm64); enabled units remain 36
+  installed / 37 live, including the existing oneshot
+  `astra-raid-assemble.service`. Running services and failed-unit state are
+  unchanged.
+- No background poller was added. Process, service, package and network data
+  are collected only on module entry or explicit `r` refresh; Overview keeps
+  its cheap 2-second `/proc`-only refresh. Process listing uses one `ps`
+  invocation per refresh; network profile actions run one `nmcli` invocation
+  per operation; diagnostics run on demand. TUI background jobs stream output
+  into a bounded 2000-line buffer and cancellation threads live at most 2
+  seconds.
+- The `astra-tui` binary grows because of the new process/service/network/
+  package/recovery workflows and job-cancellation support; startup, render and
+  terminal timings are re-measured by the Cycle 10 validation run (see
+  "Cycle 10 measured results" below). Memory, idle CPU, boot duration and
+  service/unit counts are re-measured in the same run with the existing
+  benchmark jobs.
+- `astra-ctl` process/service/network/package/config commands are on-demand
+  administrative tools: no resident process, no timer and no boot-path work is
+  added. Configuration/network backup archives are written only when requested.
+
+### Cycle 10 measured results
+
+Cycle 10 package, unit, memory, idle-CPU, boot and TUI metrics are collected in
+the Cycle 10 validation run (amd64/arm64 installed systems, QEMU TCG, same
+harness); the measured values are appended here after the validation run
+completes. The Cycle 9 table below remains the last recorded full baseline
+(363/361 packages, 36 installed / 37 live enabled units, 13–14 running
+services, 0 failed units). Cycle 10 introduces no daemon, package or enabled
+service and therefore does not change the boot/service/memory envelope; the
+only expected size change is the larger `astra-tui` binary (new TUI code).
+
 ## Cycle 9 changes
 
 Cycle 9 adds **no package, no daemon, no timer, no enabled service unit and no

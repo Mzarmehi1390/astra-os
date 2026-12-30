@@ -5,7 +5,7 @@ a human tester with real hardware. **No physical-hardware result is claimed
 until it is recorded in the results template below or in a linked report.**
 Cycle 4 added the required diagnostic fields and machine-readable output; no
 physical machine was available in the build environment; all automatic results
-in this repository (Cycles 1–9) come from QEMU.
+in this repository (Cycles 1–10) come from QEMU.
 
 ## Evidence levels
 
@@ -223,12 +223,12 @@ input. Record driver binding, firmware messages and an actual functional test.
       install, boot both with Secure Boot enabled (if the signed chain is
       trusted) and disabled; confirm the LUKS2 passphrase prompt still unlocks
       the root, and record any firmware-specific failure. (There is no TPM2
-      automatic unlock in Cycles 1–9; firmware changes cannot invalidate a PCR
+      automatic unlock in Cycles 1–10; firmware changes cannot invalidate a PCR
       policy because none is enrolled.)
 - [ ] On a real TPM2 machine (only if future explicit TPM2 enrollment is
       added/tested), record TPM device/PCR policy, recovery keyslot behavior
       after clearing the TPM and after a firmware update; do not assume TPM2
-      works in Cycles 1–9 because it is not implemented or default-enabled.
+      works in Cycles 1–10 because it is not implemented or default-enabled.
 - [ ] On a disposable disk with two spare members, create a RAID1 array,
       write data, run `sudo astra-ctl storage raid save-config --yes`, validate
       with `validate-config`, reboot and verify boot assembly/data; repeat with
@@ -374,4 +374,4 @@ Report files attached (human + machine hwinfo, report):
 ## Known incompatible / problematic hardware
 
 _None recorded yet; add entries only with concrete evidence. No physical
-hardware tests have been performed in Cycles 1–9._
+hardware tests have been performed in Cycles 1–10._

@@ -11,6 +11,9 @@ workflows (fstab rollback, filesystem checks, swap, partitions with resize/flags
 LUKS keyslots and header backup/restore, LVM creation/resize/metadata recovery,
 RAID management and persistent boot assembly, encrypted-root installation on
 amd64 and arm64, account-database backup/restore),
+process, systemd service, NetworkManager profile/Wi-Fi and APT/DPKG package
+management with cancellable background TUI jobs and guarded configuration
+backup/restore,
 signed Secure Boot live/installed/portable chains for amd64 and arm64 and
 Secure Boot with an encrypted root on amd64 and arm64 (QEMU-verified; physical
 hardware unverified), TPM2 automatic-unlock evaluation (manual passphrase
@@ -35,12 +38,12 @@ and from normal getty logins on `tty2` and above.
 | Live boot | `live-boot`, `live-config`; 5-second boot menu; persistence volume support |
 | Storage | Discovery with `lsblk`, `blkid`, `findmnt`, `mount`, `umount`, `swapon`/`swapoff`; partitioning with `parted`/`sfdisk`, `e2fsprogs`, `dosfstools`, `xfsprogs`, `btrfs-progs`, `lvm2`, `cryptsetup-bin`/`cryptsetup-initramfs`, `mdadm`. `astra-ctl storage` provides structured fstab validation with atomic backup/rollback, read-only/repair filesystem checks (ext2/3/4, vfat, xfs, btrfs), ext2/3/4/vfat/xfs/btrfs/swap mkfs, swap partition/file operations, partition list/free/verify/create/delete/resize/set-flag/set-type with dependency guards, LVM PV/VG/LV creation/inspection/activation/extend/reduce/remove, metadata backup/restore and missing-PV diagnostics, LUKS2 format/open/close/keyslot add/change/kill/header backup/verify/restore/diagnostics, explicit RAID create/assemble/stop/status/member diagnostics plus managed-block `mdadm.conf` save/validate and boot assembly, structured read-only recovery diagnostics with root-layout classification, and account-database backup/restore validation. The installer supports `standard`, `lvm`, `luks` and `luks-lvm` layouts (the latter with separate unencrypted `/boot`). Destructive operations require explicit device selection, preview and confirmation and protect running root/boot disks and dependent DM/LVM/RAID holders |
 | Bootloader | GRUB (BIOS `i386-pc` and UEFI `x86_64-efi` on amd64; UEFI `arm64-efi` on arm64); signed Debian shim + signed GRUB Secure Boot chain in the live ISO and on installed/portable systems for amd64 and arm64 (QEMU-verified); removable fallback loader; existing-OS fallback preserved in free-space installs; `astra-boot-repair` recovers standard, separate-`/boot`, LVM, LUKS and LUKS+LVM installed layouts from UEFI or BIOS, validates/unlocks the installed root, repairs keyless crypttab, verifies initramfs contents, restores missing kernel/initramfs and signed chain, requires `--yes` or an interactive confirmation for persistent changes; installed GRUB menu includes a single-user recovery shell entry (`init=/bin/bash`, physical console, no password) verified end-to-end through GRUB boot selection in QEMU; separate `/boot` layouts update the recovery entry and signed early config to search the boot filesystem |
-| Control Center | Rust + Ratatui + Crossterm (`astra-tui`), with an embedded PTY-backed Bash terminal (`portable-pty` + `vt100`) and full-screen Bash hand-off |
+| Control Center | Rust + Ratatui + Crossterm (`astra-tui`), with an embedded PTY-backed Bash terminal (`portable-pty` + `vt100`), full-screen Bash hand-off, cancellable background jobs (Esc/Ctrl+C terminate the job process group) and full TUI access to process, service, network-profile, package, storage and recovery workflows |
 | Installer | Text-mode `astra-installer` (whiptail + mature system tools) with dynamic space validation, whole-disk/LV safeguards, pre-write device/layout revalidation, dual-boot detection, LVM/LUKS preservation notes, portable USB installation, `--password-file` unattended credentials, `--storage-layout standard|lvm|luks|luks-lvm`, `--encryption-key-file` for unattended LUKS2 passphrases (mode-0600 key file; first line normalized to a no-newline temporary key file; group/other-writable refused; no secret in argv/logs), separate ext4 `/boot`, keyless `/etc/crypttab`, initramfs cryptroot verification, post-install verification, and machine-readable post-cleanup/rollback state reporting (failure-injection stages exercised by QEMU tests) |
-| Management CLI | `astra-ctl` (including redacted human and `--machine` `hwinfo` hardware reports, `boot-status`, `storage` status/recover/fstab/fsck/mkfs/swap/partition/lvm/luks/raid including `raid save-config|validate-config`, `network status|repair`, local `user` management/audit plus `user backup|backups|restore`, and package repair with lock detection), `astra-selftest`, `astra-autotest` (including failure-injection, preflight-failure, crypttab-damage and LUKS boot-repair test actions), `astra-persistence`, `astra-bench` (standardized multi-sample metrics with explicit boot-time status), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
+| Management CLI | `astra-ctl` (including redacted human and `--machine` `hwinfo` hardware reports, `boot-status`, `storage` status/recover/fstab/fsck/mkfs/swap/partition/lvm/luks/raid including `raid save-config|validate-config`, `network` status/repair/diag/devices/connections/profiles/Wi-Fi/connectivity/backup/restore, `process` list/search/tree/show/limits/zombies/orphans/diagnostics/terminate/signal/nice/limit/cgroup-set, `service` list/show/deps/boot-info/journal/failed/start/stop/restart/reload/enable/disable/mask/unmask, `package` list/search/show/deps/holds/hold/unhold/preview/install/remove/purge/update/upgrade/full-upgrade/autoremove/check/repair/repos/validate-repos/signature/cache/history, `config` verify/backup/restore, local `user` management/audit plus `user backup|backups|restore`, and package repair with lock detection), `astra-selftest`, `astra-autotest` (including failure-injection, preflight-failure, crypttab-damage and LUKS boot-repair test actions), `astra-persistence`, `astra-bench` (standardized multi-sample metrics with explicit boot-time status), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
 | First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks and user/fstab/boot/storage consistency audits, diagnostic reports, package/boot repair, GRUB single-user recovery shell entry QEMU-boot-tested via `grub-reboot`, validated fstab backup/rollback, filesystem repair verification, account-database backup and guarded restore, structured `storage recover` diagnostics (root layout, missing devices, safe operations, manual interventions, backup requirements), BIOS+UEFI and advanced-layout recovery evidence, persistent logs and recovery guidance |
 | Packaging | Native `.deb` packages: `astra-base-files`, `astra-tui`, `astra-installer`; runtime storage operations reuse Debian `lvm2`, `cryptsetup-bin`/`cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs` (LVM/RAID monitoring services disabled). One lightweight enabled oneshot unit, `astra-raid-assemble.service`, assembles only arrays listed in the Astra managed block of `/etc/mdadm/mdadm.conf` at boot and exits immediately when unconfigured |
-| Automation | GitHub Actions: unit tests, security audit, ShellCheck, amd64/arm64 ISO builds with `uefi_secure_boot=enabled` metadata, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM+activation/Secure-Boot (amd64+arm64)/benchmark tests, BIOS+UEFI bootloader recovery and advanced storage boot repair, disposable-disk storage safety/recovery fixtures including LVM lifecycle/metadata, LUKS keyslots/header, RAID lifecycle/rebuild and filesystem coverage, encrypted-root install+boot with initramfs unlock on amd64 and arm64 (`lvm`, `luks`, `luks-lvm`), Secure Boot encrypted-root (`luks-lvm`) on amd64 and arm64, installer failure injection/rollback across all layouts and nine stages plus preflight failures, interactive TUI destructive storage workflows, and GRUB recovery-entry boot selection |
+| Automation | GitHub Actions: unit tests, security audit, ShellCheck, amd64/arm64 ISO builds with `uefi_secure_boot=enabled` metadata, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM+activation/Secure-Boot (amd64+arm64)/benchmark tests, BIOS+UEFI bootloader recovery and advanced storage boot repair, disposable-disk storage safety/recovery fixtures including LVM lifecycle/metadata, LUKS keyslots/header, RAID lifecycle/rebuild and filesystem coverage, encrypted-root install+boot with initramfs unlock on amd64 and arm64 (`lvm`, `luks`, `luks-lvm`), Secure Boot encrypted-root (`luks-lvm`) on amd64 and arm64, installer failure injection/rollback across all layouts and nine stages plus preflight failures, interactive TUI destructive storage workflows and interactive TUI process/service/network/package/recovery workflows with job cancellation, installed process/service/network/package/config-recovery CLI checks on amd64 and arm64, and GRUB recovery-entry boot selection |
 
 ## Storage safety summary
 
@@ -129,7 +132,10 @@ and from normal getty logins on `tty2` and above.
   destructive storage confirmations/cancellations are exercised over serial
   with real device-state and secret-leak checks.
 - **Testing:** QEMU fixtures use disposable disks only (including `/dev/vdb`,
-  `/dev/vdc` and loop images); host storage is never modified. Cycle 9 QEMU
+  `/dev/vdc` and loop images); host storage is never modified. Cycle 10 QEMU
+  runs the installed process/service/network/package/configuration CLI and TUI
+  workflows with job cancellation on amd64 (BIOS/UEFI) and arm64 UEFI; Cycle 9
+  QEMU
   validates encrypted/LVM-root (`lvm`, `luks`, `luks-lvm`) install+boot on
   amd64 and arm64 UEFI, Secure Boot with an encrypted `luks-lvm` root on both
   amd64 (OVMF) and arm64 (AAVMF) with fresh Microsoft-keyed NVRAM, installer
@@ -142,6 +148,42 @@ and from normal getty logins on `tty2` and above.
   LVM jobs, failed-job return and transcript secret hygiene over serial on both
   architectures. TPM2 automatic unlock remains evaluated but unimplemented
   (manual LUKS2 passphrase only); physical storage/hardware remains unverified.
+
+## System management and recovery (Cycle 10)
+
+- **Processes:** real `/proc`/`ps` listing with PID, PPID, user, state, CPU,
+  memory, RSS, niceness and command; search/filter, tree view, detailed
+  `/proc` status/cgroup/limits view, zombies and terminal-orphan detection,
+  resource diagnostics, graceful termination (SIGTERM wait) and forced
+  termination (SIGKILL), allowlisted signal delivery, niceness changes, RLIMIT
+  changes via `prlimit`, and systemd cgroup limits (`MemoryMax`/`CPUQuota`) for
+  service/scope units. PID 1 and self are protected and mutations require root.
+- **Services:** list/search, details, dependencies, boot-time state, journal
+  view, failed-service diagnostics and exit status, start/stop/restart/reload,
+  enable/disable, mask/unmask. Stop/restart/reload/disable/mask require
+  confirmation; actions run as asynchronous jobs through `astra-ctl service`.
+- **Network:** NetworkManager device/connection listing, profile create/rename/
+  delete/up/down, autoconnect enable/disable, validated static IPv4/static IPv6/
+  gateway/DNS/routes/DHCP configuration, Wi-Fi list/connect/disconnect/forget
+  (passwords via stdin with `--ask`, never in argv/logs/diagnostics), full
+  diagnostics without secret fields, visible-network scan and backup/restore of
+  root-only NetworkManager profiles with archive validation, pre-restore safety
+  backup and rollback if NetworkManager fails to become active.
+- **Packages:** installed listing/search, package details and dependency
+  diagnostics, install (repository or local `.deb`), remove, purge, update,
+  upgrade, full upgrade (`dist-upgrade`), preview simulation, hold/unhold,
+  interrupted/broken package check and repair, repository list/validation,
+  APT signature diagnostics, cache info/clean/autoclean and package history.
+  Mutations check package-manager locks and free disk space and never bypass
+  APT/DPKG; interrupted operations recover through `astra-ctl repair`.
+- **Recovery:** background TUI jobs run in their own process group and can be
+  cancelled with Esc/Ctrl+C (TERM then KILL fallback), returning to a healthy
+  TUI; configuration verify detects incomplete first-boot, package, boot and
+  fstab state; configuration backup/restore covers critical system files with
+  mode-0600 archives, validated destinations (`/mnt`, `/media`, `/run/media` or
+  another mounted filesystem for off-disk backups), pre-restore safety backups
+  and rollback on failure. No new package, daemon, timer or enabled unit is
+  added; TUI/process queries use manual refresh rather than polling.
 
 ## Repository layout
 
@@ -218,20 +260,23 @@ bash tests/config-validate.sh
 bash tests/security-audit.sh
 bash tests/unit/test-installer.sh
 bash tests/unit/test-core.sh
+bash tests/unit/test-system.sh
 ```
 
 ## Status and verification
 
 The status of each capability — compiled, built, boot-tested, installed and
 functionally tested — is recorded honestly in [docs/TESTING.md](docs/TESTING.md)
-and updated by CI runs. Cycle 9 evidence levels distinguish implemented,
+and updated by CI runs. Cycle 10 evidence levels distinguish implemented,
 unit-tested, integration-tested, QEMU-verified and physically unverified
-capabilities; arm64 and amd64 storage safety/TUI destructive workflows,
-advanced boot repair (all layouts on amd64, `luks-lvm` on arm64), RAID
-persistence/config-corruption/rebuild on both architectures, installer failure
-matrix (amd64), and Secure Boot + encrypted `luks-lvm` on amd64 and arm64 are
-QEMU-verified, while physical hardware, TPM2/PCR unlock (evaluated, not
-implemented) and live incomplete-VG boot-repair execution remain unverified.
+capabilities; process/service/network-profile/package/config-recovery CLI and
+TUI workflows, cancellable background jobs, arm64 and amd64 storage safety/TUI
+destructive workflows, advanced boot repair (all layouts on amd64, `luks-lvm`
+on arm64), RAID persistence/config-corruption/rebuild on both architectures,
+installer failure matrix (amd64), and Secure Boot + encrypted `luks-lvm` on
+amd64 and arm64 are QEMU-verified, while physical hardware, physical Wi-Fi
+association, TPM2/PCR unlock (evaluated, not implemented) and live
+incomplete-VG boot-repair execution remain unverified.
 Measured resource usage and TUI/terminal responsiveness
 are recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 Hardware compatibility evidence levels are documented in

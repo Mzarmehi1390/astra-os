@@ -65,7 +65,7 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
 | `↑` `↓` `PgUp` `PgDn` `Home` `End` | Move selection or scroll |
 | `Enter` | Activate selected item |
 | `r` | Refresh data from the system |
-| `Esc` | Cancel dialog / clear filter |
+| `Esc` | Cancel dialog / clear filter; cancels a running background job (alternatively `Ctrl+C` while it runs) |
 | `F1` or `?` | Keyboard reference |
 | `q` or `Ctrl+C` | Quit the Control Center |
 
@@ -77,34 +77,54 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
 - **Hardware** — CPU, memory, firmware/DMI identity, kernel command line, root
   filesystem, network addresses, PCI and USB device lists.
 - **Packages** — installed packages from `dpkg-query`. `/` filters installed
-  packages (`c` or `Esc` clears), `s` searches available packages in the
-  configured repositories (press `u` first if package lists are missing),
-  `Enter` installs the selected search result, `i` installs by name, `x`
-  removes the selected installed package, `v` shows APT policy/repository and
-  package metadata, `u` updates package lists and `U` upgrades packages.
-  Package lists are not shipped in the image (to keep it small), so press `u`
-  once before searching or installing new packages.
-- **Network** — NetworkManager devices and Wi-Fi networks. `c` connects to the
-  selected network (asks for a password for secured networks; the password is
-  passed to `nmcli --ask` via stdin, not in process arguments), `d` disconnects
-  the active connection, `s` rescans Wi-Fi, `w` toggles the Wi-Fi radio, `i`
-  shows real interface, route, DNS and NetworkManager diagnostics, `g` pings
-  the default IPv4 gateway, `a` configures a validated static IPv4
-  address/prefix and optional gateway on the active connection via `nmcli`
-  (and brings the connection up), `h` resets that connection to automatic
-  DHCP (clearing manual IPv4 addresses/gateway/DNS and reconnecting), and
-  `R` restarts NetworkManager through `astra-ctl network repair` after
-  confirmation to recover from a stuck networking service. Wired connections
-  are brought up automatically by NetworkManager.
+  packages (`c` clears), `s` searches available packages in the configured
+  repositories (press `u` first if package lists are missing), `Enter` installs
+  the selected search result, `i` installs by name, `x` removes, `p` purges,
+  `h`/`H` hold/unhold, `v` shows APT policy/repository and package metadata,
+  `D` shows dependency/reverse-dependency diagnostics, `P` previews upgrades
+  without changing anything, `U` upgrades, `F` runs a full upgrade
+  (`dist-upgrade`), `R` repairs interrupted/broken package state, `u` updates
+  package lists, `L` lists repositories, `V` validates repository syntax, `S`
+  shows APT signature diagnostics, `C` cleans the APT cache, `k` checks package
+  database consistency and `Y` shows recent APT history. All mutating package
+  actions go through `astra-ctl package`, which refuses to run while another
+  package manager holds a lock and checks free disk space first. Package lists
+  are not shipped in the image (to keep it small), so press `u` once before
+  searching or installing new repository packages.
+- **Network** — NetworkManager devices and Wi-Fi networks, plus a saved
+  connections view (`l` toggles). Wi-Fi view: `c` connects to the selected
+  network (asks for a password for secured networks; the password is passed via
+  stdin to `astra-ctl network wifi connect --password-stdin`, never in process
+  arguments or UI state), `d` disconnects, `s` rescans Wi-Fi, `w` toggles the
+  radio, `F` forgets the selected saved Wi-Fi profile, `i` shows interface,
+  route, DNS and NetworkManager diagnostics, `g` pings the default gateway, `p`
+  pings a host, `D` runs full diagnostics without secret fields, `a` configures
+  a validated static IPv4 address/prefix, gateway and optional DNS on the active
+  connection, `h` resets it to automatic DHCP, `b`/`B` back up and restore
+  NetworkManager profiles (mode-0600 archives with validation, pre-restore
+  safety backup and rollback), and `R` restarts NetworkManager after
+  confirmation. Saved connections view: `/` filters profiles, `u`/`d`
+  activate/deactivate, `e`/`E` enable/disable autoconnect, `x` deletes, `r`
+  renames, `a` configures static IPv4/DNS, `6` configures static IPv6/gateway,
+  `o` adds a validated static route, `n` creates an ethernet/wifi profile, and
+  `b`/`B`/`p`/`D`/`R` work as above. Wired connections are brought up
+  automatically by NetworkManager.
 - **Services** — systemd services with active and enablement states. `s` start,
-  `x` stop, `t` restart, `e` enable, `d` disable; `/` and `c` filter the list;
-  `v` shows the service's real `systemctl status --full` output and recent
-  journal context in a background job. Stopping, restarting and disabling ask
-  for confirmation. Press `p` to switch
-  to the **Processes** view, which lists real processes sorted by CPU with
-  user, CPU%, memory%, RSS, state and command. `k` sends SIGTERM and `K` sends
-  SIGKILL after confirmation; PID 1 and the Control Center process itself are
-  protected. Press `p` again or `Esc` to return to services.
+  `x` stop, `t` restart, `L` reload, `e` enable, `d` disable, `m`/`M`
+  mask/unmask; `/` and `c` filter the list; `v` shows service details and key
+  properties, `b` shows boot-time information, `D` lists forward/reverse
+  dependencies, `j` opens recent journal entries and `f` diagnoses failed
+  services with exit status and recent logs. Stop, restart, reload, disable,
+  mask and unmask ask for confirmation; every action runs as a cancellable
+  background job. Press `p` to switch to the **Processes** view, which lists
+  real processes sorted by CPU with user, CPU%, memory%, RSS, state and command.
+  `/` filters processes (`c` clears), `t` toggles the process tree display, `v`
+  shows `/proc` details including parent, cgroup and resource limits, `n`
+  changes niceness, `s` sends an allowlisted signal (TERM/KILL/HUP/INT/USR1/
+  USR2/CONT/STOP), `z` runs resource-consumption diagnostics, `Z` lists zombies
+  and `o` lists orphan candidates. `k` gracefully terminates with SIGTERM and
+  `K` force-kills with SIGKILL after confirmation; PID 1 and the Control Center
+  process itself are protected. Press `p` again or `Esc` to return to services.
 - **Storage** — `lsblk` block-device view with sizes, filesystem types,
   labels, models and mountpoints, plus active swap devices/files at the bottom.
   `m` mounts the selected unmounted filesystem under `/mnt/astra/<name>` (swap,
@@ -135,9 +155,10 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
   CLI commands below (or scripts); destructive TUI actions always require
   confirmation and delegate safety/system-disk/dependency checks to
   `astra-ctl`. Cancel (`n`/`Enter`/`Esc` on a confirmation, `Esc` on an input
-  prompt) makes no storage change; once a background job starts, TUI keys are
-  ignored until it completes (there is no in-UI cancel for a running command),
-  and a failed job shows the error modal before returning to the storage view.
+  prompt) makes no storage change. While a background job is running, `Esc` or
+  `Ctrl+C` cancels it (terminating the job's process group and any children),
+  shows a cancelled result and returns to a responsive TUI; a failed job shows
+  the error modal before returning to the storage view.
 - **Settings** — hostname (`hostnamectl set-hostname`), timezone
   (`timedatectl set-timezone`), NTP (`timedatectl set-ntp`), console keyboard
   layout (`localectl set-keymap`), system locale (`localectl set-locale`) and
@@ -155,7 +176,11 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
 - **Maintenance** — update package lists, upgrade packages, clean the APT
   cache, autoremove unused packages, repair package state (`astra-ctl repair`
   → lock guard, `dpkg --configure -a`, `apt-get -f install -y`,
-  `apt-get check`, final `dpkg --audit`), view boot and failure diagnostics
+  `apt-get check`, final `dpkg --audit`), back up critical system configuration
+  (`astra-ctl config backup`, mode-0600 archive), check configuration
+  completeness (`astra-ctl config verify`: first-boot marker, dpkg audit,
+  fstab, boot files, APT sources and failed units), back up NetworkManager
+  profiles (`astra-ctl network backup`), view boot and failure diagnostics
   (`astra-ctl boot-status`), run the storage/filesystem check
   (`astra-ctl storage`), back up the account database
   (`astra-ctl user backup --label tui-maintenance`; root-only backup
@@ -163,7 +188,7 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
   recent error-priority system logs, run a system health check, generate a
   diagnostic report, vacuum the journal to 32 MiB, trim mounted filesystems,
   reboot and power off. Destructive or disruptive actions ask for
-  confirmation.
+  confirmation. Long-running actions are cancellable with `Esc`.
 - **Shell** — press `Enter` to open the embedded Bash terminal inside the
   Control Center. It runs a real `/bin/bash -l` on a pseudo-terminal: ANSI
   colours and control sequences, line editing, signals, foreground/background
@@ -678,6 +703,101 @@ sudo astra-ctl user restore --backup /var/backups/astra/accountdb/backup.<timest
   intentionally not exposed as a one-key TUI action; Maintenance offers the
   account backup action and restore remains an explicit CLI operation.
 
+### Process, service, network, package and configuration management (Cycle 10)
+
+`astra-ctl` provides complete operational subsystems behind the Control Center
+and for scripting:
+
+```sh
+astra-ctl process list [--filter TEXT] [--sort cpu|mem|pid]
+astra-ctl process search TEXT
+astra-ctl process tree
+astra-ctl process show PID          # /proc status, cgroup, executable, children and limits
+astra-ctl process limits PID
+astra-ctl process zombies | orphans | diagnostics
+sudo astra-ctl process terminate PID [--force] --yes
+sudo astra-ctl process signal PID TERM|KILL|HUP|INT|USR1|USR2|CONT|STOP --yes
+sudo astra-ctl process nice PID VALUE --yes
+sudo astra-ctl process limit PID --nofile N|--nproc N --yes
+sudo astra-ctl process cgroup-set UNIT.service --memory-mib N --cpu-quota-percent N --yes
+
+astra-ctl service list [--filter TEXT]
+astra-ctl service show|deps|boot-info UNIT
+astra-ctl service journal UNIT [LINES]
+astra-ctl service failed
+sudo astra-ctl service start|stop|restart|reload|enable|disable|mask|unmask UNIT [--yes]
+
+astra-ctl network devices
+astra-ctl network connection list|show NAME
+sudo astra-ctl network connection up|down|delete|rename|autoconnect|modify ...
+sudo astra-ctl network profile add NAME --type ethernet|wifi --device DEV [--ssid SSID] --yes
+astra-ctl network wifi list [--rescan yes|no]
+sudo astra-ctl network wifi connect SSID [--ifname DEV] [--password-stdin]
+sudo astra-ctl network wifi disconnect [DEV] | wifi forget NAME --yes
+sudo astra-ctl network diag
+sudo astra-ctl network backup [FILE]
+sudo astra-ctl network restore FILE --yes
+astra-ctl network connectivity [HOST]
+
+astra-ctl package list [--filter TEXT] | search TEXT | show PKG | deps PKG
+astra-ctl package holds | hold PKG --yes | unhold PKG --yes
+astra-ctl package preview install|remove|purge PKG | preview upgrade|full-upgrade
+sudo astra-ctl package install PKG --yes
+sudo astra-ctl package install --local /path/package.deb --yes
+sudo astra-ctl package remove|purge PKG --yes | update | upgrade --yes | full-upgrade --yes | autoremove --yes
+sudo astra-ctl package check | repair
+astra-ctl package repos | validate-repos | signature | cache info | history [COUNT]
+
+sudo astra-ctl config verify
+sudo astra-ctl config backup [--dest DIR] --yes
+sudo astra-ctl config restore FILE --yes
+```
+
+- Process mutations require root, refuse PID 1 and the calling `astra-ctl`
+  process, validate signal names and niceness ranges, verify `renice`/`prlimit`
+  results and terminate only after confirming (SIGTERM waits up to 5 seconds;
+  `--force` sends SIGKILL). `list`/`tree`/`show`/`diagnostics` are read-only and
+  work as a normal user. cgroup limits use systemd properties on loaded
+  service/scope/slice units.
+- Service actions call `systemctl` directly, validate unit names and require
+  `--yes` (or interactive confirmation) for stop/restart/reload/disable/mask.
+  Failed-service diagnostics show exit status and recent journal lines.
+- Network profile changes use `nmcli` argv (no shell), validate IPv4/IPv6 CIDR,
+  gateways, routes and DNS lists, and only reconnect a profile that is currently
+  active. Wi-Fi passwords are read from stdin (`--password-stdin`) and piped to
+  `nmcli --ask`; they never appear in argv, output, diagnostics or UI state.
+  `network backup` stores root-only `/etc/NetworkManager/system-connections`,
+  `conf.d` and `/etc/resolv.conf` in a mode-0600 archive; `network restore`
+  validates archive paths and entry types, takes a pre-restore safety backup,
+  restarts NetworkManager and rolls back if it does not become active.
+  Diagnostics never request secret fields from `nmcli` (`-s`/`--show-secrets`).
+- Package mutations refuse to run while a package-manager lock is held, check
+  free space on `/`, never bypass APT/DPKG, verify the resulting package state
+  after install/purge and verify hold/unhold state. `repair` uses the same
+  lock-aware recovery as `astra-ctl repair`. Repository listing redacts URL
+  credentials, validation checks `.list`/`.sources` syntax and signature
+  diagnostics inspect keyrings, `Signed-By` references and APT verification
+  settings. `install --local FILE.deb` installs a local package with the same
+  safeguards.
+- `config verify` detects incomplete first-boot setup, dpkg audit problems,
+  missing APT sources/boot files, malformed crypttab entries, failed units and
+  fstab validation failures. `config backup` covers fstab, crypttab, GRUB
+  defaults, hostname/hosts, APT sources, NetworkManager profiles, mdadm config
+  and Astra sysctl settings in a root-only mode-0600 archive. `--dest DIR`
+  accepts only a directory under `/mnt`, `/media`, `/run/media` or another
+  mounted filesystem (never `/`, `/proc`, `/sys`, `/dev`, `/boot`, `/etc` or
+  `/usr`), allowing off-disk backups without ever formatting or overwriting a
+  device. `config restore` validates archive paths and entry types, creates a
+  pre-restore safety backup, stages each file atomically and rolls back on
+  failure.
+- Background TUI jobs run in their own process group. `Esc` or `Ctrl+C` during
+  a job sends SIGTERM to the group, follows with SIGKILL after 2 seconds if
+  still running, shows a cancelled result and returns to the TUI. Both QEMU
+  `install.sh` runs (amd64 BIOS/UEFI and arm64 UEFI) execute the CLI subsystem
+  tests and serial-driven TUI process/service/network/package/maintenance/
+  cancellation workflows; Wi-Fi association hardware and physical NICs remain
+  unverified.
+
 ### Bootloader repair (`astra-boot-repair`)
 
 From an Astra OS live session with the installed disk attached:
@@ -841,7 +961,7 @@ the initramfs at every boot; losing it makes the encrypted root inaccessible
 
 #### TPM2 automatic unlock (evaluated, not implemented)
 
-TPM2 automatic unlock is **evaluated but not implemented** in Cycles 1–9; no
+TPM2 automatic unlock is **evaluated but not implemented** in Cycles 1–10; no
 TPM2 keyslot is enrolled by the installer and no `tpm2-tools` dependency is
 added. The LUKS2 passphrase prompt remains the only supported unlock path.
 Debian `systemd-cryptenroll`/TPM2 would require a TPM 2.0 device, TPM2 TSS
