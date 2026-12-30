@@ -45,6 +45,15 @@ brn_cleanup_ok() {
   return 0
 }
 
+brn_wait_cleanup_ok() {
+  local mnt="${1:-/mnt/astra-boot-repair}" i
+  for i in $(seq 1 20); do
+    if brn_cleanup_ok "$mnt" >/dev/null 2>&1; then return 0; fi
+    sleep 0.25
+  done
+  return 1
+}
+
 brn_unlock_baseline() {
   local key="$1" luks="$2"
   cryptsetup open --type luks --key-file "$key" "$luks" cryptroot >/dev/null 2>&1 || return 1
@@ -86,7 +95,7 @@ run_boot_repair_negative() {
   if [ "$rc" -ne 0 ] && grep -q 'ASTRA-BOOT-REPAIR: FAIL reason=' "$logdir/wrong-disk.log" \
       && grep -q 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/wrong-disk.log" \
       && grep -q 'no Astra OS root filesystem found' "$logdir/wrong-disk.log" \
-      && brn_cleanup_ok "$mnt" >/dev/null; then
+      && brn_wait_cleanup_ok "$mnt"; then
     echo "ASTRA-BOOT-REPAIR-NEGATIVE: PASS case=wrong-target-disk disk=$unrelated preserved=yes"
   else
     failures=$((failures + 1)); echo "ASTRA-BOOT-REPAIR-NEGATIVE: FAIL case=wrong-target-disk rc=$rc"
@@ -99,7 +108,7 @@ run_boot_repair_negative() {
   if [ "$rc" -ne 0 ] && grep -q 'ASTRA-BOOT-REPAIR: FAIL reason=' "$logdir/wrong-root.log" \
       && grep -q 'not an Astra OS root partition' "$logdir/wrong-root.log" \
       && grep -q 'FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/wrong-root.log" \
-      && brn_cleanup_ok "$mnt" >/dev/null; then
+      && brn_wait_cleanup_ok "$mnt"; then
     echo "ASTRA-BOOT-REPAIR-NEGATIVE: PASS case=wrong-root-partition device=${disk}1"
   else
     failures=$((failures + 1)); echo "ASTRA-BOOT-REPAIR-NEGATIVE: FAIL case=wrong-root-partition rc=$rc"
@@ -130,7 +139,7 @@ run_boot_repair_negative() {
       if [ "$rc" -ne 0 ] && grep -q 'ASTRA-BOOT-REPAIR: FAIL reason=' "$logdir/incomplete-vg.log" \
           && grep -Eq 'missing physical volumes|incomplete VG|no usable LVM volume group|no active logical volume' "$logdir/incomplete-vg.log" \
           && grep -q 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/incomplete-vg.log" \
-          && brn_cleanup_ok "$mnt" >/dev/null; then
+          && brn_wait_cleanup_ok "$mnt"; then
         echo "ASTRA-BOOT-REPAIR-NEGATIVE: PASS case=incomplete-vg disk=$fixture diagnostics=yes cleanup=clean"
       else
         failures=$((failures + 1)); echo "ASTRA-BOOT-REPAIR-NEGATIVE: FAIL case=incomplete-vg rc=$rc"
@@ -159,7 +168,7 @@ run_boot_repair_negative() {
     astra-boot-repair --disk "$disk" --key-file "$keyfile" --yes >"$logdir/crypttab.log" 2>&1 || rc=$?
     if [ "$rc" -eq 0 ] && grep -q 'ASTRA-BOOT-REPAIR: PASS .*layout=luks-lvm' "$logdir/crypttab.log" \
         && grep -q 'ASTRA-BOOT-REPAIR: BACKUP file=/etc/crypttab' "$logdir/crypttab.log" \
-        && brn_cleanup_ok "$mnt" >/dev/null; then
+        && brn_wait_cleanup_ok "$mnt"; then
       if brn_unlock_baseline "$keyfile" "$luks_part" && mount /dev/mapper/astra-root "$rootmnt"; then
         if grep -q '^cryptroot UUID='"$luks_uuid"' none luks,initramfs' "$rootmnt/etc/crypttab" \
             && grep -q '/etc/astra-missing.key' "$rootmnt/etc/crypttab.astra-boot-repair.bak"; then
@@ -187,7 +196,7 @@ run_boot_repair_negative() {
   if [ "$rc" -ne 0 ] && grep -q 'ASTRA-BOOT-REPAIR: FAIL reason=' "$logdir/wrong-key.log" \
       && grep -q 'cannot unlock LUKS container' "$logdir/wrong-key.log" \
       && grep -q 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/wrong-key.log" \
-      && brn_cleanup_ok "$mnt" >/dev/null; then
+      && brn_wait_cleanup_ok "$mnt"; then
     grep -m1 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/wrong-key.log" || true
     echo "ASTRA-BOOT-REPAIR-NEGATIVE: PASS case=wrong-key-or-missing-encrypted-device diagnostics=yes cleanup=clean"
   else
@@ -211,7 +220,7 @@ run_boot_repair_negative() {
     astra-boot-repair --disk "$disk" --key-file "$keyfile" --yes >"$logdir/boot-config.log" 2>&1 || rc=$?
     if [ "$rc" -eq 0 ] && grep -q 'ASTRA-BOOT-REPAIR: PASS ' "$logdir/boot-config.log" \
         && grep -q 'ASTRA-BOOT-REPAIR: BACKUP file=/boot/grub/grub.cfg' "$logdir/boot-config.log" \
-        && brn_cleanup_ok "$mnt" >/dev/null; then
+        && brn_wait_cleanup_ok "$mnt"; then
       bootmnt="$(mktemp -d /tmp/astra-neg-boot.XXXXXX)"
       if mount "$boot_part" "$bootmnt"; then
         if grep -q 'damaged grub configuration fixture' "$bootmnt/grub/grub.cfg.astra-boot-repair.bak" \
@@ -256,7 +265,7 @@ run_boot_repair_negative() {
       && grep -q 'ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=started' "$logdir/interrupt.log" \
       && grep -q 'ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete' "$logdir/interrupt.log" \
       && [ "$rc" -eq 0 ] && grep -q 'ASTRA-BOOT-REPAIR: PASS ' "$logdir/after-interrupt.log" \
-      && brn_cleanup_ok "$mnt" >/dev/null; then
+      && brn_wait_cleanup_ok "$mnt"; then
     grep -m1 'ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete' "$logdir/interrupt.log" || true
     echo "ASTRA-BOOT-REPAIR-NEGATIVE: PASS case=interrupted-and-retry interrupted=yes cleanup=clean retry=pass"
   else

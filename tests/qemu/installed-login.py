@@ -1206,7 +1206,7 @@ def run_system_management_tests(child):
     capture_marker_path(child, "/tmp/astra10-config-backup.out", "/tmp/astra10-config-backup.path", "file")
     sh(child, "sudo -n test -s \"$(cat /tmp/astra10-config-backup.path)\" && test \"$(sudo -n stat -c %a \"$(cat /tmp/astra10-config-backup.path)\")\" = 600")
     expect_cli_failure(child, "sudo -n astra-ctl config backup --dest /opt --yes", "/tmp/astra10-config-baddest.out", "unsafe backup destination")
-    sh(child, "sudo -n mkdir -p /mnt/astra-backup-test && sudo -n mount -t tmpfs tmpfs /mnt/astra-backup-test")
+    sh(child, "sudo -n mkdir -p /mnt/astra-backup-test && sudo -n mount -t tmpfs tmpfs /mnt/astra-backup-test && sudo -n chmod 0755 /mnt/astra-backup-test")
     sh(child, "grep -q ' /mnt/astra-backup-test ' /proc/mounts")
     sh(child, "sudo -n astra-ctl config backup --dest /mnt/astra-backup-test --yes > /tmp/astra10-config-offdisk.out")
     sh(child, "grep -q 'ASTRA-CONFIG-BACKUP: PASS file=/mnt/astra-backup-test/' /tmp/astra10-config-offdisk.out")
