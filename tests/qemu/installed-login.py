@@ -1411,6 +1411,10 @@ def run_tui_system_tests(child):
     guest_write_file(child, "/run/systemd/system/astra-cycle10-test.service", test_unit, root=True)
     guest_write_file(child, "/run/systemd/system/astra-cycle10-cancel.service", cancel_unit, root=True)
     sh(child, "sudo -n systemctl daemon-reload")
+    # Enabled units are referenced by multi-user.target and therefore stay in
+    # systemd's loaded unit table (list-units --all) while inactive.
+    sh(child, "sudo -n systemctl enable astra-cycle10-test.service >/dev/null 2>&1")
+    sh(child, "sudo -n systemctl daemon-reload")
     guest_build_test_deb(child, "astra-cycle10-tuipkg")
     sh(child, "sudo -n dpkg -i /tmp/astra-cycle10-tuipkg.deb")
     sh(child, "dpkg-query -W -f='${Status}' astra-cycle10-tuipkg | grep -q 'install ok installed'")
@@ -1592,6 +1596,7 @@ def run_tui_system_tests(child):
     # Cleanup disposable TUI fixtures.
     sh(child, "sudo -n systemctl stop astra-cycle10-cancel.service astra-cycle10-test.service >/dev/null 2>&1 || true")
     sh(child, "sudo -n systemctl reset-failed astra-cycle10-cancel.service astra-cycle10-test.service 2>/dev/null || true")
+    sh(child, "sudo -n systemctl disable astra-cycle10-test.service >/dev/null 2>&1 || true")
     sh(child, "sudo -n rm -f /run/systemd/system/astra-cycle10-test.service /run/systemd/system/astra-cycle10-cancel.service")
     sh(child, "sudo -n rm -rf /run/systemd/system.control/astra-cycle10-test.service.d /run/systemd/system.control/astra-cycle10-cancel.service.d")
     sh(child, "sudo -n systemctl daemon-reload")
