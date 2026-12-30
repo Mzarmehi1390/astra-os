@@ -1581,7 +1581,7 @@ def run_tui_system_tests(child):
     child.send("\r")
     tui_run_job_done(child)
     tui_quit(child)
-    sh(child, "ls /var/backups/astra/config/astra-config-*.tar >/dev/null 2>&1")
+    sh(child, "sudo -n find /var/backups/astra/config -maxdepth 1 -type f -name 'astra-config-*.tar' | grep -q .")
 
     tui_open_child(child)
     child.send("8")
