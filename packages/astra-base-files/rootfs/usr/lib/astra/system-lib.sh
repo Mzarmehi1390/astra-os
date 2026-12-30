@@ -1287,24 +1287,26 @@ system_network_restore_apply() {
     rm -rf "$tmp"
     return 1
   fi
+  # A network backup represents the complete saved-profile set: replace the
+  # managed directories (absence in the archive means no saved profiles/overrides).
+  install -d -m 0700 /etc/NetworkManager/system-connections || { rm -rf "$tmp"; return 1; }
+  find /etc/NetworkManager/system-connections -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
   if [ -d "$tmp/etc/NetworkManager/system-connections" ]; then
-    install -d -m 0700 /etc/NetworkManager/system-connections || { rm -rf "$tmp"; return 1; }
-    find /etc/NetworkManager/system-connections -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
     if ! cp -a "$tmp/etc/NetworkManager/system-connections/." /etc/NetworkManager/system-connections/; then
       rm -rf "$tmp"; return 1
     fi
-    find /etc/NetworkManager/system-connections -type f -exec chown root:root {} + 2>/dev/null || true
-    find /etc/NetworkManager/system-connections -type f -exec chmod 0600 {} + 2>/dev/null || true
-    chown root:root /etc/NetworkManager/system-connections 2>/dev/null || true
-    chmod 0700 /etc/NetworkManager/system-connections 2>/dev/null || true
   fi
+  find /etc/NetworkManager/system-connections -type f -exec chown root:root {} + 2>/dev/null || true
+  find /etc/NetworkManager/system-connections -type f -exec chmod 0600 {} + 2>/dev/null || true
+  chown root:root /etc/NetworkManager/system-connections 2>/dev/null || true
+  chmod 0700 /etc/NetworkManager/system-connections 2>/dev/null || true
+  install -d -m 0755 /etc/NetworkManager/conf.d || { rm -rf "$tmp"; return 1; }
+  find /etc/NetworkManager/conf.d -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
   if [ -d "$tmp/etc/NetworkManager/conf.d" ]; then
-    install -d -m 0755 /etc/NetworkManager/conf.d || { rm -rf "$tmp"; return 1; }
-    find /etc/NetworkManager/conf.d -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
     cp -a "$tmp/etc/NetworkManager/conf.d/." /etc/NetworkManager/conf.d/ || { rm -rf "$tmp"; return 1; }
-    find /etc/NetworkManager/conf.d -type f -exec chown root:root {} + 2>/dev/null || true
-    find /etc/NetworkManager/conf.d -type f -exec chmod 0644 {} + 2>/dev/null || true
   fi
+  find /etc/NetworkManager/conf.d -type f -exec chown root:root {} + 2>/dev/null || true
+  find /etc/NetworkManager/conf.d -type f -exec chmod 0644 {} + 2>/dev/null || true
   if [ -f "$tmp/etc/resolv.conf" ]; then
     cp -a "$tmp/etc/resolv.conf" /tmp/.astra-resolv-restore.$$ && mv -f /tmp/.astra-resolv-restore.$$ /etc/resolv.conf || { rm -rf "$tmp"; return 1; }
   fi
@@ -1587,8 +1589,11 @@ system_package_cli() {
       if [ -n "$local_deb" ]; then
         if ! DEBIAN_FRONTEND=noninteractive apt-get install -y \
           -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$local_deb"; then
-          echo "ASTRA-PACKAGE: FAIL action=$sub package=$pkg reason=local-install"
-          return 1
+          echo "WARN apt-get could not resolve the local install; trying dpkg -i (dependencies must already be installed)" >&2
+          if ! dpkg -i "$local_deb"; then
+            echo "ASTRA-PACKAGE: FAIL action=$sub package=$pkg reason=local-install"
+            return 1
+          fi
         fi
       elif ! DEBIAN_FRONTEND=noninteractive apt-get "$sub" -y \
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$pkg"; then

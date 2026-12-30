@@ -1178,7 +1178,7 @@ def run_system_management_tests(child):
 
     # ---- Configuration recovery ----
     sh(child, "sudo -n astra-ctl config verify", expect_output=r"ASTRA-CONFIG-VERIFY: PASS")
-    sh(child, "sudo -n touch /etc/astra/first-boot")
+    sh(child, "sudo -n mkdir -p /etc/astra && sudo -n touch /etc/astra/first-boot")
     expect_cli_failure(child, "sudo -n astra-ctl config verify", "/tmp/astra10-config-incomplete.out", "first-boot setup is incomplete")
     sh(child, "sudo -n rm -f /etc/astra/first-boot")
     sh(child, "sudo -n astra-ctl config verify", expect_output=r"ASTRA-CONFIG-VERIFY: PASS")
