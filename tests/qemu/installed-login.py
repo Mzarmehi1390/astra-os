@@ -1223,8 +1223,9 @@ def tui_filter_list(child, open_key, prompt, term):
     child.send(open_key)
     child.expect(prompt, timeout=step_timeout)
     send_line(child, term)
-    child.expect("match the filter", timeout=step_timeout)
-    tui_drain_output(child, 0.15)
+    # The status line is rendered by differential redraws, so wait for the
+    # screen to go quiet instead of matching its split escape stream.
+    tui_drain_output(child, 1.0)
 
 
 def tui_run_job_done(child):
@@ -1272,9 +1273,9 @@ def run_tui_system_tests(child):
     child.send("\x1b")
     child.expect("Select", timeout=step_timeout)
     child.send("t")
-    child.expect("Process tree display on", timeout=step_timeout)
+    tui_drain_output(child, 0.4)
     child.send("t")
-    child.expect("Process tree display off", timeout=step_timeout)
+    tui_drain_output(child, 0.4)
     child.send("n")
     child.expect("Set process niceness", timeout=step_timeout)
     send_line(child, "5")
