@@ -341,15 +341,14 @@ for marker in \
   'ASTRA-PROCESS: PASS action=diagnostics' \
   'ASTRA-SERVICE: PASS action=list' \
   'ASTRA-SERVICE: PASS action=failed' \
-  'ASTRA-SERVICE: PASS action=reload' \
+  'ASTRA-SERVICE: PASS action=$sub unit=' \
   'ASTRA-NETWORK: PASS action=wifi-connect' \
   'ASTRA-NETWORK: PASS action=connection-modify' \
   'ASTRA-NETWORK: PASS action=profile-add' \
   'ASTRA-NETWORK-BACKUP: PASS' \
   'ASTRA-NETWORK-RESTORE: PASS' \
-  'ASTRA-PACKAGE: PASS action=install' \
-  'ASTRA-PACKAGE: PASS action=purge' \
-  'ASTRA-PACKAGE: PASS action=hold' \
+  'ASTRA-PACKAGE: PASS action=$sub package=' \
+  'ASTRA-PACKAGE: FAIL action=$sub package=$pkg reason=local-install' \
   'ASTRA-PACKAGE: PASS action=validate-repos' \
   'ASTRA-PACKAGE: PASS action=signature' \
   'ASTRA-CONFIG-VERIFY: PASS' \
