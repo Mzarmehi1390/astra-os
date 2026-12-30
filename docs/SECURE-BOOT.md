@@ -1,6 +1,6 @@
 # Astra OS Secure Boot Status
 
-## Summary (Cycle 8)
+## Summary (Cycle 9)
 
 Secure Boot uses **upstream Debian signed components only**: the
 Microsoft-signed Debian shim (`shim-signed`), Debian-signed GRUB
@@ -18,10 +18,11 @@ signed chain.
 | arm64 live ISO | **QEMU-verified** (Cycle 4) | Live ISO built with `shimaa64.efi.signed` + signed arm64 GRUB; boots under AAVMF Secure Boot enforcement (`SecureBoot=1`) and passes live selftest |
 | arm64 portable USB | **QEMU-verified** (Cycle 4) | Same signed arm64 chain and signed removable fallback loader under AAVMF Secure Boot with fresh NVRAM |
 | amd64 Secure Boot + encrypted `luks-lvm` root | **QEMU-verified** (Cycle 8) | Installed signed-chain LUKS+LVM system with separate `/boot` boots under OVMF Secure Boot enforcement with fresh Microsoft-keyed NVRAM, prompts for and accepts the LUKS2 passphrase in initramfs, verifies `SecureBoot=1`, signed shim presence, LVM/crypttab/mapper/health checks |
-| arm64 encrypted root (`lvm`, `luks`, `luks-lvm`) | **QEMU-verified without Secure Boot enforcement** (Cycle 8) | Separate `/boot` + ESP layout and initramfs unlock verified under normal AAVMF firmware with Secure Boot off; arm64 Secure Boot combined with encrypted root and arm64 boot repair/RAID persistence are not separately run |
+| arm64 Secure Boot + encrypted `luks-lvm` root | **QEMU-verified** (Cycle 9) | Installed signed-chain LUKS+LVM system with separate `/boot` boots under AAVMF Secure Boot enforcement with fresh Microsoft-keyed NVRAM, prompts for and accepts the LUKS2 passphrase in initramfs, verifies `SecureBoot=1`, signed arm64 shim presence, LVM/crypttab/mapper/health checks |
+| arm64 encrypted root (`lvm`, `luks`, `luks-lvm`) | **QEMU-verified** (Cycle 8/9) | Separate `/boot` + ESP layout and initramfs unlock verified for all three layouts under normal AAVMF firmware; `luks-lvm` also verified under AAVMF Secure Boot enforcement (Cycle 9). Advanced boot repair and RAID persistence now also run on arm64 (see [TESTING.md](TESTING.md)) |
 | Physical hardware (both architectures) | **Physically unverified** | No physical machine was tested; firmware key databases, boot order and vendor quirks vary. Secure Boot + encrypted root physical behavior is also unverified. See [HARDWARE-TESTING.md](HARDWARE-TESTING.md) |
 
-The final Cycle 8 CI run evidence (jobs, commit, checks) is recorded in
+The final Cycle 9 CI run evidence (jobs, commit, checks) is recorded in
 [TESTING.md](TESTING.md); only QEMU evidence exists so far.
 
 ## Live ISO EFI structure (amd64 and arm64)
@@ -70,11 +71,16 @@ architectures, and the build fails if live-build does not report
    finds the signed sources in the installed target and no conflicting
    `/EFI/debian/grub.cfg`; its PASS line includes `chain=signed`. UEFI recovery
    tests assert this for every repaired scenario, including missing
-   kernel/initramfs restoration from the matching live system, and Cycle 8
-   extends it to separate `/boot`, LVM, LUKS and LUKS+LVM layouts with unsigned/
+   kernel/initramfs restoration from the matching live system, and Cycle 8/9
+   extend it to separate `/boot`, LVM, LUKS and LUKS+LVM layouts with unsigned/
    signed chain restoration, keyless crypttab repair and `lsinitramfs` content
-   verification. Persistent changes require `--yes` or interactive confirmation;
-   cancellations leave Secure Boot/GRUB files unchanged.
+   verification. Existing grub.cfg/early EFI configs are copied to
+   `.astra-boot-repair.bak` (logged as `ASTRA-BOOT-REPAIR: BACKUP`) before
+   overwrite; invalid crypttabs are backed up before rebuild. `INT`/`TERM`/`HUP`
+   traps clean up mounts/activation and report interrupted completion; an
+   interrupted repair followed by repeated successful repairs is QEMU-tested.
+   Persistent changes require `--yes` or interactive confirmation; cancellations
+   leave Secure Boot/GRUB files unchanged. Backups stay on the target disk.
 5. **Other-OS compatibility**: if an existing `/EFI/debian/grub.cfg` is present
    (for example an existing Debian installation in the dual-boot fixture), the
    installer preserves it and uses the unsigned `EFI/astra` chain so existing
@@ -103,15 +109,16 @@ architectures, and the build fails if live-build does not report
 - `tests/qemu/portable.sh` with `SECUREBOOT=1` on amd64 and arm64: portable USB
   install and staged-persistence rounds booted under Secure Boot with fresh
   NVRAM (signed removable fallback loader).
-- `tests/qemu/encrypted-root.sh` with `ASTRA_SECUREBOOT=1` on amd64
+- `tests/qemu/encrypted-root.sh` with `ASTRA_SECUREBOOT=1` on amd64 and arm64
   (`luks-lvm` only): signed-chain LUKS+LVM installation with separate `/boot`
-  and ESP, then boot under OVMF Secure Boot enforcement with fresh
-  Microsoft-keyed NVRAM, verifying `SecureBoot=1`, `/boot/efi/EFI/astra/shimx64.efi`,
-  initramfs passphrase unlock, LVM/crypttab/mapper/health checks.
+  and ESP, then boot under OVMF/AAVMF Secure Boot enforcement with fresh
+  Microsoft-keyed NVRAM, verifying `SecureBoot=1`, the signed shim
+  (`shimx64.efi`/`shimaa64.efi`), initramfs passphrase unlock,
+  LVM/crypttab/mapper/health checks.
 - `tests/qemu/encrypted-root.sh` on arm64 (`lvm`, `luks`, `luks-lvm`) with
   normal AAVMF firmware (Secure Boot off): installs and boots each layout and
-  verifies initramfs unlock and separate `/boot`. Secure Boot enforcement was
-  not combined with encrypted root on arm64 in Cycle 8.
+  verifies initramfs unlock and separate `/boot`; `luks-lvm` is additionally
+  verified under Secure Boot enforcement above.
 - Ordinary non-enforced UEFI runs (BIOS/UEFI live, install, dual-boot, LVM,
   Windows-like fixture, recovery, disposable-disk storage and GRUB recovery
   entry boot selection) continue to exercise the same signed chain where
@@ -126,11 +133,19 @@ architectures, and the build fails if live-build does not report
 - Physical firmware Secure Boot acceptance and variable behavior are
   unverified; firmware with non-standard key databases may reject the shim.
   Secure Boot combined with an encrypted root is QEMU-verified on amd64
-  (`luks-lvm`) only; arm64 Secure Boot + encrypted root and arm64 boot repair/
-  RAID persistence are not separately run.
+  (OVMF) and arm64 (AAVMF) for `luks-lvm` only; arm64 advanced boot repair runs
+  on the representative `luks-lvm` layout and RAID persistence now runs on
+  arm64 UEFI; physical firmware/storage remains unverified.
 - No TPM or automatic trusted-unlock mechanism is implemented or claimed; LUKS
   unlock requires the passphrase on the physical console, and Secure Boot does
-  not protect the encrypted root contents or the passphrase itself.
+  not protect the encrypted root contents or the passphrase itself. TPM2
+  automatic unlock was evaluated in Cycle 9 and deliberately left unimplemented
+  and not default-enabled: it needs TPM2 initramfs userspace, a PCR policy tied
+  to Secure Boot/firmware state, recovery passphrase keyslot handling,
+  re-enrollment after firmware/Secure Boot changes, explicit opt-in
+  configuration and `swtpm`/AAVMF/OVMF validation. See
+  [SECURITY.md](SECURITY.md) for the full TPM2 evaluation and future opt-in
+  design.
 - No custom signing workflow: custom kernels/GRUB must be signed with a key
   trusted by the firmware/key database to boot under enforcement.
 - Existing `/EFI/debian/grub.cfg` dual-boot fallback is unsigned (see above).
@@ -166,11 +181,12 @@ Compatibility and verification status:
   and `luks-lvm` install+boot QEMU-verified on amd64 UEFI, including advanced
   boot repair (separate `/boot` damage, crypttab rebuild, initramfs content
   verification and signed-chain restoration).
-- **arm64 Secure Boot**: standard-layout signed chain remains QEMU-verified.
-  arm64 encrypted-root (`lvm`, `luks`, `luks-lvm`) is QEMU-verified with normal
-  AAVMF firmware (Secure Boot off); Secure Boot combined with encrypted root is
-  not separately QEMU-verified on arm64. arm64 boot repair/RAID persistence are
-  also not separately QEMU-verified.
+- **arm64 Secure Boot**: standard-layout signed chain is QEMU-verified; Cycle 9
+  additionally verifies signed-chain `luks-lvm` under AAVMF Secure Boot
+  enforcement with fresh Microsoft-keyed NVRAM (initramfs unlock, signed shim,
+  LVM/crypttab/mapper/health checks). arm64 encrypted-root (`lvm`, `luks`,
+  `luks-lvm`) is QEMU-verified without enforcement as well; arm64 boot repair
+  (`luks-lvm`) and RAID persistence are QEMU-verified in Cycle 9.
 - **Physical firmware**: unverified on both architectures. No TPM/automatic
   trusted unlock is implemented or claimed; the passphrase is entered on the
   physical console at boot.

@@ -12,9 +12,10 @@ LUKS keyslots and header backup/restore, LVM creation/resize/metadata recovery,
 RAID management and persistent boot assembly, encrypted-root installation on
 amd64 and arm64, account-database backup/restore),
 signed Secure Boot live/installed/portable chains for amd64 and arm64 and
-Secure Boot with an encrypted root on amd64 (QEMU-verified; physical hardware
-unverified), redacted machine-readable hardware diagnostics and reproducible
-QEMU validation.
+Secure Boot with an encrypted root on amd64 and arm64 (QEMU-verified; physical
+hardware unverified), TPM2 automatic-unlock evaluation (manual passphrase
+retained; not implemented), redacted machine-readable hardware diagnostics and
+reproducible QEMU validation.
 
 Astra OS has **no desktop environment, no X11 and no Wayland**. It boots to a
 fast console: `systemd` manages the system, NetworkManager manages networking,
@@ -39,7 +40,7 @@ and from normal getty logins on `tty2` and above.
 | Management CLI | `astra-ctl` (including redacted human and `--machine` `hwinfo` hardware reports, `boot-status`, `storage` status/recover/fstab/fsck/mkfs/swap/partition/lvm/luks/raid including `raid save-config|validate-config`, `network status|repair`, local `user` management/audit plus `user backup|backups|restore`, and package repair with lock detection), `astra-selftest`, `astra-autotest` (including failure-injection, preflight-failure, crypttab-damage and LUKS boot-repair test actions), `astra-persistence`, `astra-bench` (standardized multi-sample metrics with explicit boot-time status), `astra-firstboot`, `astra-network-test`, `astra-boot-repair` |
 | First boot & recovery | One-time `astra-firstboot` setup wizard (interactive and unattended); health checks and user/fstab/boot/storage consistency audits, diagnostic reports, package/boot repair, GRUB single-user recovery shell entry QEMU-boot-tested via `grub-reboot`, validated fstab backup/rollback, filesystem repair verification, account-database backup and guarded restore, structured `storage recover` diagnostics (root layout, missing devices, safe operations, manual interventions, backup requirements), BIOS+UEFI and advanced-layout recovery evidence, persistent logs and recovery guidance |
 | Packaging | Native `.deb` packages: `astra-base-files`, `astra-tui`, `astra-installer`; runtime storage operations reuse Debian `lvm2`, `cryptsetup-bin`/`cryptsetup-initramfs`, `mdadm`, `xfsprogs`, `btrfs-progs` (LVM/RAID monitoring services disabled). One lightweight enabled oneshot unit, `astra-raid-assemble.service`, assembles only arrays listed in the Astra managed block of `/etc/mdadm/mdadm.conf` at boot and exits immediately when unconfigured |
-| Automation | GitHub Actions: unit tests, security audit, ShellCheck, amd64/arm64 ISO builds with `uefi_secure_boot=enabled` metadata, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM+activation/Secure-Boot (amd64+arm64)/benchmark tests, BIOS+UEFI bootloader recovery and advanced storage boot repair, disposable-disk storage safety/recovery fixtures including LVM lifecycle/metadata, LUKS keyslots/header, RAID lifecycle/boot persistence and filesystem coverage, encrypted-root install+boot with initramfs unlock on amd64 and arm64 (`lvm`, `luks`, `luks-lvm`), Secure Boot encrypted-root (`luks-lvm`) on amd64, installer failure injection/rollback across nine stages plus preflight failures, interactive TUI storage workflow checks, and GRUB recovery-entry boot selection |
+| Automation | GitHub Actions: unit tests, security audit, ShellCheck, amd64/arm64 ISO builds with `uefi_secure_boot=enabled` metadata, release integrity, QEMU live/install/persistence/portable-USB/network/dual-boot/Windows-like/LVM+activation/Secure-Boot (amd64+arm64)/benchmark tests, BIOS+UEFI bootloader recovery and advanced storage boot repair, disposable-disk storage safety/recovery fixtures including LVM lifecycle/metadata, LUKS keyslots/header, RAID lifecycle/rebuild and filesystem coverage, encrypted-root install+boot with initramfs unlock on amd64 and arm64 (`lvm`, `luks`, `luks-lvm`), Secure Boot encrypted-root (`luks-lvm`) on amd64 and arm64, installer failure injection/rollback across all layouts and nine stages plus preflight failures, interactive TUI destructive storage workflows, and GRUB recovery-entry boot selection |
 
 ## Storage safety summary
 
@@ -81,14 +82,18 @@ and from normal getty logins on `tty2` and above.
   warn; no key file is stored on the installed disk.
 - **RAID:** explicit create/assemble/stop plus status/diagnose/detail/members;
   create and assemble refuse system-disk members and unknown/mismatched UUIDs;
-  assemble requires an explicit UUID and member list; degraded arrays, failed
-  member slots and rebuild progress are diagnosed. `raid save-config --yes`
-  writes active arrays to the Astra managed block of `/etc/mdadm/mdadm.conf`
-  (validated, backup retained); `raid validate-config [--file FILE]` checks the
-  block. At boot `astra-raid-assemble.service` assembles only configured UUIDs
-  when all configured members are visible: a missing member leaves the array
-  inactive with an explicit log instead of silently starting it degraded, and
-  unknown arrays are never assembled. No destructive RAID repair is automated.
+  assemble requires an explicit UUID and member list and rejects incomplete
+  lists without `--degraded`; degraded arrays, failed member slots and rebuild
+  progress are diagnosed. `raid save-config --yes` writes active arrays to the
+  Astra managed block of `/etc/mdadm/mdadm.conf` (validated, timestamped backup
+  retained; corrupted-config recovery tested); `raid validate-config [--file
+  FILE]` checks the block. At boot `astra-raid-assemble.service` assembles only
+  configured UUIDs when all configured members are visible: a missing member
+  leaves the array inactive with an explicit log instead of silently starting
+  it degraded, and unknown arrays are never assembled. Disposable QEMU tests
+  cover member failure/removal, degraded-mode data mount, re-add/rebuild and
+  post-rebuild data integrity; there is no Astra automated replace-member/
+  hot-spare command and no destructive RAID repair is automated.
 - **Installer layouts:** `standard` (existing ext4 root), `lvm` (separate
   `/boot`, VG `astra`, LV root), `luks` (separate `/boot`, LUKS2 root unlocked
   at boot via initramfs prompt), `luks-lvm` (separate `/boot`, LUKS2 -> LVM ->
@@ -115,15 +120,28 @@ and from normal getty logins on `tty2` and above.
   VGs refused), unlocks a LUKS root with `--key-file` or interactively, repairs
   a missing/wrong keyless crypttab, regenerates and verifies initramfs contents,
   restores missing kernel/initramfs and the signed UEFI chain, and requires
-  `--yes` or an interactive `y` confirmation before persistent changes.
-- **Testing:** QEMU fixtures use disposable disks only (including `/dev/vdb`
-  and loop images); host storage is never modified. Cycle 8 QEMU validates
-  encrypted/LVM-root (`lvm`, `luks`, `luks-lvm`) install+boot on amd64 and
-  arm64 UEFI, Secure Boot with an encrypted `luks-lvm` root on amd64 UEFI,
-  installer failure injection/rollback, advanced boot repair per layout, RAID
-  configuration persistence/missing-member/restored-member boot behavior, and
-  interactive TUI storage workflows. arm64 Secure Boot combined with an
-  encrypted root is not run, and physical storage/hardware remains unverified.
+  `--yes` or an interactive `y` confirmation before persistent changes. Before
+  overwriting grub.cfg or early signed EFI config (and invalid crypttab), it
+  keeps recoverable `.astra-boot-repair.bak` copies; INT/TERM/HUP traps clean up
+  mounts/activation on interruption and repeated repair after an interrupted run
+  is QEMU-tested. Installer failure injection covers standard, LVM, LUKS and
+  LUKS+LVM layouts stage by stage plus preflight space/ESP failures, and TUI
+  destructive storage confirmations/cancellations are exercised over serial
+  with real device-state and secret-leak checks.
+- **Testing:** QEMU fixtures use disposable disks only (including `/dev/vdb`,
+  `/dev/vdc` and loop images); host storage is never modified. Cycle 9 QEMU
+  validates encrypted/LVM-root (`lvm`, `luks`, `luks-lvm`) install+boot on
+  amd64 and arm64 UEFI, Secure Boot with an encrypted `luks-lvm` root on both
+  amd64 (OVMF) and arm64 (AAVMF) with fresh Microsoft-keyed NVRAM, installer
+  failure injection across `standard`/`lvm`/`luks`/`luks-lvm` plus preflight
+  failures, advanced boot repair per layout (invalid crypttab, interrupted/
+  repeated LVM repair, backups) including arm64 `luks-lvm`, RAID configuration
+  backup/corruption recovery, degraded data, member rebuild and
+  missing/restored-member boot on amd64 and arm64, arm64 disposable-disk
+  storage coverage, and TUI destructive confirmations/cancellations, LUKS/RAID/
+  LVM jobs, failed-job return and transcript secret hygiene over serial on both
+  architectures. TPM2 automatic unlock remains evaluated but unimplemented
+  (manual LUKS2 passphrase only); physical storage/hardware remains unverified.
 
 ## Repository layout
 
@@ -206,19 +224,22 @@ bash tests/unit/test-core.sh
 
 The status of each capability — compiled, built, boot-tested, installed and
 functionally tested — is recorded honestly in [docs/TESTING.md](docs/TESTING.md)
-and updated by CI runs. Cycle 8 evidence levels distinguish implemented,
+and updated by CI runs. Cycle 9 evidence levels distinguish implemented,
 unit-tested, integration-tested, QEMU-verified and physically unverified
-capabilities; arm64 encrypted-root install/boot, installer failure injection,
-advanced boot repair, RAID persistence, interactive TUI storage workflows and
-amd64 Secure Boot + encrypted `luks-lvm` are QEMU-verified, while arm64 Secure
-Boot with an encrypted root and physical hardware remain unverified. Measured
-resource usage and TUI/terminal responsiveness
+capabilities; arm64 and amd64 storage safety/TUI destructive workflows,
+advanced boot repair (all layouts on amd64, `luks-lvm` on arm64), RAID
+persistence/config-corruption/rebuild on both architectures, installer failure
+matrix (amd64), and Secure Boot + encrypted `luks-lvm` on amd64 and arm64 are
+QEMU-verified, while physical hardware, TPM2/PCR unlock (evaluated, not
+implemented) and live incomplete-VG boot-repair execution remain unverified.
+Measured resource usage and TUI/terminal responsiveness
 are recorded with their methodology in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 Hardware compatibility evidence levels are documented in
 [docs/HARDWARE.md](docs/HARDWARE.md) and the physical test kit in
 [docs/HARDWARE-TESTING.md](docs/HARDWARE-TESTING.md); Secure Boot status
-(signed live/installed/portable chains on amd64 and arm64, QEMU-verified,
-physical firmware unverified) is in [docs/SECURE-BOOT.md](docs/SECURE-BOOT.md).
+(signed live/installed/portable chains and encrypted `luks-lvm` roots on amd64
+and arm64, QEMU-verified, physical firmware unverified) is in
+[docs/SECURE-BOOT.md](docs/SECURE-BOOT.md).
 Release procedure, RC checklist and artifact validation are in
 [docs/RELEASING.md](docs/RELEASING.md). The security model, hardening defaults,
 audit results and residual limitations are documented in

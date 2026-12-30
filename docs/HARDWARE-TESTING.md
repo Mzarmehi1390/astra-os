@@ -5,7 +5,7 @@ a human tester with real hardware. **No physical-hardware result is claimed
 until it is recorded in the results template below or in a linked report.**
 Cycle 4 added the required diagnostic fields and machine-readable output; no
 physical machine was available in the build environment; all automatic results
-in this repository (Cycles 1–8) come from QEMU.
+in this repository (Cycles 1–9) come from QEMU.
 
 ## Evidence levels
 
@@ -212,9 +212,23 @@ input. Record driver binding, firmware messages and an actual functional test.
       on the expected mapper, `astra-ctl health`/`boot-status`/`storage luks
       diagnose` pass, and that no key file was copied to the target. Record
       firmware-specific GRUB/unlock behavior. QEMU coverage: amd64 and arm64
-      UEFI for `lvm`/`luks`/`luks-lvm` (arm64 normal AAVMF, Secure Boot off);
-      Secure Boot + encrypted `luks-lvm` on amd64 only; TPM/automatic unlock is
-      not implemented.
+      UEFI for `lvm`/`luks`/`luks-lvm` (arm64 also without Secure Boot);
+      Secure Boot + encrypted `luks-lvm` QEMU-verified on amd64 (OVMF) and
+      arm64 (AAVMF) with fresh Microsoft-keyed NVRAM. TPM2/automatic unlock is
+      evaluated but not implemented, so a TPM2 boot automation path must be
+      tested manually only after explicit future enrollment work. On a physical
+      machine also record firmware updates/Secure Boot key changes and whether
+      the passphrase prompt still succeeds after them.
+- [ ] After changing Secure Boot state or firmware keys on an encrypted
+      install, boot both with Secure Boot enabled (if the signed chain is
+      trusted) and disabled; confirm the LUKS2 passphrase prompt still unlocks
+      the root, and record any firmware-specific failure. (There is no TPM2
+      automatic unlock in Cycles 1–9; firmware changes cannot invalidate a PCR
+      policy because none is enrolled.)
+- [ ] On a real TPM2 machine (only if future explicit TPM2 enrollment is
+      added/tested), record TPM device/PCR policy, recovery keyslot behavior
+      after clearing the TPM and after a firmware update; do not assume TPM2
+      works in Cycles 1–9 because it is not implemented or default-enabled.
 - [ ] On a disposable disk with two spare members, create a RAID1 array,
       write data, run `sudo astra-ctl storage raid save-config --yes`, validate
       with `validate-config`, reboot and verify boot assembly/data; repeat with
@@ -345,8 +359,9 @@ Installed (internal disk): PASS / FAIL / PARTIAL — notes:
 Portable USB (second machine if tested): PASS / FAIL / N/A — notes:
 Networking: wired DHCP/DNS/route/static PASS/FAIL; Wi-Fi PASS/FAIL/N/A — notes:
 Storage compatibility: PASS / FAIL / PARTIAL — notes:
-RAID persistence/recovery (config save/validate, boot assembly, missing/restored member): PASS / FAIL / N/A — notes:
-Secure Boot encrypted root (amd64 luks-lvm QEMU-verified; arm64 not combined): PASS / FAIL / N/A — notes:
+RAID persistence/recovery (config save/validate/backup restoration, incomplete member guard, boot assembly, degraded data, rebuild, missing/restored member): PASS / FAIL / N/A — notes:
+Secure Boot encrypted root (QEMU-verified on amd64 and arm64 for luks-lvm; physical firmware unverified): PASS / FAIL / N/A — notes:
+TPM2 automatic unlock (not implemented/evaluated only): N/A / manual passphrase PASS / FAIL — notes:
 Installer failure/rollback observation (stage, cleanup state, recovery guidance): PASS / FAIL / N/A — notes:
 Disk health command (if run):
 Recovery test (BIOS/UEFI, scenario, chain=signed): PASS / FAIL / N/A — notes:
@@ -359,4 +374,4 @@ Report files attached (human + machine hwinfo, report):
 ## Known incompatible / problematic hardware
 
 _None recorded yet; add entries only with concrete evidence. No physical
-hardware tests have been performed in Cycles 1–8._
+hardware tests have been performed in Cycles 1–9._

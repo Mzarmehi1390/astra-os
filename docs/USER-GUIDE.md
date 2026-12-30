@@ -134,7 +134,10 @@ the shell on `tty2`, put `export ASTRA_NO_TUI=1` in `~/.profile`).
   and stream output. LUKS keyslot/header management remains available with the
   CLI commands below (or scripts); destructive TUI actions always require
   confirmation and delegate safety/system-disk/dependency checks to
-  `astra-ctl`.
+  `astra-ctl`. Cancel (`n`/`Enter`/`Esc` on a confirmation, `Esc` on an input
+  prompt) makes no storage change; once a background job starts, TUI keys are
+  ignored until it completes (there is no in-UI cancel for a running command),
+  and a failed job shows the error modal before returning to the storage view.
 - **Settings** — hostname (`hostnamectl set-hostname`), timezone
   (`timedatectl set-timezone`), NTP (`timedatectl set-ntp`), console keyboard
   layout (`localectl set-keymap`), system locale (`localectl set-locale`) and
@@ -365,9 +368,9 @@ trailing CR/LF stripped and normalized to a mode-0600 no-newline temp file;
 only file paths—not the passphrase—are passed to `cryptsetup`). The
 passphrase is never stored on the target disk, logged or placed in argv. LVM-root
 installation/boot and encrypted-root installation/initramfs unlock are
-QEMU-verified on amd64 UEFI and arm64 UEFI for `lvm`, `luks` and `luks-lvm`
-(on arm64, standard UEFI firmware with Secure Boot off; Secure Boot combined
-with an encrypted root is QEMU-verified on amd64 for `luks-lvm` only). Physical
+QEMU-verified on amd64 UEFI and arm64 UEFI for `lvm`, `luks` and `luks-lvm`;
+Secure Boot combined with an encrypted `luks-lvm` root is QEMU-verified on
+amd64 (OVMF) and arm64 (AAVMF) with fresh Microsoft-keyed NVRAM. Physical
 firmware and storage hardware remain unverified.
 
 The image ships `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`, `mdadm`,
@@ -592,10 +595,18 @@ Details, data-loss rules and limits:
   required`); it never uses `--run` or `--force` and never assembles unknown
   arrays. If another mechanism has already started a degraded array, `raid
   diagnose` reports the degraded state and failed member slot, and explicit
-  `raid stop --yes` plus repair/reassembly is required. RAID create/assemble/
-  stop/save-config/validate-config and normal/missing-member/restored-member
-  reboot persistence are QEMU-verified on disposable disks; no RAID repair is
-  automated and physical RAID hardware is unverified.
+  `raid stop --yes` plus repair/reassembly is required. `raid save-config`
+  keeps a timestamped backup of the previous `mdadm.conf` and restores it when
+  generated content fails validation; a corrupted managed UUID is rejected by
+  `validate-config` and recoverable from that backup. Incomplete member lists
+  require `--degraded`; native member failure/removal, degraded-mode data
+  verification, re-add/rebuild and post-rebuild data integrity are tested on
+  disposable arrays. There is no Astra automated `replace-member`/hot-spare
+  command and no automated RAID repair; replacing a member is an explicit
+  `mdadm` operation after inspecting `raid detail`/`diagnose`. RAID
+  create/assemble/stop/save-config/validate-config and
+  normal/missing-member/restored-member reboot persistence are QEMU-verified on
+  disposable disks; physical RAID hardware is unverified.
 - **Required packages and boot units:** `lvm2`, `cryptsetup-bin`, `cryptsetup-initramfs`,
   `mdadm`, `xfsprogs` and `btrfs-progs` are included in the common image. No
   storage daemon, timer or polling service is enabled: `dm-event.service`,
@@ -607,19 +618,20 @@ Details, data-loss rules and limits:
   added enabled storage unit is the oneshot `astra-raid-assemble.service`
   (exits immediately when no Astra managed block exists).
 - **Architecture and verification notes:** all commands are architecture
-  independent and packaged for both amd64 and arm64. The storage safety QEMU
-  suite (`storage.sh`, disposable `/dev/vdb` + loop devices), installer
-  failure-injection suite (`install-failure.sh`), advanced boot repair suite
-  (`recovery-storage.sh`) and RAID persistence suite (`raid-persistence.sh`)
-  run on amd64 UEFI in CI. The LVM/encrypted-root QEMU suite
+  independent and packaged for both amd64 and arm64. The storage safety/TUI
+  suite (`storage.sh`, disposable `/dev/vdb`/`/dev/vdc` + loop devices),
+  advanced boot repair suite (`recovery-storage.sh`, all layouts on amd64 and
+  the representative `luks-lvm` layout on arm64) and RAID persistence suite
+  (`raid-persistence.sh`) run on amd64 and arm64 UEFI in CI; the installer
+  failure-injection matrix (`install-failure.sh`, all four layouts plus
+  preflight failures) runs on amd64 UEFI. The LVM/encrypted-root QEMU suite
   (`encrypted-root.sh`, `lvm` + `luks` + `luks-lvm`) runs on amd64 and arm64
-  UEFI (arm64 with normal AAVMF firmware, Secure Boot off); Secure Boot
-  enforcement with an encrypted root is QEMU-verified on amd64 for `luks-lvm`
-  only. arm64 includes the same packages/tools and runs installed standard
-  ext4 and LVM/LUKS/LUKS+LVM install+boot, but destructive CLI storage fixtures
-  (partition/LVM/LUKS/RAID lifecycle tests) and arm64 Secure Boot with an
-  encrypted root are not run. Physical hardware (real NVMe/SATA/USB/LVM/LUKS/
-  RAID devices, TPM/automatic unlock) remains unverified.
+  UEFI, and Secure Boot enforcement with an encrypted `luks-lvm` root is
+  QEMU-verified on both amd64 (OVMF) and arm64 (AAVMF) with fresh
+  Microsoft-keyed NVRAM. arm64 includes the same packages/tools and runs
+  installed standard ext4, LVM/LUKS/LUKS+LVM install+boot, destructive CLI/TUI
+  storage workflows, boot repair and RAID persistence. Physical hardware (real
+  NVMe/SATA/USB/LVM/LUKS/RAID devices, TPM/automatic unlock) remains unverified.
 - **Data-loss warning:** `mkfs`, `partition delete`/`resize`/`set-type`,
   `swap create-file` overwriting nothing (existing files refused), LUKS
   `format`/`kill-slot`/`restore-header`, LVM remove/reduce/restore-metadata,
@@ -689,8 +701,15 @@ interactive `y` answer; cancelling leaves no persistent changes.
 
 After confirmation it remounts root writable, mounts the separate `/boot` and
 ESP, binds virtual filesystems, and uses the installed system's own
-`grub-install`/`update-grub`. It repairs or validates the keyless `/etc/crypttab`
-entry (`cryptroot UUID=<luks-uuid> none luks,initramfs`, keeping a backup),
+`grub-install`/`update-grub`. Before overwriting an existing
+`/boot/grub/grub.cfg`, early signed `/EFI/debian/grub.cfg` or
+`/EFI/astra/grub.cfg`, it saves `<path>.astra-boot-repair.bak` and logs
+`ASTRA-BOOT-REPAIR: BACKUP`; an invalid `/etc/crypttab` is backed up to
+`/etc/crypttab.astra-boot-repair.bak` before replacement. `INT`/`TERM`/`HUP`
+interruptions clean up mounts/activation and report
+`ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete`; running repair again is safe
+and verified after an interrupted run. It repairs or validates the keyless
+`/etc/crypttab` entry (`cryptroot UUID=<luks-uuid> none luks,initramfs`, keeping a backup),
 restores missing kernel/initramfs images from the matching live system,
 regenerates initramfs and verifies with `lsinitramfs` that encrypted layouts
 include cryptroot configuration and LVM layouts include LVM activation tooling.
@@ -703,13 +722,16 @@ references and EFI files before reporting
 `--root PART` verifies that the partition is an Astra OS root and fails safely
 otherwise; ambiguous, cross-disk or incomplete layouts are rejected; only the
 selected disk's devices are opened/activated and cleanup closes what it opened.
-The live ISO includes automated `boot-repair`, `boot-repair-root` and
-`boot-repair-luks` actions used by CI to recover missing grub.cfg, invalid root
-UUID, broken initramfs reference, missing kernel/initramfs, missing EFI loaders,
-incomplete bootloader installs, BIOS GRUB boot code, damaged separate `/boot` on
-LVM/LUKS/LUKS+LVM layouts, and missing crypttab on `luks-lvm`. Layout recovery
-is QEMU-verified on amd64 UEFI for `lvm`, `luks` and `luks-lvm`; arm64 boot
-repair and physical hardware remain unverified.
+The live ISO includes automated `boot-repair`, `boot-repair-root`,
+`boot-repair-luks` and `boot-repair-stress` actions used by CI to recover
+missing grub.cfg, invalid root UUID, broken initramfs reference, missing
+kernel/initramfs, missing EFI loaders, incomplete bootloader installs, BIOS
+GRUB boot code, damaged separate `/boot` on LVM/LUKS/LUKS+LVM layouts, missing
+or invalid crypttab on `luks-lvm`, and interrupted/repeated LVM repair. Layout
+recovery is QEMU-verified on amd64 UEFI for `lvm`, `luks` and `luks-lvm` and on
+arm64 UEFI for the representative `luks-lvm` layout; physical hardware remains
+unverified. Backups stay on the target disk, so keep off-disk copies of
+critical boot configuration when possible.
 
 Bootloader recovery notes:
 
@@ -776,12 +798,14 @@ performed: boot the installer in the firmware mode you intend to use.
   and (on failure) `RECOVERY` lines describing the actual remaining state;
   tests inject failures after each controlled stage (`partition`, `filesystem`,
   `lvm`, `luks_format`, `luks_open`, `packages`, `initramfs`, `grub`, `final`)
-  and verify clean rollback without touching existing partitions. LVM-root and
+  across `standard`, `lvm`, `luks` and `luks-lvm` layouts and verify clean
+  rollback without touching existing partitions, plus preflight disk-too-small,
+  missing-ESP and encrypted-free-space-too-small failures. LVM-root and
   encrypted-root installation and boot (LVM root, separate `/boot`, initramfs
   unlock + login + mapper/crypttab/health checks) are QEMU-verified on amd64
-  and arm64 UEFI for `lvm`, `luks` and `luks-lvm`; arm64 uses normal AAVMF
-  firmware without Secure Boot enforcement, and Secure Boot + encrypted root is
-  QEMU-verified on amd64 for `luks-lvm` only.
+  and arm64 UEFI for `lvm`, `luks` and `luks-lvm`; Secure Boot + encrypted
+  `luks-lvm` root is QEMU-verified on amd64 (OVMF) and arm64 (AAVMF) with fresh
+  Microsoft-keyed NVRAM.
 - Installed systems get a fresh machine-id, a normal login prompt on `tty1`
   (no live autologin), locked root password login, a standard sudo setup, and
   the narrow `astra-tui` group rules.
@@ -814,6 +838,20 @@ preserved; non-standard layouts need room for `/boot` plus the container as
 described above). Unattended mode never reboots. The passphrase is requested by
 the initramfs at every boot; losing it makes the encrypted root inaccessible
 (header backups can be made later with `astra-ctl storage luks backup-header`).
+
+#### TPM2 automatic unlock (evaluated, not implemented)
+
+TPM2 automatic unlock is **evaluated but not implemented** in Cycles 1–9; no
+TPM2 keyslot is enrolled by the installer and no `tpm2-tools` dependency is
+added. The LUKS2 passphrase prompt remains the only supported unlock path.
+Debian `systemd-cryptenroll`/TPM2 would require a TPM 2.0 device, TPM2 TSS
+userspace in the initramfs, a PCR policy tied to Secure Boot/firmware state, a
+retained recovery passphrase keyslot and re-enrollment after firmware or Secure
+Boot changes. It was not enabled by default because QEMU/AAVMF/OVMF TPM2
+(`swtpm`) is not yet in the validation harness, firmware/TPM lifecycle behavior
+is not physically tested, and automatic unlock without a PIN changes the
+security model. See [SECURITY.md](SECURITY.md) for the full evaluation and
+planned opt-in design.
 
 ## 4. Live persistence
 

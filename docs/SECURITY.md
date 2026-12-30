@@ -2,7 +2,7 @@
 
 This document records the security review of Astra OS defaults, the concrete
 hardening measures applied, the limits of what has been verified, and the
-residual risks accepted after Cycle 8. It is an engineering review, **not an
+residual risks accepted after Cycle 9. It is an engineering review, **not an
 independent penetration test or certification**.
 
 ## Trust model
@@ -28,16 +28,18 @@ independent penetration test or certification**.
   is QEMU-verified; physical firmware is unverified. Existing Debian
   dual-boot preservation of `/EFI/debian/grub.cfg` falls back to an unsigned
   chain. Secure Boot together with an encrypted `luks-lvm` root is
-  QEMU-verified on amd64 under OVMF enforcement; arm64 Secure Boot + encrypted
-  root is not separately run. See [SECURE-BOOT.md](SECURE-BOOT.md).
+  QEMU-verified on amd64 (OVMF) and arm64 (AAVMF) with fresh Microsoft-keyed
+  NVRAM; physical firmware and TPM2 automatic unlock remain
+  unverified/evaluated-only. See [SECURE-BOOT.md](SECURE-BOOT.md).
 - **Physical access**: direct access to an installed disk or a booted live
   session is outside the OS's protection boundary by default (standard installs
   have no disk encryption; optional `luks`/`luks-lvm` installer layouts encrypt
   the root partition at rest and require the LUKS2 passphrase at boot, while
   `/boot` and the ESP remain unencrypted; Secure Boot protects the boot chain,
   not the encrypted root contents or a physical console user with the
-  passphrase; no TPM/automatic unlock is implemented; see the installer
-  section). There is
+  passphrase; TPM2 automatic unlock was evaluated but is not implemented, and
+  manual passphrase unlock remains the only mechanism; see the installer
+  section and TPM2 evaluation below). There is
   no firmware/BIOS password management. The installed GRUB menu also includes
   a single-user recovery shell entry (`init=/bin/bash`, root filesystem
   mounted `rw`) that gives a root shell on the physical console without a
@@ -385,13 +387,17 @@ The following are exercised automatically in CI/QEMU:
   and degraded diagnostics; ext2/3/xfs/btrfs mkfs and clean check/repair;
   read-only recovery diagnostics on clean and invalid-fstab systems; and
   LVM-root (`lvm`) boot plus encrypted-root install+boot with initramfs unlock
-  for `luks` and `luks-lvm` on amd64 UEFI (`encrypted-root.sh`). Cycle 8 adds
-  arm64 `lvm`/`luks`/`luks-lvm` install+boot with normal AAVMF firmware,
-  Secure Boot + encrypted `luks-lvm` on amd64 under OVMF enforcement, installer
-  failure injection/rollback, advanced boot repair per layout, RAID persistence
-  across reboots and interactive TUI storage workflow checks (see Cycle 8 notes
-  above). arm64 Secure Boot + encrypted root, arm64 advanced boot repair/RAID
-  persistence and physical encrypted-storage hardware remain unverified.
+  for `luks` and `luks-lvm` on amd64 UEFI (`encrypted-root.sh`). Cycles 8/9 add
+  arm64 `lvm`/`luks`/`luks-lvm` install+boot, Secure Boot + encrypted
+  `luks-lvm` on amd64 (OVMF) and arm64 (AAVMF) with fresh Microsoft-keyed
+  NVRAM, installer failure injection/rollback across all four layouts plus
+  preflight failures, advanced boot repair (including invalid crypttab,
+  interrupted/repeated LVM stress and boot-configuration backups), RAID
+  persistence/config-corruption/rebuild across reboots, disposable-disk
+  storage/TUI workflows on both architectures and interactive TUI destructive
+  confirmation/cancellation/failed-job checks (see Cycle 9 notes above).
+  Physical encrypted-storage hardware, TPM2 automatic unlock (evaluated, not
+  implemented) and live incomplete-VG boot-repair execution remain unverified.
 - QEMU live tests verify the machine-readable hwinfo check and MAC redaction
   inside the live system before running the full selftest.
 - QEMU portable USB tests boot with fresh NVRAM via the removable fallback
@@ -407,17 +413,18 @@ The following are exercised automatically in CI/QEMU:
 - Secure Boot tests (both architectures) verify live ISO enforcement,
   installed enforcement, signed kernel update/reinstall, portable USB fallback
   and corrupted-fallback negative behavior; boot-repair recovery tests assert
-  `chain=signed` on UEFI repairs and the amd64 encrypted-root Secure Boot job
-  verifies signed-chain `luks-lvm` install+boot under OVMF enforcement with the
-  initramfs unlock prompt.
-- QEMU Cycle 8 suites verify installer failure cleanup/state reporting after
-  every injected stage without touching existing partitions, boot repair for
-  `lvm`/`luks`/`luks-lvm` layouts (including crypttab rebuild and initramfs
-  content checks), RAID configuration persistence/validation and boot behavior
-  with missing/restored members, and interactive TUI storage input validation,
-  cancellation and streamed recovery job execution over serial. `security-audit.sh`
-  statically asserts the new boot-repair/RAID/installer/TUI secret and safety
-  guards.
+  `chain=signed` on UEFI repairs and the amd64/arm64 encrypted-root Secure Boot
+  jobs verify signed-chain `luks-lvm` install+boot under OVMF/AAVMF enforcement
+  with the initramfs unlock prompt.
+- QEMU Cycle 8/9 suites verify installer failure cleanup/state reporting across
+  `standard`/`lvm`/`luks`/`luks-lvm` without touching existing partitions,
+  boot repair for `lvm`/`luks`/`luks-lvm` (including invalid crypttab rebuild,
+  interrupted/repeated LVM repair cleanup, boot-configuration backups and
+  initramfs content checks), RAID configuration persistence/validation/corruption
+  recovery and boot behavior with degraded/missing/restored members and rebuild,
+  and interactive TUI destructive confirmation/cancellation/failed-job/secret
+  hygiene over serial on amd64 and arm64. `security-audit.sh` statically asserts
+  the boot-repair/RAID/installer/TUI secret and safety guards.
 - `astra-ctl health` validates sudoers syntax as root, package/dpkg database
   consistency, user/group/shadow consistency, account/sudo file permissions,
   fstab syntax/device availability, root mount state, kernel/initramfs/GRUB
@@ -569,17 +576,141 @@ The following are exercised automatically in CI/QEMU:
   fresh Microsoft-keyed NVRAM, initramfs unlock, mapper/crypttab/LVM/health
   checks, signed-chain presence). arm64 encrypted-root (`lvm`/`luks`/`luks-lvm`)
   is QEMU-verified with normal AAVMF firmware (Secure Boot off); arm64 Secure
-  Boot + encrypted root and TPM/automatic unlock remain unverified. Recovery
+  Boot + encrypted root was added in Cycle 9 (see Cycle 9 notes) and TPM2
+  automatic unlock remains evaluated-only/not implemented. Recovery
   paths that need physical console interaction include the passphrase prompt,
   the passwordless GRUB recovery shell entry (encrypted layouts still ask for
   the LUKS passphrase in initramfs), and boot-repair from a live medium (which
   may require temporarily disabling Secure Boot if the firmware rejects the
   live chain or key database differs).
 
+## Cycle 9 security review notes
+
+- **Boot-repair overwrite safety and interruption:** before `astra-boot-repair`
+  rewrites `/boot/grub/grub.cfg`, the early signed `/EFI/debian/grub.cfg` or
+  `/EFI/astra/grub.cfg` (and before replacing an invalid crypttab), it copies
+  the existing file to `<path>.astra-boot-repair.bak` and logs
+  `ASTRA-BOOT-REPAIR: BACKUP file=...`; the repaired installed system verifies
+  those backups exist after boot. `INT`/`TERM`/`HUP` traps mark the run
+  interrupted and run the existing cleanup (unmount the target, deactivate only
+  the VG it activated, close only the LUKS mapping it opened, remove the mount
+  directory) and report `ASTRA-BOOT-REPAIR: INTERRUPTED cleanup=complete`. The
+  QEMU stress action kills a repair after it mounts the target, requires clean
+  cleanup, then runs repair twice and verifies repeatability, backups and
+  normal boot. Residual risk: the backup is a single previous-generation file
+  on the target disk (not off-disk storage); `SIGKILL`/power loss cannot run the
+  trap and can leave partially written boot files until a repeat repair; the
+  script executes the installed target's own bootloader tools as root, so a
+  compromised installed root is trusted during repair. A repair should still
+  be preceded by an off-disk copy of `/boot`, `/boot/efi`, `/etc/crypttab` and
+  `/etc/fstab` when the data matters.
+- **Installer failure matrix and secret cleanup:** failure injection now covers
+  every applicable stage across `standard`, `lvm`, `luks` and `luks-lvm`
+  (`partition`, `filesystem`, `lvm`, `luks_format`, `luks_open`, `packages`,
+  `initramfs`, `grub`, `final`), plus preflight disk-too-small, missing-ESP and
+  encrypted free-space-too-small cases. Each stage requires the installer's
+  actual `CLEANUP mounts=0 luks=inactive vg=inactive temp_key=absent` state,
+  recovery guidance stating unrelated partitions/boot entries were untouched,
+  intact existing ESP/data markers and unchanged existing partition entries.
+  Temporary password and encryption key files are mode 0600 and removed on all
+  paths; QEMU automation never passes credentials in installer argv. Residual
+  risk: completed writes are deliberately not rolled back (partition entries,
+  formats or copied files may remain); free-space/preflight tests use
+  disposable disks, and physical I/O failures are not simulated.
+- **RAID configuration, corruption and rebuild boundaries:** `save-config`
+  retains a backup under `/etc/mdadm/mdadm.conf.astra-backup.<UTC>` and
+  restores it if generated content fails validation; the persistence test
+  corrupts the managed UUID, requires `validate-config` to fail, restores the
+  backup and re-validates, and verifies incomplete member lists are rejected
+  without `--degraded`. Boot assembly remains limited to managed-block arrays
+  with all configured members visible and never uses `--force`/`--run` or
+  touches unknown arrays. Member failure/removal, degraded diagnostics,
+  degraded-mode data mount, re-add, rebuild completion and post-rebuild data
+  integrity are QEMU-tested using native `mdadm --manage` on disposable disks;
+  there is no Astra `raid replace-member` command, no automatic replacement or
+  hot-spare management, and rebuild progress is observed only when the kernel
+  exposes it in `/proc/mdstat` (very small arrays can finish between polls).
+  Config backups live on the same disk and do not protect against disk loss.
+- **TUI destructive workflows and secret hygiene:** serial-driven installed
+  tests now execute preview/confirm and cancel paths for partition create,
+  resize and delete, invalid input and Esc cancellation, LUKS format/open/close
+  with a mode-0600 key-file path, RAID create/stop, LVM PV creation and LV
+  deactivation, plus a deliberately failing fstab job to verify the failed-job
+  modal and return to the TUI. Each mutation is checked against real device
+  state (`lsblk`, `cryptsetup isLuks`, `/dev/mapper`, `/proc/mdstat`); cancels
+  leave the disposable disk unchanged. The LUKS key file is created in the
+  guest from a base64 string so the plaintext secret never appears in the serial
+  transcript, and both the guest and host harness assert its absence; the TUI
+  still passes only `--key-file PATH`, never key contents in argv or UI state.
+  Residual limitation: once a background job starts, TUI keys are ignored until
+  it finishes and there is no in-UI cancel/kill for a running storage command;
+  the confirmation cancel occurs before job launch and runs as root for
+  `%astra-tui` members (the existing coarse TUI privilege boundary).
+- **ARM64 parity:** storage, advanced boot repair, RAID persistence and Secure
+  Boot encrypted-root jobs are now wired for arm64 QEMU (see
+  [TESTING.md](TESTING.md) for the exact job evidence). QEMU/AAVMF evidence is
+  not physical-hardware or physical-firmware evidence.
+
+## TPM2 automatic unlock evaluation (Cycle 9)
+
+**Decision:** retain the explicit LUKS2 passphrase as the only implemented boot
+unlock mechanism. TPM2 automatic unlock is **evaluated but not implemented**
+and is never enabled by default or without explicit future user configuration;
+Cycle 9 adds no `tpm2-tools`, `systemd-cryptenroll` workflow, new package or
+daemon.
+
+- **Debian/Trixie compatibility:** Debian provides `systemd-cryptenroll`,
+  `cryptsetup` TPM2 support (via TPM2-TSS libraries and `cryptsetup-initramfs`)
+  and optional `tpm2-tools`. Using it requires a TPM 2.0 device
+  (`/dev/tpmrm0`), TPM2 TSS libraries and initramfs hooks in the installed
+  image, and a `crypttab` option such as `tpm2-device=auto`. Astra's common
+  package list currently does not include `tpm2-tools`/TPM2 TSS userspace for
+  initramfs, and the installer has no enrollment step or recovery-key workflow,
+  so adding the flag alone would risk an unbootable encrypted system.
+- **PCR policy and firmware lifecycle:** a safe policy binds the volume to
+  Secure Boot state and measured boot components (typically PCR 7 with
+  Secure Boot `db`/`PK` and optionally PCR 2/4/11). Any firmware update, Secure
+  Boot key database change, boot-order/loader change or Secure Boot toggle
+  changes the measurements and invalidates automatic unlock until re-enrollment.
+  A PIN (`tpm2-with-pin=yes`) can add a factor but introduces TPM dictionary
+  attack/rate-limit and keyboard-prompt behavior; a PIN-less policy allows
+  automatic unlock on any machine whose TPM and firmware state match the PCR
+  policy.
+- **Recovery keys:** a TPM2 enrollment must keep a passphrase keyslot as a
+  recovery key (and ideally a second recovery keyslot/off-disk header backup)
+  because TPM failure, firmware updates, clearing the TPM or moving the disk
+  must not make the root permanently inaccessible. The installer does not yet
+  manage this; manual passphrase entry already works across firmware changes
+  and both architectures and is QEMU-verified.
+- **Security comparison:** TPM2 adds convenience and, with PCR 7 + Secure Boot,
+  resists a simple disk-move/offline-passphrase theft scenario; it does not
+  protect against an attacker who can run code on the same booted firmware
+  state, observe the physical TPM bus, or obtain the TPM + disk pair. Without
+  a PIN it provides no user-presence/possession proof beyond TPM possession.
+  The manual passphrase protects at rest without trusting firmware measurements
+  and has no re-enrollment failure mode, but requires physical console entry
+  at every boot and is vulnerable to shoulder-surfing/keyboard compromise.
+- **ARM64 and QEMU feasibility:** arm64 QEMU `virt` can expose a TPM2 via
+  `swtpm`, and OVMF/AAVMF can expose TPM2 to the guest, but the current CI
+  harness has no `swtpm`/TPM2 device, no AAVMF TPM2 validation, and the flash
+  variable/TPM state lifecycle across fresh-NVRAM boots needs care. Enrolling
+  TPM2 keyslots and testing firmware update/re-enrollment, PIN and recovery
+  paths would require adding swtpm to CI and new encrypted-root QEMU scenarios
+  on both architectures.
+- **Future work (not claimed):** an explicit opt-in installer option (off by
+  default), systemd-cryptenroll enrollment with PCR 7 Secure Boot policy,
+  retention of the existing passphrase keyslot as recovery, initramfs TPM2
+  tooling and `tpm2-device=auto` with passphrase fallback, recovery/re-enroll
+  documentation, and QEMU `swtpm` tests on amd64 and arm64. Until then the
+  documented unlock path remains the initramfs passphrase prompt.
+
 ## Known limitations
 
 - Physical hardware and firmware security (Secure Boot acceptance on real
-  firmware, TPM, BIOS passwords) are not validated.
+  firmware, TPM, BIOS passwords) are not validated. TPM2 automatic unlock is
+  evaluated but not implemented (see the TPM2 evaluation above); the LUKS2
+  passphrase remains the only unlock mechanism, and no TPM2/PIN/recovery-key
+  enrollment is shipped.
 - Signed Secure Boot components are Debian upstream packages; there is no
   Astra signing workflow for custom kernels/GRUB. Existing Debian dual-boot
   preservation of `/EFI/debian/grub.cfg` uses an unsigned fallback chain.
@@ -600,21 +731,22 @@ The following are exercised automatically in CI/QEMU:
   supported only when mounted with their tools; vfat/LUKS/LVM/RAID container
   partitions cannot be resized by `partition resize`. LVM-root (`lvm`) boot and
   LUKS encrypted-root install/boot are implemented and QEMU-verified on amd64
-  and arm64 UEFI for `lvm`, `luks` and `luks-lvm` (arm64 with Secure Boot off);
-  Secure Boot enforcement of encrypted layouts is QEMU-verified on amd64 for
-  `luks-lvm` only. TPM/remote unlock, LUKS passphrase rotation UI, RAID
-  automatic repair, Btrfs subvolume/LVM thin/snapshot management, arm64
-  Secure Boot + encrypted root, arm64 advanced boot repair/RAID persistence and
-  advanced recovery are not covered. `astra-boot-repair` supports standard,
-  separate `/boot`, LVM, LUKS and LUKS+LVM layouts in amd64 UEFI QEMU tests;
-  arm64 physical boot repair is unverified. Destructive storage operations are
-  QEMU-verified on amd64 with disposable disk/loop images (and encrypted-root
-  installation on arm64); arm64 destructive CLI storage fixtures are not run,
-  and physical storage/controller/NVMe/USB/LUKS/RAID behavior remains
-  unverified. Native tools can lose data on repair/format/partition/LV/LUKS-
-  header/RAID changes; backups are the operator's responsibility.
-  `storage recover` is read-only guidance and never performs automatic
-  destructive recovery when device identity/state is uncertain.
+  and arm64 UEFI for `lvm`, `luks` and `luks-lvm`; Secure Boot enforcement of
+  encrypted `luks-lvm` is QEMU-verified on amd64 (OVMF) and arm64 (AAVMF). TPM2
+  automatic unlock is evaluated but not implemented (manual passphrase remains
+  the only unlock mechanism; see the evaluation above); LUKS passphrase
+  rotation UI, automated RAID replace-member/hot-spare/repair,
+  Btrfs subvolume/LVM thin/snapshot management and physical storage/controller/
+  NVMe/USB/LUKS/RAID behavior remain unverified. `astra-boot-repair` supports
+  standard, separate `/boot`, LVM, LUKS and LUKS+LVM layouts in amd64 UEFI QEMU
+  tests and `luks-lvm` on arm64; incomplete-VG/missing-LUKS-device negative
+  branches are unit/static-audited rather than each having a dedicated live
+  QEMU scenario. Destructive storage operations are QEMU-verified on amd64 and
+  arm64 with disposable disk/loop images. Native tools can lose data on
+  repair/format/partition/LV/LUKS-header/RAID changes; backups are the
+  operator's responsibility. `storage recover` is read-only guidance and never
+  performs automatic destructive recovery when device identity/state is
+  uncertain.
 - Tools that edit `/etc/passwd`/`group`/`shadow` without `/etc/.pwd.lock` can
   race `astra-ctl user restore`; account backups are root-only files on the
   same filesystem (not encrypted) and restoring older data requires deliberate

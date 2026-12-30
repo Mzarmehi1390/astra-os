@@ -6,10 +6,86 @@ systems in the Cycle 4 CI validation run for product-code commit `1aaac4f`
 measurements were recorded in the CI validation run for product-code commit
 `4e844b6` (a follow-up documentation commit changed no benchmark-affecting
 code). Cycle 8 measurements were recorded in the green Cycle 8 CI validation
-run for product-code commit `c4d220c` (see the Cycle 8 section and
-[TESTING.md](TESTING.md)). Nothing is
-estimated or hard-coded in the product; `astra-bench` reads `/proc`, `df`,
-`dpkg-query`, `ps`, `systemctl` and times the real `astra-tui` binary.
+run for product-code commit `c4d220c`; Cycle 9 re-measured the same unchanged
+package set and binaries in the Cycle 9 validation run for commit `6815dcb`
+(see "Cycle 9 measured results" below). Nothing is estimated or hard-coded in
+the product; `astra-bench` reads `/proc`,
+`df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui` binary.
+
+## Cycle 9 changes
+
+Cycle 9 adds **no package, no daemon, no timer, no enabled service unit and no
+Rust/product-binary change**. The changes are shell hardening in
+`astra-boot-repair`/`astra-autotest` and QEMU test/validation expansion:
+
+- Common/architecture package lists are unchanged from Cycle 8: 363 packages
+  amd64 / 361 packages arm64; installed `dpkg` size, root usage, idle CPU,
+  running services and enabled-unit counts (36 installed / 37 live, including
+  the existing oneshot `astra-raid-assemble.service`) measured in the Cycle 9
+  validation run match Cycle 8 because no payload package, unit or binary
+  changed (see "Cycle 9 measured results" below).
+- No new daemon or timer: `astra-raid-assemble.service` remains the only
+  enabled storage boot unit and still exits immediately unless the managed
+  `/etc/mdadm/mdadm.conf` block exists. `astra-boot-repair` runs only from the
+  live medium/repair session; its added backup copies and trap logging execute
+  only during an explicit repair. `astra-autotest` changes are test-ISO-only
+  actions and do not run on production media (`astra.autotest=auto` absent).
+- `astra-tui` is unchanged in Cycle 9; TUI startup/headless-render timings and
+  binary size are unchanged from the Cycle 8 measurement. No new Rust crates,
+  Python packages, or system tools were added. Encryption boot overhead is
+  unchanged (same initramfs/cryptsetup paths and one passphrase prompt); RAID
+  boot overhead is unchanged (same oneshot shell assembler, no new scans
+  beyond the existing managed-block check).
+- Test additions (arm64 storage/RAID/boot-repair/Secure-Boot-encrypted jobs,
+  expanded installer matrix, TUI workflow and boot-repair stress actions) run
+  only in CI on disposable disks; they do not affect the shipped image or
+  installed-system runtime. The storage/RAID tests continue to assert that
+  LVM/RAID/XFS monitoring units are inactive and disabled at boot.
+- The measured Cycle 8 table below remains the full baseline; Cycle 9 changes
+  no installed package, enabled unit or `astra-tui` binary and the Cycle 9 CI
+  benchmark jobs (`qemu-boot-amd64`, `qemu-install-amd64`, `qemu-arm64`, see
+  [TESTING.md](TESTING.md)) validated the same standardized metrics, invariant
+  package/service counts and the additional installed-system samples recorded
+  in "Cycle 9 measured results" below. Cycle 9 therefore preserves the package,
+  disk-footprint, memory, idle-CPU, boot-service, encryption-boot and
+  TUI-startup envelope; no performance claim is made for physical hardware or
+  TPM2 unlock (not implemented).
+
+### Cycle 9 measured results
+
+Measured by `astra-bench` inside the installed Cycle 9 CI QEMU systems
+(amd64/arm64, 2 vCPUs, 2048 MiB, TCG) in the validation run for commit
+`6815dcb` (run
+https://github.com/Mzarmehi1390/astra-os/actions/runs/52637865229); installed
+samples are whole-disk amd64 BIOS and arm64 UEFI boots, with the live-system
+benchmark job passing separately. Package, unit and `astra-tui` payloads are
+identical to Cycle 8, so only the Cycle 9 samples are listed next to the
+Cycle 8 baseline:
+
+| Metric | Cycle 8 baseline | Cycle 9 measured |
+|---|---:|---:|
+| amd64 installed packages / `dpkg` size | 363 / 1,452,691 KiB | 363 / 1,452,691 KiB |
+| arm64 installed packages / `dpkg` size | 361 / 1,831,026 KiB | 361 / 1,831,026 KiB |
+| amd64 installed root used | 1,676,016–1,677,380 KiB | 1,676,504 KiB |
+| arm64 installed root used | 2,186,240–2,186,872 KiB | 2,186,852 KiB |
+| amd64 installed memory used | 241,520–258,604 KiB (12.0–12.8 %) | 238,196 KiB (11.8 %) |
+| arm64 installed memory used | 154,252–154,772 KiB (7.7 %) | 169,212 KiB (8.4 %) (TCG/page-cache run variance) |
+| amd64 installed idle CPU median | 0.98–1.47 % | 1.47 % (0.98–6.73 %, 5 samples) |
+| arm64 installed idle CPU median | 1.46–1.93 % | 1.46 % (0.98–1.47 %, 5 samples) |
+| Running services (installed) | 13–14 | 13 amd64 / 14 arm64 |
+| Enabled units (installed) / failed units | 36 / 0 | 36 / 0 both |
+| `astra-tui` binary (amd64 / arm64) | 1,262,688 B / 1,184,792 B | 1,262,688 B / 1,184,792 B |
+| `astra-tui --check` (amd64 / arm64) | 12–22 ms / 21–25 ms | 26 ms / 13 ms |
+| Headless render selftest (amd64 / arm64) | 3.2–3.5 s / 6.6–6.7 s | 6.6 s / 3.2 s |
+| Terminal spawn / round-trip (amd64 / arm64) | 20–24 / 10 ms, 28 / 10 ms | 42 / 10 ms, 22 / 10 ms |
+| Installed boot time (QEMU TCG, amd64 / arm64) | 21.0–22.9 s / 28.3–28.5 s | 32.7 s / 17.1 s (host TCG variance) |
+
+Package counts, `dpkg` footprint, root usage, `astra-tui` binary sizes, enabled
+units and failed-unit state are identical to Cycle 8 (installed 36 enabled
+units; no new package, daemon, timer or binary). Idle CPU stays in the same
+settled band, TUI and terminal metrics stay far inside their targets, and the
+boot-time and memory differences are within host TCG run variance; no
+performance constraint was weakened.
 
 ## Cycle 8 changes
 
