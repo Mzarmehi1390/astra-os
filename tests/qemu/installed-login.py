@@ -532,7 +532,7 @@ def tui_quit(child):
 
 
 def tui_wait_job_completed(child):
-    child.expect("— completed", timeout=max(step_timeout, 180))
+    child.expect("completed", timeout=max(step_timeout, 180))
     child.send("\r")
     child.expect("Select", timeout=step_timeout)
 
@@ -1213,23 +1213,186 @@ def run_system_management_tests(child):
     print("installed-login: configuration verify, backup/restore, off-disk destination and incomplete-config detection passed", flush=True)
 
 
+class TuiScreen:
+    """Minimal terminal model reconstructed from the TUI's ANSI output.
+
+    Differential rendering skips cells unchanged from the previous frame, so
+    visible text can arrive split by cursor moves. Rebuilding the screen makes
+    waits on UI text independent of how ratatui chose to emit the frame.
+    """
+
+    def __init__(self, rows=40, cols=140):
+        self.rows = rows
+        self.cols = cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.r = 0
+        self.c = 0
+        self.pending = ""
+
+    def clear_all(self):
+        self.grid = [[" "] * self.cols for _ in range(self.rows)]
+
+    def erase_line(self):
+        if 0 <= self.r < self.rows:
+            for i in range(max(0, self.c), self.cols):
+                self.grid[self.r][i] = " "
+
+    def put(self, ch):
+        if 0 <= self.r < self.rows and 0 <= self.c < self.cols:
+            self.grid[self.r][self.c] = ch
+        self.c += 1
+
+    def csi(self, params, final):
+        if final in ("H", "f"):
+            parts = params.split(";") if params else []
+            try:
+                row = int(parts[0]) if len(parts) > 0 and parts[0] else 1
+                col = int(parts[1]) if len(parts) > 1 and parts[1] else 1
+            except ValueError:
+                row, col = 1, 1
+            self.r = max(0, min(self.rows - 1, row - 1))
+            self.c = max(0, min(self.cols - 1, col - 1))
+        elif final == "J":
+            if params in ("", "0"):
+                self.erase_line()
+                for row in range(self.r + 1, self.rows):
+                    self.grid[row] = [" "] * self.cols
+            elif params == "2":
+                self.clear_all()
+        elif final == "K" and params in ("", "0"):
+            self.erase_line()
+        elif final in ("A", "B", "C", "D", "G"):
+            try:
+                n = int(params) if params else 1
+            except ValueError:
+                n = 1
+            if final == "A":
+                self.r = max(0, self.r - n)
+            elif final == "B":
+                self.r = min(self.rows - 1, self.r + n)
+            elif final == "C":
+                self.c = min(self.cols - 1, self.c + n)
+            elif final == "D":
+                self.c = max(0, self.c - n)
+            elif final == "G":
+                self.c = max(0, min(self.cols - 1, n - 1))
+
+    def feed(self, data):
+        text = self.pending + data
+        self.pending = ""
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch == "\x1b":
+                if i + 1 >= n:
+                    self.pending = text[i:]
+                    break
+                nxt = text[i + 1]
+                if nxt == "[":
+                    j = i + 2
+                    while j < n and not ("@" <= text[j] <= "~"):
+                        j += 1
+                    if j >= n:
+                        self.pending = text[i:]
+                        break
+                    self.csi(text[i + 2 : j], text[j])
+                    i = j + 1
+                    continue
+                if nxt == "]":
+                    j = i + 2
+                    while j < n and text[j] != "\x07" and not (text[j] == "\x1b" and j + 1 < n and text[j + 1] == "\\"):
+                        j += 1
+                    if j >= n:
+                        self.pending = text[i:]
+                        break
+                    i = j + 1 if text[j] == "\x07" else j + 2
+                    continue
+                if nxt in "()":
+                    if i + 2 >= n:
+                        self.pending = text[i:]
+                        break
+                    i += 3
+                    continue
+                i += 2
+                continue
+            if ch == "\r":
+                self.c = 0
+            elif ch == "\n":
+                self.r = min(self.rows - 1, self.r + 1)
+            elif ch == "\b":
+                self.c = max(0, self.c - 1)
+            elif ch == "\t":
+                self.c = min(self.cols - 1, (self.c // 8 + 1) * 8)
+            elif ch >= " ":
+                self.put(ch)
+            i += 1
+
+    def text(self):
+        return "\n".join("".join(row).rstrip() for row in self.grid)
+
+
+TUI_SCREEN = None
+
+
+def tui_screen_reset():
+    global TUI_SCREEN
+    TUI_SCREEN = TuiScreen()
+
+
+def tui_pump(child, timeout=0.2):
+    try:
+        data = child.read_nonblocking(65536, timeout=timeout)
+    except (pexpect.TIMEOUT, pexpect.EOF):
+        return False
+    if not data:
+        return False
+    if TUI_SCREEN is not None:
+        TUI_SCREEN.feed(data)
+    return True
+
+
+def tui_settle(child, quiet=0.3, limit=5.0):
+    end = time.time() + limit
+    while time.time() < end:
+        if not tui_pump(child, quiet):
+            return
+
+
+def tui_wait_screen(child, text, timeout=step_timeout, gone=False):
+    if TUI_SCREEN is None:
+        tui_screen_reset()
+    deadline = time.time() + timeout
+    while True:
+        present = text in TUI_SCREEN.text()
+        if present != gone:
+            return
+        if time.time() >= deadline:
+            snapshot = TUI_SCREEN.text()
+            fail(f"TUI screen did not {'lose' if gone else 'show'} {text!r}\n--- screen ---\n{snapshot[-3000:]}")
+        if not tui_pump(child, 0.2):
+            time.sleep(0.05)
+
+
 def tui_open_child(child):
+    tui_screen_reset()
     send_line(child, "sudo -n astra-tui")
-    child.expect("CONTROL", timeout=step_timeout)
-    tui_drain_output(child, 0.1)
+    tui_wait_screen(child, "CONTROL", timeout=step_timeout)
+    tui_settle(child, 0.2)
 
 
 def tui_filter_list(child, open_key, prompt, term):
     child.send(open_key)
-    child.expect(prompt, timeout=step_timeout)
+    tui_wait_screen(child, prompt, timeout=step_timeout)
     send_line(child, term)
-    # The status line is rendered by differential redraws, so wait for the
-    # screen to go quiet instead of matching its split escape stream.
-    tui_drain_output(child, 1.0)
+    tui_wait_screen(child, prompt, timeout=step_timeout, gone=True)
+    tui_settle(child, 0.3)
 
 
 def tui_run_job_done(child):
-    tui_wait_job_completed(child)
+    tui_wait_screen(child, "— completed", timeout=max(step_timeout, 180))
+    child.send("\r")
+    tui_wait_screen(child, "Select", timeout=step_timeout)
 
 
 def run_tui_system_tests(child):
@@ -1268,18 +1431,18 @@ def run_tui_system_tests(child):
     child.send("p")
     tui_filter_list(child, "/", "Filter processes", "astra-cycle10")
     child.send("v")
-    child.expect("Process details:", timeout=step_timeout)
-    tui_drain_output(child, 0.1)
+    tui_wait_screen(child, "Process details:", timeout=step_timeout)
+    tui_settle(child, 0.1)
     child.send("\x1b")
-    child.expect("Select", timeout=step_timeout)
+    tui_wait_screen(child, "Select", timeout=step_timeout)
     child.send("t")
-    tui_drain_output(child, 0.4)
+    tui_wait_screen(child, "Process tree display on", timeout=step_timeout)
     child.send("t")
-    tui_drain_output(child, 0.4)
+    tui_wait_screen(child, "Process tree display off", timeout=step_timeout)
     child.send("n")
-    child.expect("Set process niceness", timeout=step_timeout)
+    tui_wait_screen(child, "Set process niceness", timeout=step_timeout)
     send_line(child, "5")
-    child.expect("Set process priority", timeout=step_timeout)
+    tui_wait_screen(child, "Set process priority", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     tui_quit(child)
@@ -1290,15 +1453,15 @@ def run_tui_system_tests(child):
     child.send("p")
     tui_filter_list(child, "/", "Filter processes", "astra-cycle10")
     child.send("s")
-    child.expect("Send signal", timeout=step_timeout)
+    tui_wait_screen(child, "Send signal", timeout=step_timeout)
     send_line(child, "CONT")
-    child.expect("Send signal", timeout=step_timeout)
+    tui_wait_screen(child, "Send SIGCONT", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     child.send("z")
     tui_run_job_done(child)
     child.send("k")
-    child.expect("Terminate process", timeout=step_timeout)
+    tui_wait_screen(child, "Terminate process", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     tui_quit(child)
@@ -1311,19 +1474,19 @@ def run_tui_system_tests(child):
     child.send("s")
     tui_run_job_done(child)
     child.send("L")
-    child.expect("Reload service", timeout=step_timeout)
+    tui_wait_screen(child, "Reload service", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     child.send("x")
-    child.expect("Stop service", timeout=step_timeout)
+    tui_wait_screen(child, "Stop service", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     child.send("m")
-    child.expect("Mask service", timeout=step_timeout)
+    tui_wait_screen(child, "Mask service", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     child.send("M")
-    child.expect("Unmask service", timeout=step_timeout)
+    tui_wait_screen(child, "Unmask service", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     child.send("v")
@@ -1343,14 +1506,14 @@ def run_tui_system_tests(child):
     child.send("5")
     tui_filter_list(child, "/", "Filter services", "astra-cycle10-cancel")
     child.send("L")
-    child.expect("Reload service", timeout=step_timeout)
+    tui_wait_screen(child, "Reload service", timeout=step_timeout)
     child.send("y")
-    child.expect(["Running:", "Operation in progress"], timeout=step_timeout)
+    tui_wait_screen(child, "Running:", timeout=step_timeout)
     time.sleep(0.5)
     child.send("\x1b")
-    child.expect("— cancelled", timeout=max(step_timeout, 60))
+    tui_wait_screen(child, "— cancelled", timeout=max(step_timeout, 60))
     child.send("\r")
-    child.expect("Select", timeout=step_timeout)
+    tui_wait_screen(child, "Select", timeout=step_timeout)
     tui_quit(child)
     sh(child, "! ps -eo args= | grep -q '[a]stra-ctl service reload astra-cycle10-cancel.service'")
     sh(child, "sudo -n systemctl stop astra-cycle10-cancel.service >/dev/null 2>&1 || true")
@@ -1362,7 +1525,7 @@ def run_tui_system_tests(child):
     child.send("l")
     tui_filter_list(child, "/", "Filter saved connections", "astra10tuiprofile")
     child.send("x")
-    child.expect("Delete connection profile", timeout=step_timeout)
+    tui_wait_screen(child, "Delete connection profile", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     tui_quit(child)
@@ -1373,7 +1536,7 @@ def run_tui_system_tests(child):
     child.send("3")
     tui_filter_list(child, "/", "Filter installed packages", "astra-cycle10-tuipkg")
     child.send("h")
-    child.expect("Hold package", timeout=step_timeout)
+    tui_wait_screen(child, "Hold package", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     tui_quit(child)
@@ -1383,7 +1546,7 @@ def run_tui_system_tests(child):
     child.send("3")
     tui_filter_list(child, "/", "Filter installed packages", "astra-cycle10-tuipkg")
     child.send("H")
-    child.expect("Unhold package", timeout=step_timeout)
+    tui_wait_screen(child, "Unhold package", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     tui_quit(child)
@@ -1394,7 +1557,7 @@ def run_tui_system_tests(child):
     child.send("3")
     tui_filter_list(child, "/", "Filter installed packages", "astra-cycle10-tuipkg")
     child.send("p")
-    child.expect("Purge package", timeout=step_timeout)
+    tui_wait_screen(child, "Purge package", timeout=step_timeout)
     child.send("y")
     tui_run_job_done(child)
     tui_quit(child)
