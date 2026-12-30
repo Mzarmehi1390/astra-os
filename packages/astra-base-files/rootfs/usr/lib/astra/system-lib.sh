@@ -974,6 +974,14 @@ system_network_cli() {
           if [ -n "$ipv6" ]; then system_valid_ipv6_cidr "$ipv6" || { echo "astra-ctl network connection modify: invalid IPv6 CIDR '$ipv6'" >&2; return 2; }; fi
           if [ -n "$ipv6_gw" ]; then system_valid_ipv6 "$ipv6_gw" || { echo "astra-ctl network connection modify: invalid IPv6 gateway '$ipv6_gw'" >&2; return 2; }; fi
           if [ -n "$dns" ]; then dns="$(system_normalize_dns_list "$dns")" || { echo "astra-ctl network connection modify: invalid DNS server list" >&2; return 2; }; fi
+          local dns4="" dns6="" addr
+          for addr in $dns; do
+            if system_valid_ipv4 "$addr"; then
+              dns4="${dns4:+$dns4 }$addr"
+            else
+              dns6="${dns6:+$dns6 }$addr"
+            fi
+          done
           local route_args=()
           if [ -n "$route" ]; then
             route_gw="${route#* }"
@@ -998,19 +1006,18 @@ system_network_cli() {
           system_confirm "$yes" "Modify connection profile '$name'?" || return 1
           local nm_args=("connection" "modify" "$name")
           if [ "$dhcp" -eq 1 ]; then
-            nm_args+=("ipv4.method" "auto" "ipv4.addresses" "" "ipv4.gateway" "" "ipv4.dns" "")
+            nm_args+=("ipv4.method" "auto" "ipv4.addresses" "" "ipv4.gateway" "" "ipv4.dns" "" "ipv6.dns" "")
           fi
           if [ -n "$ipv4" ]; then
             nm_args+=("ipv4.method" "manual" "ipv4.addresses" "$ipv4")
             if [ -n "$ipv4_gw" ]; then nm_args+=("ipv4.gateway" "$ipv4_gw"); else nm_args+=("ipv4.gateway" ""); fi
-            if [ -n "$dns" ]; then nm_args+=("ipv4.dns" "$dns"); fi
-          elif [ -n "$dns" ]; then
-            if [ -n "$ipv6" ]; then nm_args+=("ipv6.dns" "$dns"); else nm_args+=("ipv4.dns" "$dns"); fi
           fi
           if [ -n "$ipv6" ]; then
             nm_args+=("ipv6.method" "manual" "ipv6.addresses" "$ipv6")
             if [ -n "$ipv6_gw" ]; then nm_args+=("ipv6.gateway" "$ipv6_gw"); else nm_args+=("ipv6.gateway" ""); fi
           fi
+          if [ -n "$dns4" ]; then nm_args+=("ipv4.dns" "$dns4"); fi
+          if [ -n "$dns6" ]; then nm_args+=("ipv6.dns" "$dns6"); fi
           if [ "${#route_args[@]}" -gt 0 ]; then nm_args+=("${route_args[@]}"); fi
           if ! nmcli "${nm_args[@]}" >/dev/null; then
             echo "ASTRA-NETWORK: FAIL action=connection-modify name=$name"

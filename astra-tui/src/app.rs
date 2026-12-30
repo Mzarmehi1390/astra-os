@@ -823,7 +823,11 @@ fn network_modify_route_job_spec(connection: &str, route: &str) -> JobSpec {
 }
 
 fn network_connection_action_job_spec(action: &str, connection: &str) -> JobSpec {
-    let args = ["network", "connection", action, connection];
+    let args: Vec<&str> = if action == "delete" {
+        vec!["network", "connection", action, connection, "--yes"]
+    } else {
+        vec!["network", "connection", action, connection]
+    };
     JobSpec::new(
         format!("{} connection {connection}", capitalize(action)),
         format!("astra-ctl {}", args.join(" ")),

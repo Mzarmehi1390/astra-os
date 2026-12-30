@@ -1141,6 +1141,7 @@ def run_system_management_tests(child):
     sh(child, "test \"$(nmcli -g ipv4.method connection show astra10prof)\" = manual")
     sh(child, "test \"$(nmcli -g ipv4.addresses connection show astra10prof)\" = 192.0.2.50/24")
     sh(child, "nmcli -g ipv4.dns connection show astra10prof | grep -q 192.0.2.53")
+    sh(child, "nmcli -g ipv6.dns connection show astra10prof | grep -q 2001:db8::53")
     sh(child, "sudo -n astra-ctl network connection modify astra10prof --ipv6 2001:db8::50/64 --ipv6-gateway 2001:db8::1 --yes", expect_output=r"ASTRA-NETWORK: PASS action=connection-modify")
     sh(child, "test \"$(nmcli -g ipv6.method connection show astra10prof)\" = manual")
     sh(child, "nmcli -g ipv6.addresses connection show astra10prof | grep -q 2001:db8::50/64")
