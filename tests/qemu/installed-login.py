@@ -1468,6 +1468,10 @@ def run_tui_system_tests(child):
     sh(child, "for i in $(seq 1 50); do [ -d /proc/$(cat /tmp/astra-cycle10-tuiproc.pid) ] || break; sleep 0.2; done; ! [ -d /proc/$(cat /tmp/astra-cycle10-tuiproc.pid) ]")
 
     # Services view: start, reload, stop, mask, unmask, details, journal, failed diagnostics.
+    # Load the unit into systemd's unit table (list-units --all only reports
+    # loaded units); leave it stopped so the TUI can exercise starting it.
+    sh(child, "sudo -n systemctl start astra-cycle10-test.service")
+    sh(child, "sudo -n systemctl stop astra-cycle10-test.service")
     tui_open_child(child)
     child.send("5")
     tui_filter_list(child, "/", "Filter services", "astra-cycle10-test")
@@ -1569,7 +1573,7 @@ def run_tui_system_tests(child):
     for _ in range(5):
         child.send("\x1b[B")
         time.sleep(0.25)
-        tui_drain_output(child, 0.05)
+        tui_pump(child, 0.05)
     child.send("\r")
     tui_run_job_done(child)
     tui_quit(child)
@@ -1580,7 +1584,7 @@ def run_tui_system_tests(child):
     for _ in range(6):
         child.send("\x1b[B")
         time.sleep(0.25)
-        tui_drain_output(child, 0.05)
+        tui_pump(child, 0.05)
     child.send("\r")
     tui_run_job_done(child)
     tui_quit(child)
