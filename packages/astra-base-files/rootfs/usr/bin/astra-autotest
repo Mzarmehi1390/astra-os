@@ -73,7 +73,7 @@ run_boot_repair_negative() {
   local disk="${1:-/dev/vda}" unrelated="${2:-/dev/vdb}" fixture="${3:-/dev/vdc}"
   local mnt="/mnt/astra-boot-repair" logdir="/run/astra-boot-repair-negative"
   local keyfile wrongkey rootmnt bootmnt boot_part luks_part luks_uuid rc out detail
-  local cases=0 failures=0 before_hash after_hash interrupted rpid i cleanup_ok
+  local cases=0 failures=0 before_hash after_hash interrupted rpid i cleanup_ok first_rc
   mkdir -p "$logdir"
   umask 077
   keyfile="$(mktemp /run/astra-neg-key.XXXXXX)"
@@ -216,6 +216,15 @@ run_boot_repair_negative() {
   fi
   rmdir "$bootmnt" 2>/dev/null || true
   if [ "$rc" -eq 0 ]; then
+    first_rc=0
+    astra-boot-repair --disk "$disk" --key-file "$wrongkey" --yes >"$logdir/boot-config-first.log" 2>&1 || first_rc=$?
+    if [ "$first_rc" -eq 0 ] || ! grep -q 'ASTRA-BOOT-REPAIR: FAIL reason=' "$logdir/boot-config-first.log" \
+        || ! grep -q 'ASTRA-BOOT-REPAIR: FAIL-CLEANUP mounts=0 luks=inactive vg=inactive' "$logdir/boot-config-first.log" \
+        || ! brn_wait_cleanup_ok "$mnt"; then
+      failures=$((failures + 1))
+      echo "ASTRA-BOOT-REPAIR-NEGATIVE: FAIL case=damaged-boot-config failed-first-attempt rc=$first_rc"
+      tail -n 20 "$logdir/boot-config-first.log" || true
+    fi
     rc=0
     astra-boot-repair --disk "$disk" --key-file "$keyfile" --yes >"$logdir/boot-config.log" 2>&1 || rc=$?
     if [ "$rc" -eq 0 ] && grep -q 'ASTRA-BOOT-REPAIR: PASS ' "$logdir/boot-config.log" \
