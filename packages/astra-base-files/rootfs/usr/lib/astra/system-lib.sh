@@ -662,7 +662,7 @@ system_service_cli() {
       local units files combined count
       units="$(systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null)" || return 1
       files="$(systemctl list-unit-files --type=service --no-legend --no-pager --plain 2>/dev/null || true)"
-      combined="$(printf '%s\n' "$units" | awk 'NF { unit=$1; active=$3; sub=$4; desc=""; for (i=5; i<=NF; i++) desc=desc (i>5?" ":"") $i; print unit "\t" active "\t" sub "\t" desc }')"
+      combined="$(printf '%s\n' "$units" | awk 'NF { unit=$1; active=$3; subst=$4; desc=""; for (i=5; i<=NF; i++) desc=desc (i>5?" ":"") $i; print unit "\t" active "\t" subst "\t" desc }')"
       if [ -n "$filter" ]; then
         combined="$(printf '%s\n' "$combined" | awk -v t="$filter" 'BEGIN { t = tolower(t) } index(tolower($0), t)')"
       fi
