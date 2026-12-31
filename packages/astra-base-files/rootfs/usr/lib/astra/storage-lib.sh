@@ -260,10 +260,13 @@ storage_kernel_partition_numbers() {
 }
 
 # True when the on-disk table, kernel partitions, device nodes and partition
-# sizes all agree within the 2 MiB alignment tolerance.
+# sizes all agree within the 2 MiB alignment tolerance. A transient parted
+# failure is reported as not converged so callers never mistake a failed read
+# for an empty partition table (and never delete real kernel partitions).
 storage_partition_state_converged() {
-  local disk="$1" table_nums kernel_nums num start end size_mib rest node actual_bytes
-  table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
+  local disk="$1" table_out table_nums kernel_nums num start end size_mib rest node actual_bytes
+  table_out="$(parted -m -s "$disk" unit MiB print 2>/dev/null)" || return 1
+  table_nums="$(printf '%s\n' "$table_out" | awk -F: '$1 ~ /^[0-9]+$/ { print $1 }' | sort -n | tr '\n' ' ')"
   kernel_nums="$(storage_kernel_partition_numbers "$disk")"
   [ "$table_nums" = "$kernel_nums" ] || return 1
   while IFS=: read -r num start end size_mib rest; do
@@ -275,19 +278,20 @@ storage_partition_state_converged() {
     actual_bytes="$(lsblk -bdn -o SIZE "$node" 2>/dev/null | tr -d '[:space:]')"
     [ -n "$actual_bytes" ] || return 1
     awk -v a="$actual_bytes" -v m="$size_mib" 'BEGIN { e = m * 1048576; d = a - e; if (d < 0) d = -d; exit !(d <= 2 * 1048576) }' || return 1
-  done < <(parted -m -s "$disk" unit MiB print 2>/dev/null | awk -F: '$1 ~ /^[0-9]+$/')
+  done < <(printf '%s\n' "$table_out" | awk -F: '$1 ~ /^[0-9]+$/')
   return 0
 }
 
 # Bounded convergence between the on-disk partition table and the kernel view
 # (sysfs partition devices plus their /dev nodes). A stale or partly failed
 # partition rescan after parted operations is repaired with an atomic
-# partprobe (BLKRRPART) plus targeted partx add/delete of missing or extra
-# partition numbers and udevadm settle. Avoid `partx -u` here: it deletes and
-# re-adds every partition, which can race with udev probing and drop one.
+# partprobe (BLKRRPART), `partx -a` to add missing on-disk partitions, udev
+# change events for missing nodes and `udevadm settle`. Avoid `partx -u` here:
+# it deletes and re-adds every partition, which can race with udev probing and
+# drop one. A failed parted read never deletes kernel partitions.
 storage_refresh_partition_table() {
   local disk="$1" attempts="${2:-40}" i settle_timeout="${ASTRA_UDEV_SETTLE_TIMEOUT:-10}" num node
-  local table_nums kernel_nums missing extra
+  local table_out table_nums kernel_nums missing
   for i in $(seq 1 "$attempts"); do
     if storage_partition_state_converged "$disk"; then
       return 0
@@ -295,7 +299,11 @@ storage_refresh_partition_table() {
     if command -v udevadm >/dev/null 2>&1; then
       udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
     fi
-    table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
+    table_out="$(parted -m -s "$disk" unit MiB print 2>/dev/null)" || {
+      sleep 0.25
+      continue
+    }
+    table_nums="$(printf '%s\n' "$table_out" | awk -F: '$1 ~ /^[0-9]+$/ { print $1 }' | sort -n | tr '\n' ' ')"
     kernel_nums="$(storage_kernel_partition_numbers "$disk")"
     if [ "$table_nums" != "$kernel_nums" ]; then
       if command -v partprobe >/dev/null 2>&1; then
@@ -304,19 +312,15 @@ storage_refresh_partition_table() {
       if command -v udevadm >/dev/null 2>&1; then
         udevadm settle --timeout="$settle_timeout" >/dev/null 2>&1 || true
       fi
-      table_nums="$(storage_partition_numbers "$disk" | sort -n | tr '\n' ' ')"
-      kernel_nums="$(storage_kernel_partition_numbers "$disk")"
-      if [ "$table_nums" != "$kernel_nums" ] && command -v partx >/dev/null 2>&1; then
-        for num in $table_nums; do
-          case " $kernel_nums " in
-            *" $num "*) ;;
-            *) partx -a --nr "$num:$num" "$disk" >/dev/null 2>&1 || true ;;
-          esac
-        done
+      if command -v partx >/dev/null 2>&1; then
+        # Add every missing on-disk partition; existing partitions just return
+        # EBUSY and partx continues with the remaining ones. Remove kernel
+        # partitions that are no longer in the successfully-read table.
+        partx -a "$disk" >/dev/null 2>&1 || true
         for num in $kernel_nums; do
           case " $table_nums " in
             *" $num "*) ;;
-            *) partx -d --nr "$num:$num" "$disk" >/dev/null 2>&1 || true ;;
+            *) partx -d --nr "$num" "$disk" >/dev/null 2>&1 || true ;;
           esac
         done
         if command -v udevadm >/dev/null 2>&1; then
@@ -333,6 +337,9 @@ storage_refresh_partition_table() {
         if [ ! -b "$node" ]; then missing="$missing $num"; fi
       done
       if [ -n "$missing" ]; then
+        if command -v partx >/dev/null 2>&1; then
+          partx -a "$disk" >/dev/null 2>&1 || true
+        fi
         if command -v udevadm >/dev/null 2>&1 && [ "$i" -lt 4 ]; then
           for num in $missing; do
             node="$(core_partition_path "$disk" "$num")"

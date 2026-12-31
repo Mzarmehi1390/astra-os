@@ -689,8 +689,10 @@ work is delegated to mature Linux tools: `/proc`, `ps`, `kill`, `renice`,
 
 - **Device readiness convergence:** `storage_refresh_partition_table` in
   `storage-lib.sh` is the single bounded convergence loop (`partprobe` for an
-  atomic partition-table re-read, targeted `partx -a`/`partx -d --nr` only for
-  missing/extra partition numbers, udev change events for missing nodes,
+  atomic partition-table re-read, `partx -a` to add missing partitions and
+  targeted `partx -d --nr` only for extra kernel partition numbers after a
+  successful table read, udev change
+  events for missing nodes,
   `udevadm settle --timeout`, numeric on-disk/kernel partition-number compare,
   partition-size comparison within 2 MiB and `/dev` node checks) used by
   partition create/delete/resize/flag/type and by `partition verify`. It
