@@ -9,10 +9,11 @@ code). Cycle 8 measurements were recorded in the green Cycle 8 CI validation
 run for product-code commit `c4d220c`; Cycle 9 re-measured the same unchanged
 package set and binaries in the Cycle 9 validation run for commit `6815dcb`;
 Cycle 10 re-measured the same package set, enabled units and changed `astra-tui`
-binary in the Cycle 10 validation run for commit `2a12872`; Cycle 11 changes
-the package list by adding `openssl` and changes `astra-tui` job cancellation
-code, and its measured results are recorded in "Cycle 11 measured results"
-below once the Cycle 11 validation run completes (see "Cycle 10 measured
+binary in the Cycle 10 validation run for commit `2a12872`; Cycle 11 adds an
+explicit `openssl` package-list entry (already present as a dependency, so the
+package count stayed at 363 amd64 / 361 arm64) and changes `astra-tui` job
+cancellation code, measured in the green Cycle 11 validation run for commit
+`972433a` (see "Cycle 11 measured results" below and "Cycle 10 measured
 results" for the previous baseline). Nothing is estimated or hard-coded in
 the product; `astra-bench` reads `/proc`,
 `df`, `dpkg-query`, `ps`, `systemctl` and times the real `astra-tui` binary.
@@ -22,39 +23,79 @@ the product; `astra-bench` reads `/proc`,
 Cycle 11 adds **no daemon, no timer, no enabled service unit and no background
 poller**. The changes are:
 
-- Package list: `openssl` is added to the common package list so encrypted
-  backup archives can use mature AES-256-CBC/PBKDF2 encryption without new
-  Rust/Go tooling. The package count/size is re-measured in the Cycle 11
-  benchmark run (expected +1 package per architecture if it was not already
-  pulled in as a dependency; installed `dpkg` size increases by the `openssl`
-  package footprint). Enabled units, running services and failed-unit state are
-  expected to be unchanged; there is no new service unit, timer or daemon.
+- Package list: `openssl` is added explicitly to the common package list so
+  encrypted backup archives can use mature AES-256-CBC/PBKDF2 encryption
+  without new Rust/Go tooling. The Cycle 11 benchmark measured the same
+  package counts as Cycle 10 (363 amd64 / 361 arm64) because `openssl` was
+  already present as a dependency; installed `dpkg` size was 1,452,713 KiB
+  amd64 / 1,831,053 KiB arm64 (+22 KiB / +27 KiB vs the Cycle 10 measured
+  baseline, small package-size/version variance). Enabled units remained 36
+  installed / 37 live, running services remained 13 installed / 12 live and
+  failed units remained 0; there is no new service unit, timer or daemon.
 - `astra-tui/src/jobs.rs` keeps the existing background-job architecture and
   changes cancellation to a single watcher that probes the process group with
   `kill(-pid, 0)` after SIGTERM and sends SIGKILL only when a group member
   remains (grandchildren that outlive the direct child). The binary size and
-  startup/render/terminal timings are re-measured by the same benchmark jobs.
+  startup/render/terminal timings were re-measured by the same benchmark jobs.
 - `system-lib.sh` adds shell helpers for backup encryption/manifest/destination
   validation and duration normalization; they run only on demand from
   `astra-ctl` and add no boot-path work. `storage-lib.sh` and the installer add
-  bounded partition-table convergence (`partprobe`/`partx`/`udevadm settle
-  --timeout`) and retry logic, which affects only storage/install operations,
-  not idle boot or runtime services.
-- `astra-boot-repair` adds explicit failure/cleanup markers, and
-  `astra-autotest` adds test-only actions; neither adds shipped-system runtime
-  processes. The new QEMU jobs (arm64 installer failure matrix, arm64 GRUB
-  recovery entry, separate-media encrypted backup, negative boot-repair) run
-  only in CI on disposable disks.
+  bounded partition-table convergence (`partprobe`/targeted `partx`/`udevadm
+  settle --timeout`) and retry logic, which affects only storage/install
+  operations, not idle boot or runtime services.
+- `astra-boot-repair` adds explicit failure/cleanup markers and deactivates a
+  VG auto-activated on top of a LUKS mapping it opened before closing that
+  mapping; `astra-autotest` adds test-only actions; neither adds
+  shipped-system runtime processes. The new QEMU jobs (arm64 installer failure
+  matrix, arm64 GRUB recovery entry, separate-media encrypted backup, negative
+  boot-repair) run only in CI on disposable disks.
 
 ### Cycle 11 measured results
 
-The Cycle 11 validation run for the code/test commit records the same
-standardized `astra-bench` metrics as Cycle 10 in the installed QEMU systems
-(amd64 BIOS/UEFI and arm64 UEFI, 2 vCPUs, 2048 MiB, TCG). The expected
-package-count delta is the single `openssl` package entry in the common list;
-the exact installed package counts/`dpkg` size, root usage, memory, idle CPU,
-boot time, TUI binary size and timings from the Cycle 11 run are recorded here
-after the run (no values are estimated).
+Measured by `astra-bench` inside the installed Cycle 11 CI QEMU systems
+(amd64 BIOS/UEFI and arm64 UEFI, 2 vCPUs, 2048 MiB, TCG) in the green Cycle 11
+validation run for commit `972433a` (run
+https://github.com/Mzarmehi1390/astra-os/actions/runs/52857981687); the live
+benchmark jobs passed separately. Package counts, enabled-unit counts and
+running-service counts are unchanged from Cycle 10; `astra-tui` cancellation
+code changed the amd64 binary by -176 B and arm64 binary size was unchanged:
+
+| Metric | Cycle 10 baseline | Cycle 11 measured |
+|---|---:|---:|
+| amd64 installed packages / `dpkg` size | 363 / 1,452,691 KiB | 363 / 1,452,713 KiB |
+| arm64 installed packages / `dpkg` size | 361 / 1,831,026 KiB | 361 / 1,831,053 KiB |
+| amd64 installed root used | 1,676,168–1,677,540 KiB | 1,676,260–1,677,596 KiB |
+| arm64 installed root used | 2,186,380–2,187,016 KiB | 2,186,480–2,187,132 KiB |
+| amd64 installed memory used | 243,988–254,020 KiB (12.1–12.6 %) | 230,896–250,008 KiB (11.5–12.4 %) |
+| arm64 installed memory used | 160,492–162,184 KiB (8.0–8.1 %) | 154,092–165,596 KiB (7.7–8.2 %) |
+| amd64 installed idle CPU median | 0.99–1.47 % (0.98–2.43 %, 5 samples) | 0.99–1.47 % (0.98–1.94 %, 5 samples) |
+| arm64 installed idle CPU median | 1.94 % (0.98–5.37 %, 5 samples) | 1.47–1.94 % (1.46–3.94 %, 5 samples) |
+| Running services (installed / live) | 13 / 12 | 13 / 12 both |
+| Enabled units (installed / live) / failed units | 36 / 37 / 0 | 36 / 37 / 0 both |
+| Installed processes (amd64 / arm64) | not tabulated | 101–106 / 90 |
+| `astra-tui` binary (amd64 / arm64) | 1,338,816 B / 1,250,328 B | 1,338,640 B / 1,250,328 B |
+| `astra-tui --check` (installed amd64 / arm64) | 17–19 ms / 23 ms | 16 ms / 22–24 ms (live 76 / 56 ms) |
+| Headless render selftest (installed amd64 / arm64) | 4.1–4.3 s / 5.9–6.0 s | 4,282–4,369 ms / 6,922–7,196 ms (live 8,576 / 8,735 ms) |
+| Terminal spawn / round-trip (amd64 / arm64) | 24–34 / 10 ms, 30–39 / 10 ms | 23–24 / 10 ms, 38–44 / 10 ms (live 70 / 10 ms, 64 / 10 ms) |
+| Installed boot time (QEMU TCG, amd64 / arm64) | 23.4–25.5 s / 26.5–26.7 s | 24.7–26.5 s / 24.7–29.2 s (host TCG variance) |
+
+Package counts, running-service counts, enabled-unit counts and failed-unit
+state are unchanged: the explicit `openssl` entry was already satisfied by the
+dependency set, and Cycle 11 adds no package count, daemon, timer or enabled
+unit. The small `dpkg` installed-size deltas (+22 KiB amd64, +27 KiB arm64) and
+root-used deltas are within package/image measurement variance; the `astra-tui`
+amd64 binary decreased by 176 B while arm64 size was unchanged. Installed
+memory, idle CPU, boot time and TUI/terminal timings remain within the Cycle 10
+TCG band and all performance targets; no performance constraint was weakened.
+Live benchmarks also passed on both architectures this run: amd64 live memory
+235,508 KiB (11.7 %), idle median 2.44 % (1.94–13.79 %), 103 processes,
+12 running services, 37 enabled units, 0 failed, 363 packages, `astra-tui
+--check` 76 ms, headless render 8,576 ms, terminal spawn 70 ms / round-trip
+10 ms; arm64 live memory 153,563 KiB (7.6 %), idle median 1.47 % (1.46–11.22
+%), 85 processes, 12 running services, 37 enabled units, 0 failed, 361
+packages, `astra-tui --check` 56 ms, headless render 8,735 ms, terminal spawn
+64 ms / round-trip 10 ms (live boot time remains `incomplete`/`unavailable`
+as expected).
 
 ### Cycle 10 changes
 

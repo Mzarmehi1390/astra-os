@@ -154,7 +154,32 @@ and the release check skipped.
 
 ## Current status
 
-_Cycle 11 validation evidence: the Cycle 11 code/test commit adds bounded partition-table convergence and installer readiness/retry fixes, arm64 installer failure-matrix and GRUB-recovery-entry jobs, a separate-media encrypted backup/restore suite, a dedicated negative boot-repair suite, process-group SIGKILL escalation and verified rlimit/cgroup limits. The full CI matrix was run for this commit; final job results, timings and the run URL are recorded in the Cycle 11 validation report and `PERFORMANCE.md` after the run completes (no tag, release or RC was created). Evidence levels below distinguish implemented + unit/static-tested changes from QEMU-verified suites._
+_Cycle 11 validation evidence: the Cycle 11 code/test commit `972433a` passed
+the full CI pipeline in run
+https://github.com/Mzarmehi1390/astra-os/actions/runs/52857981687 — 40
+validation checks passed and `Publish GitHub release` was skipped as expected
+on a branch push (no tag, release or RC was created). All existing and new
+jobs passed on this run, including the new `recovery-entry-amd64`/
+`recovery-entry-arm64`, `install-failure-arm64`, `install-failure-matrix-arm64`
+(three layouts), `backup-media-amd64`/`backup-media-arm64`,
+`boot-repair-negative-amd64`/`boot-repair-negative-arm64` and the Cycle 11
+unit/static checks; `QEMU installation tests (amd64)` (43m05s) and `QEMU
+validation (arm64)` (36m54s) passed the expanded process/rlimit/cgroup and
+TUI suites. Evidence levels: **implemented + unit/static-tested** (bounded
+partition-table convergence with deterministic stale-view regression;
+installer retry and logged-stage assertions; backup encryption/manifest/
+destination helpers; passphrase/duration unit tests; grandchild SIGKILL
+escalation in Rust unit tests; boot-repair failure/cleanup markers);
+**QEMU-verified on amd64 (BIOS and UEFI) and arm64 UEFI** for the new
+installer failure matrices, GRUB recovery-entry selection and missing/restored
+generator checks, separate-media encrypted/unencrypted backup/restore and
+destination/manifest failures, the dedicated negative boot-repair suite
+(8 failure-focused cases plus repaired boot), partition convergence
+regression, and verified rlimit/cgroup limits; **built for both
+architectures**; **not verified:** physical hardware, physical external backup
+media, physical Wi-Fi, TPM2 unlock (evaluated, explicitly unimplemented) and
+safe service unit-file editing (not implemented). The measured Cycle 11
+benchmark results are recorded in [PERFORMANCE.md](PERFORMANCE.md)._
 
 _Cycle 10 validation evidence (previous baseline): the Cycle 10 code/test commit `2a12872` passed
 unit/static validation, both ISO builds, the amd64 installed-system suite
@@ -233,13 +258,13 @@ running TUI job (added in Cycle 10). No release/tag/RC was created._
 | Area | amd64 | arm64 |
 |---|---|---|
 | Unit tests / static validation / security audit / ShellCheck | Shared; Cycle 9 adds boot-repair backup/signal/interrupted-cleanup assertions, installer layout matrix/preflight and TUI safety assertions, RAID incomplete-member/config/rebuild checks, arm64 job wiring and transcript secret-hygiene assertions | n/a (shared) |
-| Packages + ISO built with signed Secure Boot chain | Built with `uefi_secure_boot=enabled`; Cycle 11 adds `openssl` to the package list (package count/size re-measured in the benchmark run; no new enabled unit or daemon) | Built with `uefi_secure_boot=enabled`; same package/tooling availability including `openssl` (count re-measured in the benchmark run) |
+| Packages + ISO built with signed Secure Boot chain | Built with `uefi_secure_boot=enabled`; Cycle 11 adds `openssl` explicitly to the package list (already present as a dependency; measured 363 packages / 1,452,713 KiB in the Cycle 11 benchmark; no new enabled unit or daemon) | Built with `uefi_secure_boot=enabled`; same package/tooling availability including `openssl` (measured 361 packages / 1,831,053 KiB in the Cycle 11 benchmark) |
 | Live boot/selftest + live hwinfo machine/redaction | QEMU-verified BIOS + UEFI; live hwinfo check passed | QEMU-verified UEFI; live hwinfo check passed |
 | Persistence across power cycle | QEMU-verified BIOS | QEMU-verified UEFI |
 | NetworkManager/networkd | QEMU-verified live + installed on `e1000`; `astra-ctl network status/repair` and invalid-subcommand failure | Not exercised in QEMU (`-nic none`); installed check covers `astra-ctl network status` with NetworkManager active |
 | Whole-disk/free-space install + installed validation | QEMU-verified; includes boot-status failure/recovery, user/group lifecycle, fstab storage failure/restore, dpkg lock repair, GRUB recovery entry assertions and interactive TUI storage workflow | QEMU-verified UEFI wipe/free; same installed validation (no network test on arm64) |
 | Installer failure injection/rollback | QEMU-verified on amd64 UEFI (Cycles 8–10): all applicable injected stages for `standard`, `lvm`, `luks` and `luks-lvm`, cleanup state, temp-key removal, inactive LUKS/VG, preserved existing ESP/data partitions and recovery guidance; preflight disk-too-small, missing-ESP and encrypted free-space-too-small failures. Cycle 11 adds logged-stage verification (`installer_stage_mismatch`) and bounded partition readiness/LVM step retries | Cycle 11 adds the full installer failure matrix (`standard`, `lvm`, `luks`, `luks-lvm` + preflight) on arm64 UEFI (`install-failure-arm64`, `install-failure-matrix-arm64`) |
-| Encrypted backup/off-disk recovery | Implemented + unit/static-tested + QEMU suite added in Cycle 11 (`backup-media-amd64`): optional AES-256-CBC/PBKDF2 encryption, stdin-only passphrases, manifest kind/machine-id checks, `--allow-foreign`, destination permission/filesystem/free-space/writability checks, atomic apply and pre-restore safety backup/rollback, separate ext4 backup media, unrelated disk preservation | Same suite on arm64 UEFI (`backup-media-arm64`); physical external media remains unverified |
+| Encrypted backup/off-disk recovery | Implemented + unit/static-tested + QEMU-verified in Cycle 11 (`backup-media-amd64`): optional AES-256-CBC/PBKDF2 encryption, stdin-only passphrases, manifest kind/machine-id checks, `--allow-foreign`, destination permission/filesystem/free-space/writability checks, atomic apply and pre-restore safety backup/rollback, separate ext4 backup media, unrelated disk preservation | QEMU-verified in Cycle 11 with the same suite on arm64 UEFI (`backup-media-arm64`); physical external media remains unverified |
 | Storage safety/recovery fixtures | QEMU-verified on disposable `/dev/vdb`/`/dev/vdc`/loop disks: all operations listed in the storage-safety row above, recovery diagnostics, failure guards and TUI destructive confirmation/cancellation/LUKS/RAID/LVM workflows | QEMU-verified in Cycle 9 with the same disposable-disk suite and TUI workflows on arm64 UEFI |
 | Partition/LVM/LUKS/RAID/FS coverage | QEMU-verified: partition free/verify/resize/set-flag/set-type; LVM lifecycle/metadata/missing PV; LUKS keyslots/passphrase/header; RAID create/assemble/stop/degraded; ext2/3/xfs/btrfs mkfs/fsck; ext4/vfat corruption repair | QEMU-verified in Cycle 9 (same disposable-disk/loop coverage on arm64 UEFI) |
 | LVM fixture preservation | QEMU-verified PV preservation + `storage lvm` status/activate/deactivate on fixture | Not covered in QEMU |

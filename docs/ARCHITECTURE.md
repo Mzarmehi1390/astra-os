@@ -688,15 +688,19 @@ work is delegated to mature Linux tools: `/proc`, `ps`, `kill`, `renice`,
 ## Reliability, encrypted backup and parity architecture (Cycle 11)
 
 - **Device readiness convergence:** `storage_refresh_partition_table` in
-  `storage-lib.sh` is the single bounded rescan loop (`partprobe`, `partx -u`,
-  `partx -a`, `udevadm settle --timeout`, numeric on-disk/kernel partition-number
-  comparison and `/dev` node check) used by partition create/delete/resize/
-  flag/type and by `partition verify`. `storage_wait_block` and the installer's
-  `wait_for_partition` settle udev before accepting a node and bound every
-  settle call; installer LVM steps use `run_step_retry 3` for transient device
-  races. A deterministic loop-device stale-kernel-view regression removes the
-  kernel partition view with `partx -d` and requires `partition verify` to
-  converge three times per storage run.
+  `storage-lib.sh` is the single bounded convergence loop (`partprobe` for an
+  atomic partition-table re-read, targeted `partx -a`/`partx -d --nr` only for
+  missing/extra partition numbers, udev change events for missing nodes,
+  `udevadm settle --timeout`, numeric on-disk/kernel partition-number compare,
+  partition-size comparison within 2 MiB and `/dev` node checks) used by
+  partition create/delete/resize/flag/type and by `partition verify`. It
+  avoids `partx -u` because that deletes and re-adds every partition and can
+  race with udev probing and drop one. `storage_wait_block` and the
+  installer's `wait_for_partition` settle udev before accepting a node and
+  bound every settle call; installer LVM steps use `run_step_retry 3` for
+  transient device races. A deterministic loop-device stale-kernel-view
+  regression removes the kernel partition view with `partx -d` and requires
+  `partition verify` to converge three times per storage run.
 - **Backup format and encryption:** config/network archives now include a root
   `astra-backup-manifest.txt` (format/kind/schema/hostname/machine-id/root UUID)
   and optional AES-256-CBC/PBKDF2 encryption via `openssl enc` with the
